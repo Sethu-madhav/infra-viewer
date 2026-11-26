@@ -21,7 +21,7 @@ import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
 
 /** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
-const GHOST_TINT = new Color('#d99a82'); // side B colour
+const GHOST_TINT = new Color('#ef8860'); // side B colour
 
 const STAGE_PALETTE = [
   THEME.accent.cobalt,

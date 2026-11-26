@@ -8,6 +8,7 @@ import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
 import { fmtInt, fmtSeconds } from './format';
 import { Icon } from './icons';
+import { tone } from './theme';
 
 const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model stack', layer: 'Layer', micro: 'Micro-kernel' };
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
@@ -46,7 +47,7 @@ function Scrubber() {
       if (phaseRef.current && phaseRef.current.dataset.phase !== out.phase) {
         phaseRef.current.dataset.phase = out.phase;
         phaseRef.current.textContent = PHASE_LABEL[out.phase];
-        phaseRef.current.style.color = THEME.phase[out.phase];
+        phaseRef.current.style.color = tone(THEME.phase[out.phase]);
       }
       raf = requestAnimationFrame(loop);
     };

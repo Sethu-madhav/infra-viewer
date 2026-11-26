@@ -4,6 +4,7 @@ import { useStore, shareUrl, currentShared, type AbMode } from '@/state/store';
 import { PRESETS } from '@/state/presets';
 import { downloadJson, parseImported } from '@/state/url';
 import { Icon, LogoGlyph } from './icons';
+import { setThemeMode, useThemeMode } from './theme';
 
 function PresetPicker() {
   const side = useStore((s) => s.activeSide);
@@ -129,6 +130,8 @@ export function TopBar() {
   const telemetryOpen = useStore((s) => s.telemetryOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
+  const themeMode = useThemeMode();
+  const nextTheme = themeMode === 'dark' ? 'light' : 'dark';
 
   const share = async () => {
     const url = shareUrl();
@@ -166,6 +169,9 @@ export function TopBar() {
         </button>
         <button type="button" className="lb-icon-btn" onClick={() => setImporting(true)} title="Import JSON / link">
           <Icon name="upload" />
+        </button>
+        <button type="button" className="lb-icon-btn" onClick={() => setThemeMode(nextTheme)} title={`Switch to ${nextTheme} theme`} aria-label={`Switch to ${nextTheme} theme`}>
+          <Icon name={themeMode === 'dark' ? 'sun' : 'moon'} />
         </button>
         <span className="lb-divider" />
         <button type="button" className={`lb-icon-btn ${sidebarOpen ? 'is-on' : ''}`} onClick={() => setSidebarOpen(!sidebarOpen)} title="Module swapper">

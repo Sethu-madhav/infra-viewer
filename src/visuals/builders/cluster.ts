@@ -168,7 +168,7 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
   if (recipe.pipes.length) {
     const curves: Curve<Vector3>[] = [];
     for (const p of nodes) for (const pts of recipe.pipes) curves.push(polyCurve(pts.map((v) => v.clone().add(V(p[0], p[1], p[2])))));
-    kit.root.add(beamBundle(kit, curves, { radius: 0.06, tubular: 32, radial: 6 }, { color: '#d4e3e1', intensity: 1.8, base: 0.5, dash: 6, speed: 0.5 }));
+    kit.root.add(beamBundle(kit, curves, { radius: 0.06, tubular: 32, radial: 6 }, { color: '#c7e3df', intensity: 1.8, base: 0.5, dash: 6, speed: 0.5 }));
   }
   const glow = leds ? instanceFloat(leds, 'aGlow', 0) : null;
   const perNode = recipe.leds.length;

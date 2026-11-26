@@ -19,7 +19,9 @@ export type IconName =
   | 'reset'
   | 'search'
   | 'lock'
-  | 'unlock';
+  | 'unlock'
+  | 'sun'
+  | 'moon';
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
@@ -48,6 +50,13 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
           <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
         </>
       )}
+      {name === 'sun' && (
+        <>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" />
+        </>
+      )}
+      {name === 'moon' && <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />}
       {name === 'flame' && <path d="M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-4 3-6 1 2 2 2 3 2-1-2-1-5 0-7z" />}
       {name === 'close' && <path d="M6 6l12 12M18 6 6 18" />}
       {name === 'warn' && <path d="M12 4 2.5 20h19zM12 10v4m0 3v.5" />}

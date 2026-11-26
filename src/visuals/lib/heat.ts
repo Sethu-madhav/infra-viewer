@@ -3,7 +3,7 @@ import type { FrameState } from '@/core/types';
 import { clamp01 } from './params';
 
 /** Ghost-mode tint (matches the GLSL constant in shaders/common.ts). */
-const GHOST = new Color('#d99a82') /* side B (clay) */;
+const GHOST = new Color('#ef8860') /* side B (clay) */;
 
 interface EmissiveLike extends Material {
   emissive: Color;
