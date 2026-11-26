@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#161c1a" />
+    <meta name="theme-color" content="#0f191b" />
     <script>
       // Theme before first paint (see src/ui/theme.ts): stored choice, else the OS preference.
       (function () {
@@ -11,14 +11,14 @@
         try { t = localStorage.getItem('lb-theme'); } catch (e) {}
         if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
         document.documentElement.dataset.theme = t;
-        if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#edf1ee');
+        if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#eaf4f0');
       })();
     </script>
     <meta name="description" content="Swap the parts of a transformer and its training setup and see step time, MFU, memory and cost change in a 3D scene." />
     <title>LatentBlocks: LLM architecture and training simulator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Infant:ital,wght@0,400;0,500;0,600;1,400;1,500&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:wght@300..600&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

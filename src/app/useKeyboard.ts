@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { ZOOM_LEVELS, useStore } from '@/state/store';
+import { setGuideOpen, toggleGuide } from '@/ui/guide';
 
 function isTyping(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
@@ -8,7 +9,7 @@ function isTyping(t: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
-/** Global shortcuts: 1–4 zoom, Space play/pause, H heatmap, B A/B toggle, Esc deselect. */
+/** Global shortcuts: 1–4 zoom, Space play/pause, H heatmap, B A/B toggle, ? field guide, Esc deselect / close guide. */
 export function useKeyboard(): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -27,9 +28,12 @@ export function useKeyboard(): void {
         st.toggleHeatmap();
       } else if (e.key === 'b' || e.key === 'B') {
         st.cycleAbMode();
+      } else if (e.key === '?') {
+        toggleGuide();
       } else if (e.key === 'Escape') {
         if (isTyping(e.target)) (e.target as HTMLElement).blur();
         if (st.selectedSlot) st.reframe();
+        else setGuideOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);

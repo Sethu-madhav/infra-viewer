@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import type { ZoomLevel } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { MICRO_SLOTS, SPEEDS, ZOOM_LEVELS, useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
@@ -9,8 +8,7 @@ import { SLOTS } from '@/core/slots';
 import { fmtInt, fmtSeconds } from './format';
 import { Icon } from './icons';
 import { tone } from './theme';
-
-const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model stack', layer: 'Layer', micro: 'Micro-kernel' };
+import { ZOOM_LABEL, zoomIndex } from './Overlays';
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
 function Scrubber() {
@@ -135,7 +133,7 @@ export function Timeline() {
   return (
     <footer className="lb-timeline lb-glass">
       <div className="lb-transport">
-        <button type="button" className="lb-play" onClick={togglePlay} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'} title="Play / pause (Space)">
+        <button type="button" className={`lb-play ${playing ? 'is-playing' : ''}`} onClick={togglePlay} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'} title="Play / pause (Space)">
           <Icon name={playing ? 'pause' : 'play'} size={18} />
         </button>
         <button type="button" className="lb-icon-btn" onClick={() => clock.reset()} title="Reset step counter">
@@ -153,14 +151,28 @@ export function Timeline() {
       </div>
       <Scrubber />
       <div className="lb-timeline-right">
-        <div className="lb-seg lb-zoom" role="radiogroup" aria-label="Zoom level">
+        <nav className="lb-chapters" role="radiogroup" aria-label="Zoom level">
           {ZOOM_LEVELS.map((z, i) => (
-            <button type="button" key={z} className={zoom === z ? 'is-on' : ''} onClick={() => setZoom(z)} title={`${ZOOM_LABEL[z]} (${i + 1})`}>
-              <kbd>{i + 1}</kbd>
-              <span className="lb-hide-md">{ZOOM_LABEL[z]}</span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={zoom === z}
+              aria-label={ZOOM_LABEL[z]}
+              key={z}
+              className={`lb-chapter ${zoom === z ? 'is-on' : ''}`}
+              onClick={() => setZoom(z)}
+              title={`${ZOOM_LABEL[z]} (${i + 1})`}
+            >
+              <i aria-hidden="true" />
+              <span className="lb-chapter-n" aria-hidden="true">
+                {zoomIndex(z)}
+              </span>
+              <span className="lb-hide-md" aria-hidden="true">
+                {ZOOM_LABEL[z]}
+              </span>
             </button>
           ))}
-        </div>
+        </nav>
         {zoom === 'micro' && <MicroChips />}
         <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
           <Icon name="flame" />

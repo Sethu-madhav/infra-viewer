@@ -4,7 +4,7 @@ import { Viewports } from '@/scene/Viewports';
 import { TopBar } from '@/ui/TopBar';
 import { Sidebar } from '@/ui/Sidebar';
 import { Timeline } from '@/ui/Timeline';
-import { DiffBanner, HeatLegend, Toasts } from '@/ui/Overlays';
+import { ChapterStatus, DiffBanner, FieldGuide, HeatLegend, Toasts } from '@/ui/Overlays';
 import { useKeyboard } from './useKeyboard';
 
 const TelemetryDrawer = lazy(() => import('@/ui/TelemetryDrawer').then((m) => ({ default: m.TelemetryDrawer })));
@@ -20,6 +20,7 @@ export function App() {
       <Viewports />
       <div className="lb-hud">
         <TopBar />
+        <ChapterStatus />
         <DiffBanner />
         {sidebarOpen && <Sidebar />}
         {telemetryOpen && (
@@ -28,6 +29,7 @@ export function App() {
           </Suspense>
         )}
         <HeatLegend />
+        <FieldGuide />
         <Timeline />
         <Toasts />
       </div>

@@ -47,7 +47,12 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
     setModel(side, lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
   return (
     <Section
-      title="Model & training"
+      title={
+        <Fragment>
+          <span className="lb-tier">00</span>
+          Model & training
+        </Fragment>
+      }
       defaultOpen={false}
       forceOpen={forceOpen}
       right={
@@ -201,6 +206,7 @@ export function Sidebar() {
     <aside className="lb-sidebar lb-glass" aria-label="Module swapper">
       <header className="lb-panel-head">
         <div>
+          <div className="lb-kicker">Module swapper</div>
           <h2>
             Architecture
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
@@ -242,7 +248,7 @@ export function Sidebar() {
             forceOpen={!!q}
             title={
               <Fragment>
-                <span className="lb-tier">{g.tier}</span>
+                <span className="lb-tier">{String(g.tier).padStart(2, '0')}</span>
                 {g.label}
               </Fragment>
             }
