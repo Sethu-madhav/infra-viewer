@@ -36,6 +36,20 @@ export function hdr(c: ColorRepresentation, intensity = 1): Color {
   return new Color(c).multiplyScalar(intensity);
 }
 
+/**
+ * One dial for how much of the scene crosses the bloom threshold (SceneCanvas: luminanceThreshold).
+ * Every unlit luminous material (glows, lines, crystals, rims, beams, phase rings, vortices,
+ * particles, tile grids) scales its HDR intensity by this, so builders keep their relative values.
+ */
+export const GLOW_GAIN = 0.72;
+const glow = (intensity: number) => intensity * GLOW_GAIN;
+
+/**
+ * Additive blending is order-independent, so a transparent DoubleSide material gains nothing from
+ * three's back-then-front two-pass draw; render it in one pass (half the draw calls).
+ */
+const singlePass = (additive: boolean | undefined, side: Side) => !!additive && side === DoubleSide;
+
 /* ───────────────────────── Built-in materials (registered for heat FX) ───────────────────────── */
 
 /** Unlit emissive (toneMapped:false). Use for cores, filaments, LEDs. */
@@ -43,13 +57,14 @@ export function glowMat(kit: Kit, color: ColorRepresentation, intensity = 2.2, o
   const transparent = opts.opacity !== undefined || !!opts.additive;
   const m = kit.bag.add(
     new MeshBasicMaterial({
-      color: hdr(color, intensity),
+      color: hdr(color, glow(intensity)),
       toneMapped: false,
       transparent,
       opacity: opts.opacity ?? 1,
       blending: opts.additive ? AdditiveBlending : NormalBlending,
       depthWrite: !transparent,
       side: opts.side ?? FrontSide,
+      forceSinglePass: singlePass(opts.additive, opts.side ?? FrontSide),
     }),
   );
   return kit.fx.registerColor(m);
@@ -147,7 +162,7 @@ export function metalMat(kit: Kit, color: ColorRepresentation, opts: { emissive?
 /** Emissive line material (LineSegments / Line). */
 export function lineMat(kit: Kit, color: ColorRepresentation, intensity = 1.8, opacity = 0.9): LineBasicMaterial {
   const m = kit.bag.add(
-    new LineBasicMaterial({ color: hdr(color, intensity), transparent: true, opacity, toneMapped: false, depthWrite: false, blending: AdditiveBlending }),
+    new LineBasicMaterial({ color: hdr(color, glow(intensity)), transparent: true, opacity, toneMapped: false, depthWrite: false, blending: AdditiveBlending }),
   );
   return kit.fx.registerColor(m);
 }
@@ -198,7 +213,7 @@ export function crystalMat(kit: Kit, o: CrystalOptions = {}): ShaderMaterial {
     new ShaderMaterial({
       uniforms: {
         ...shared(kit),
-        uColor: { value: hdr(o.color ?? '#ffffff', o.intensity ?? 1) },
+        uColor: { value: hdr(o.color ?? '#ffffff', glow(o.intensity ?? 1)) },
         uBody: { value: o.body ?? 0.55 },
         uRim: { value: o.rim ?? 1.6 },
         uRimPower: { value: o.rimPower ?? 2.2 },
@@ -216,6 +231,7 @@ export function crystalMat(kit: Kit, o: CrystalOptions = {}): ShaderMaterial {
       depthWrite: o.depthWrite ?? false,
       blending: o.additive ? AdditiveBlending : NormalBlending,
       side: o.side ?? DoubleSide,
+      forceSinglePass: singlePass(o.additive, o.side ?? DoubleSide),
       toneMapped: false,
     }),
   );
@@ -228,7 +244,7 @@ export function rimMat(kit: Kit, color: ColorRepresentation, intensity = 2, powe
       uniforms: {
         ...shared(kit),
         uColor: { value: new Color(color) },
-        uIntensity: { value: intensity },
+        uIntensity: { value: glow(intensity) },
         uPower: { value: power },
         uPhaseMix: { value: phaseMix },
       },
@@ -264,7 +280,7 @@ export function beamMat(kit: Kit, o: BeamOptions): ShaderMaterial {
   const uniforms: Record<string, { value: unknown }> = {
     ...shared(kit),
     uColor: { value: new Color(o.color) },
-    uIntensity: { value: o.intensity ?? 2.4 },
+    uIntensity: { value: glow(o.intensity ?? 2.4) },
     uBase: { value: o.base ?? 0.25 },
     uDash: { value: o.dash ?? 3 },
     uSpeed: { value: o.speed ?? 0.8 },
@@ -281,6 +297,7 @@ export function beamMat(kit: Kit, o: BeamOptions): ShaderMaterial {
       blending: AdditiveBlending,
       depthWrite: false,
       side: DoubleSide,
+      forceSinglePass: true,
       toneMapped: false,
     }),
   );
@@ -307,10 +324,10 @@ export function phaseRingMat(kit: Kit, o: PhaseRingOptions = {}): ShaderMaterial
         ...shared(kit),
         uCycles: { value: o.cycles ?? 1 },
         uSpeed: { value: o.speed ?? 1 },
-        uIntensity: { value: o.intensity ?? 2.2 },
+        uIntensity: { value: glow(o.intensity ?? 2.2) },
         uFreq: { value: o.freq ?? 1 },
         uWobble: { value: o.wobble ?? 0.12 },
-        uSat: { value: o.saturation ?? 0.78 },
+        uSat: { value: o.saturation ?? 0.55 },
         uHueShift: { value: o.hueShift ?? 0 },
       },
       defines,
@@ -335,7 +352,7 @@ export function vortexMat(kit: Kit, a: ColorRepresentation, b: ColorRepresentati
         uColorC: { value: new Color(c) },
         uArms: { value: o.arms ?? 5 },
         uTwist: { value: o.twist ?? 0.6 },
-        uIntensity: { value: o.intensity ?? 1.8 },
+        uIntensity: { value: glow(o.intensity ?? 1.8) },
       },
       vertexShader: vortexVertex,
       fragmentShader: vortexFragment,
@@ -343,6 +360,7 @@ export function vortexMat(kit: Kit, a: ColorRepresentation, b: ColorRepresentati
       blending: AdditiveBlending,
       depthWrite: false,
       side: DoubleSide,
+      forceSinglePass: true,
       toneMapped: false,
     }),
   );
@@ -368,7 +386,7 @@ export function particleMat(kit: Kit, o: ParticleMatOptions): ShaderMaterial {
         ...shared(kit),
         uColor: { value: new Color(o.color ?? '#ffffff') },
         uPhaseMix: { value: o.phaseMix ?? 0.85 },
-        uIntensity: { value: o.intensity ?? 2.2 },
+        uIntensity: { value: glow(o.intensity ?? 2.2) },
         uBottom: { value: o.bottom },
         uHeight: { value: o.height },
         uSwirl: { value: o.swirl ?? 0.4 },
@@ -407,8 +425,8 @@ export function tileGridMat(kit: Kit, o: TileGridOptions): ShaderMaterial {
         uFill: { value: o.fill ?? 0 },
         uCausal: { value: o.causal === false ? 0 : 1 },
         uOpacity: { value: o.opacity ?? 0.12 },
-        uColor: { value: hdr(o.color, 1.4) },
-        uHot: { value: hdr(o.hot, 1.6) },
+        uColor: { value: hdr(o.color, glow(1.4)) },
+        uHot: { value: hdr(o.hot, glow(1.6)) },
       },
       vertexShader: tileGridVertex,
       fragmentShader: tileGridFragment,

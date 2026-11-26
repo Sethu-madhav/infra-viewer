@@ -240,7 +240,7 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
   // Decoupled RoPE key strand bypassing the latent.
   const ropeHelix = helixCurve(0.9 + rc * 0.4, -2.3, 2.3, 2.5, 0.4);
   const ropeGeo = kit.bag.add(new TubeGeometry(ropeHelix, kit.seg(120, 60), 0.025, 5, false));
-  kit.root.add(new Mesh(ropeGeo, phaseRingMat(kit, { freq: 1.5, cycles: 3, speed: 0.6, wobble: 0, hueShift: 0.85, saturation: 0.6 })));
+  kit.root.add(new Mesh(ropeGeo, phaseRingMat(kit, { freq: 1.5, cycles: 3, speed: 0.6, wobble: 0, hueShift: 0.85, saturation: 0.45 })));
   kit.root.add(particleStream(kit, { count: 180, radiusMin: 0.9, radiusMax: 2.4, bottom: -2.4, height: 4.8, size: 0.05, swirl: 0.9, pinch: waist / 2, color: theme.accent.ultraviolet, phaseMix: 0.55, seed: 'mla' }));
   return finishKit(kit, {
     radius: BLOCK_R,

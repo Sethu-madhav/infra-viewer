@@ -125,6 +125,7 @@ export function finishKit(kit: Kit, opts: FinishOptions): VisualHandle {
         blending: AdditiveBlending,
         depthWrite: false,
         side: DoubleSide,
+        forceSinglePass: true, // additive: draw order is irrelevant, skip the back-face pass
         toneMapped: false,
       }),
     );
