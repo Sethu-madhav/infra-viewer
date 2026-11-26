@@ -7,13 +7,18 @@ import { createVisual } from './accelerator.visual';
 /** Per-accelerator badge label and accent colour (UI only). */
 const LOOK: Record<string, { short: string; color: string }> = {
   h100: { short: 'H100', color: '#76b900' },
+  h800: { short: 'H800', color: '#9acd32' },
   h200: { short: 'H200', color: '#5fa000' },
   b200: { short: 'B200', color: '#2dd4bf' },
   b300: { short: 'B300', color: '#14b8a6' },
   'gb300-nvl72': { short: 'GB300', color: '#0d9488' },
+  'rubin-nvl72': { short: 'Rubin', color: '#d4a017' },
   mi300x: { short: 'MI300X', color: '#ed1c24' },
+  mi325x: { short: 'MI325X', color: '#c2185b' },
+  mi355x: { short: 'MI355X', color: '#ff6f3c' },
   'tpu-v5p': { short: 'v5p', color: '#4285f4' },
   'tpu-v6e': { short: 'v6e', color: '#34a853' },
+  'tpu-v7': { short: 'v7', color: '#7b61ff' },
 };
 
 /** Shared schema — identical keys across all accelerators so gpuCount survives a hot-swap. */
@@ -39,6 +44,18 @@ function clusterIssues(spec: AcceleratorSpec, ctx: SimContext, gpuCount: number)
 
 const DTYPES: DType[] = ['fp4', 'fp8', 'bf16', 'tf32', 'fp32'];
 
+/** TPU ICI hierarchy: link vs torus axis vs chip aggregate (all per direction unless stated). */
+function iciNotes(spec: AcceleratorSpec): string[] {
+  const dims = spec.iciTorusDims;
+  if (!dims) return [];
+  const agg = spec.scaleUpBandwidthGBs / 2;
+  const axis = agg / dims;
+  return [
+    `ICI: ${axis / 2} GB/s per link · ${axis} GB/s per torus axis (2 neighbour links) · ${agg} GB/s chip aggregate over ${dims * 2} links (${dims}D torus; ${spec.scaleUpBandwidthGBs} GB/s bidirectional as marketed).`,
+    `A 1-D collective (one mesh axis) gets one torus axis (${axis} GB/s); only groups larger than one axis stripe over several. Beyond the ${spec.scaleUpDomain.toLocaleString()}-chip pod, traffic crosses DCN (≈ 12.5–25 GB/s per chip, 5–10 µs).`,
+  ];
+}
+
 function makeAccelerator(spec: AcceleratorSpec, i: number): AtomicModule {
   const look = LOOK[spec.id] ?? { short: spec.id.toUpperCase(), color: '#a3a3a3' };
   return defineModule({
@@ -49,7 +66,7 @@ function makeAccelerator(spec: AcceleratorSpec, i: number): AtomicModule {
       slot: 'hardware',
       category: 'Hardware Cluster',
       tags: [spec.vendor.toLowerCase(), spec.family, String(spec.releaseYear)],
-      description: `${spec.hbmGB} GB HBM @ ${spec.hbmBandwidthTBs} TB/s, ${spec.peakTflops.bf16 ?? 0} dense BF16 TFLOP/s, ${spec.scaleUpDomain}-device scale-up domain.`,
+      description: `${spec.hbmGB} GB (${(spec.hbmGB * 1e9 / 1024 ** 3).toFixed(0)} GiB) HBM @ ${spec.hbmBandwidthTBs} TB/s, ${spec.peakTflops.bf16 ?? 0} dense BF16 TFLOP/s, ${spec.scaleUpDomain}-device scale-up domain.`,
       paperCitation: spec.sources[0],
       color: look.color,
       order: i,
@@ -67,12 +84,13 @@ function makeAccelerator(spec: AcceleratorSpec, i: number): AtomicModule {
       ],
       notes: [
         `Dense TFLOP/s: ${DTYPES.filter((d) => spec.peakTflops[d]).map((d) => `${d} ${spec.peakTflops[d]}`).join(', ')}`,
+        ...iciNotes(spec),
         ...(spec.notes ? [spec.notes] : []),
         ...spec.sources.map((s) => `Source: ${s.label}`),
       ],
       stats: [
         { label: 'HBM used / capacity', value: `${fmtBytes(r.memory.total)} / ${fmtBytes(r.memory.capacity)}` },
-        { label: 'Scale-up', value: `${spec.scaleUpBandwidthGBs} GB/s × ${spec.scaleUpDomain}` },
+        { label: spec.iciTorusDims ? 'ICI (bidir) × pod' : 'Scale-up (bidir)', value: `${spec.scaleUpBandwidthGBs} GB/s × ${spec.scaleUpDomain}` },
         { label: 'Cluster $/hr', value: fmtUsd(r.run.costPerHourUsd) },
         { label: 'IT power', value: `${r.run.powerMW.toFixed(2)} MW` },
       ],

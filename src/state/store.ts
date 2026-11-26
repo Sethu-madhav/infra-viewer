@@ -4,7 +4,7 @@ import { registry } from '@/core/registry';
 import { carryOverParams, defaultsOf, normalizeParams } from '@/core/defineModule';
 import { AB_DEMO, DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
 import { sanitizeConfig } from './sanitize';
-import { decodeShared, encodeShared, type SharedState } from './url';
+import { decodeShared, encodeSharedCompact, type SharedState } from './url';
 
 export type Side = 'a' | 'b';
 export type AbMode = 'off' | 'split' | 'ghost';
@@ -46,6 +46,8 @@ export interface AppState {
   setModel(side: Side, patch: Partial<ModelDims>): void;
   setTraining(side: Side, patch: Partial<TrainingConfig>): void;
   loadPreset(side: Side, presetId: string): void;
+  /** Reload the preset this side came from, discarding edits (no-op for custom / URL configs). */
+  resetPreset(side: Side): void;
   /** Load the spec's A/B demo pair (Classic Baseline vs Frontier Showcase) and enter split mode. */
   loadAbDemo(): void;
   loadConfigs(input: { a: unknown; b?: unknown; ab?: AbMode; zoom?: ZoomLevel }, source: string): void;
@@ -71,6 +73,15 @@ export interface AppState {
 }
 
 let toastSeq = 1;
+
+/** Below this width a split view collapses both side panels so each viewport keeps room. */
+export const SPLIT_COLLAPSE_PX = 1500;
+
+/** Panel state to apply when entering `mode`: split on a narrow window closes the side panels. */
+function narrowSplit(mode: AbMode): Partial<Pick<AppState, 'sidebarOpen' | 'telemetryOpen'>> {
+  const wide = typeof window !== 'undefined' ? window.innerWidth : 1600;
+  return mode === 'split' && wide < SPLIT_COLLAPSE_PX ? { sidebarOpen: false, telemetryOpen: false } : {};
+}
 
 function presetConfig(id: string): ArchConfig {
   const p = getPreset(id) ?? PRESETS[0]!;
@@ -196,10 +207,19 @@ export const useStore = create<AppState>()((set, get) => {
       }
     },
 
+    resetPreset(side) {
+      const id = get().presetIds[side];
+      if (!id) return;
+      const { config } = sanitizeConfig(getPreset(id)!.config);
+      set((s) => ({ configs: { ...s.configs, [side]: config }, pristine: { ...s.pristine, [side]: true } }));
+      get().pushToast('info', `Reset ${side.toUpperCase()} to "${getPreset(id)!.name}"`);
+    },
+
     loadAbDemo() {
       get().loadPreset('a', AB_DEMO.a);
       get().loadPreset('b', AB_DEMO.b);
-      set((s) => ({ abMode: s.abMode === 'off' ? 'split' : s.abMode, flyNonce: s.flyNonce + 1 }));
+      const mode = get().abMode === 'off' ? 'split' : get().abMode;
+      set((s) => ({ abMode: mode, flyNonce: s.flyNonce + 1, ...narrowSplit(mode) }));
     },
 
     loadConfigs(input, source) {
@@ -235,7 +255,7 @@ export const useStore = create<AppState>()((set, get) => {
     },
 
     setAbMode(mode) {
-      set((s) => ({ abMode: mode, activeSide: mode === 'off' ? 'a' : s.activeSide, selectedSlot: mode === 'off' && s.activeSide === 'b' ? null : s.selectedSlot }));
+      set((s) => ({ abMode: mode, activeSide: mode === 'off' ? 'a' : s.activeSide, selectedSlot: mode === 'off' && s.activeSide === 'b' ? null : s.selectedSlot, ...(mode !== s.abMode ? narrowSplit(mode) : {}) }));
     },
 
     cycleAbMode() {
@@ -305,15 +325,16 @@ for (const t of useStore.getState().toasts) setTimeout(() => useStore.getState()
 
 /* ────────────────────────── URL hash sync ────────────────────────── */
 
+/** Full state for JSON export (B only while A/B is on). */
 export function currentShared(): SharedState {
   const s = useStore.getState();
   const shared: SharedState = { a: s.configs.a, ab: s.abMode, zoom: s.zoom };
-  if (s.abMode !== 'off' || s.configs.b !== s.configs.a) shared.b = s.configs.b;
+  if (s.abMode !== 'off') shared.b = s.configs.b;
   return shared;
 }
 
 export function shareUrl(): string {
-  return `${location.origin}${location.pathname}#${encodeShared(currentShared())}`;
+  return `${location.origin}${location.pathname}#${encodeSharedCompact(currentShared())}`;
 }
 
 let lastWrittenHash = '';
@@ -325,7 +346,7 @@ export function installUrlSync(): () => void {
     if (s.configs === prev.configs && s.abMode === prev.abMode && s.zoom === prev.zoom) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      const hash = '#' + encodeShared(currentShared());
+      const hash = '#' + encodeSharedCompact(currentShared());
       if (hash !== location.hash) {
         lastWrittenHash = hash;
         history.replaceState(null, '', hash);

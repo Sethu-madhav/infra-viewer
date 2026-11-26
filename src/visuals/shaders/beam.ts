@@ -67,6 +67,6 @@ void main() {
   float core = pow(abs(dot(normalize(vN), normalize(vV))), 1.4);
   vec3 c = mix(uColor, uPhaseColor, uPhaseMix * uActivity);
   float k = (uBase + dash * 2.2 * (0.3 + 0.7 * uActivity)) * (0.35 + 0.9 * core) * vActive;
-  gl_FragColor = vec4(fxApply(c * uIntensity * k), clamp(k, 0.0, 1.0));
+  gl_FragColor = vec4(fxApply(c * uIntensity * k), fxAlpha(clamp(k, 0.0, 1.0)));
 }
 `;

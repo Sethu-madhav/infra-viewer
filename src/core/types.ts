@@ -135,16 +135,19 @@ export type AcceleratorFamily =
   | 'hopper'
   | 'blackwell'
   | 'blackwell-ultra'
+  | 'rubin'
   | 'cdna3'
+  | 'cdna4'
   | 'tpu-v5'
-  | 'tpu-v6';
+  | 'tpu-v6'
+  | 'tpu-v7';
 
 export interface AcceleratorSpec {
   id: string;
   name: string;
   vendor: 'NVIDIA' | 'AMD' | 'Google';
   family: AcceleratorFamily;
-  /** HBM capacity per device, GB (decimal). */
+  /** HBM capacity per device in decimal GB (10⁹ B) as marketed; the UI shows bytes in binary GiB. */
   hbmGB: number;
   /** HBM bandwidth per device, TB/s. */
   hbmBandwidthTBs: number;
@@ -152,6 +155,13 @@ export interface AcceleratorSpec {
   peakTflops: Partial<Record<DType, number>>;
   /** Scale-up (NVLink / Infinity Fabric / ICI) bandwidth per device, GB/s, bidirectional as marketed. */
   scaleUpBandwidthGBs: number;
+  /**
+   * TPU only: ICI torus dimensionality (3 for v5p / v7, 2 for v6e). Per-axis ICI bandwidth is
+   * scaleUpBandwidthGBs / 2 / dims (one direction, both neighbour links of an axis).
+   */
+  iciTorusDims?: 2 | 3;
+  /** Attention-core throughput multiplier from faster softmax (exp) units, e.g. 2 on Blackwell Ultra / Rubin. */
+  attentionSpeedup?: number;
   /** Devices sharing one scale-up domain (8 for HGX, 72 for NVL72, pod slice for TPU). */
   scaleUpDomain: number;
   /** Devices per physical node / tray drawn in the cluster view. */
@@ -207,7 +217,12 @@ export interface NumericsPolicy {
   commBytes: number;
   /** Bytes per element of KV cache entries. */
   kvBytes: number;
-  /** Multiplier ≤ 1 on achievable matmul efficiency (scaling / casting overhead). */
+  /** Average bytes per element of MoE all-to-all (dispatch + combine); defaults to `commBytes`. */
+  a2aBytes?: number;
+  /**
+   * Relative multiplier ≤ 1 on the engine's MATMUL_CEILING for this dtype's peak (scaling-factor
+   * bookkeeping, casts, BF16 islands). Applied exactly once.
+   */
   efficiency: number;
 }
 
@@ -233,6 +248,8 @@ export interface KernelPolicy {
   attentionEfficiency: number;
   /** Tile edge length (tokens) for visuals. */
   tileSize: number;
+  /** Dtype of the attention core (QKᵀ, PV). Defaults to BF16 for FP8/FP4 recipes, else the compute dtype. */
+  attentionDtype?: DType;
 }
 
 export interface ParallelPolicy {
@@ -245,7 +262,11 @@ export interface ParallelPolicy {
   zeroStage: 0 | 1 | 2 | 3;
   /** Interleaved virtual pipeline stages per rank (≥1). */
   virtualStages: number;
+  /** Effective pipeline schedule (defaults to 1F1B, or interleaved when virtualStages > 1). */
+  schedule?: PipelineSchedule;
 }
+
+export type PipelineSchedule = '1f1b' | 'interleaved' | 'dualpipe';
 
 export interface ResolvedPolicies {
   cluster: ClusterPolicy;
@@ -291,6 +312,15 @@ export interface MetricContribution {
   quadraticActivationElemsPerTokenPerLayer?: number;
   /** Extra HBM bytes per token per layer beyond weights + activations (e.g. materialized S). */
   extraHbmBytesPerTokenPerLayer?: number;
+  /**
+   * Wasted forward FLOPs per token per layer that run on hardware but are not useful model FLOPs
+   * (e.g. MoE capacity-factor padding). Counted in HFU and step time, excluded from MFU.
+   */
+  paddingFlopsPerTokenPerLayer?: number;
+  /** Subset of `kvCacheElemsPerTokenPerLayer` that is NOT sharded by TP (MLA's shared latent + RoPE key). */
+  kvTpReplicatedElemsPerTokenPerLayer?: number;
+  /** Sliding-window size in tokens (non-additive: the engine takes the smallest across slots). */
+  attentionWindow?: number;
   /** MoE all-to-all elements per token per layer, one direction, forward (dispatch). */
   a2aElemsPerTokenPerLayer?: number;
   /** Fraction of layers this contribution touches (MoE layers / total). Informational. */
@@ -376,8 +406,10 @@ export interface RooflinePoint {
   slot: SlotId;
   /** FLOP / byte. */
   arithmeticIntensity: number;
-  /** Attainable TFLOP/s per GPU at this intensity. */
+  /** Attainable TFLOP/s per GPU at this intensity (roofline ceiling). */
   attainableTflops: number;
+  /** Achieved TFLOP/s per GPU: flops / max(compute time, HBM time). */
+  achievedTflops: number;
   bound: 'compute' | 'memory';
 }
 
@@ -558,6 +590,11 @@ export interface VisualHandle {
   dispose(): void;
   /** Approximate bounding radius (for camera focus); defaults to computed bounds. */
   radius?: number;
+  /**
+   * Ghost (A/B overlay) rendering: tints every material magenta through the shared `uGhost` uniform.
+   * The scene also makes the materials translucent with depthWrite=false.
+   */
+  setGhost?(on: boolean): void;
 }
 
 export interface InspectInfo {

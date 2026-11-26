@@ -1,7 +1,7 @@
 import type { InspectInfo, SlotId } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
-import { useStore, type Side } from '@/state/store';
+import { MICRO_SLOTS, useStore, type MicroSlot, type Side } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { ModuleChips, ParamControls, SeverityChip } from './controls';
 
@@ -12,6 +12,13 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
   const sel = useStore((s) => s.configs[side].slots[slot]);
   const select = useStore((s) => s.select);
   const abMode = useStore((s) => s.abMode);
+  const zoom = useStore((s) => s.zoom);
+  const microSlot = MICRO_SLOTS.includes(slot as MicroSlot) ? (slot as MicroSlot) : null;
+  const zoomMicro = () => {
+    const st = useStore.getState();
+    st.setMicroSlot(microSlot!);
+    st.setZoom('micro');
+  };
   const sim = useSim(side);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
@@ -57,6 +64,11 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
         )}
       </div>
       {mod?.meta.description && <p className="lb-inspect-desc">{mod.meta.description}</p>}
+      {microSlot && zoom !== 'micro' && (
+        <button type="button" className="lb-btn lb-zoom-micro" onClick={zoomMicro} title="Open the close-up kernel view for this module">
+          Zoom into Micro-Kernel <kbd>4</kbd>
+        </button>
+      )}
       {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}
 
       {info && info.tensorIO.length > 0 && (

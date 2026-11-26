@@ -10,3 +10,4 @@ export * from './geo';
 export * from './meshes';
 export * from './params';
 export * from './rng';
+export * from './normSites';

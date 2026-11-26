@@ -65,6 +65,6 @@ void main() {
   float pulse = exp(-pow((b - 0.5) * 7.0, 2.0)) * uPulse * (0.25 + 0.75 * uActivity);
   vec3 col = base * (uBody * lam) + base * uRim * fres + uPhaseColor * pulse * 2.2 + base * vGlow * uGlowGain;
   float a = clamp(uOpacity + fres * 0.55 + pulse * 0.4 + vGlow * 0.4, 0.0, 1.0);
-  gl_FragColor = vec4(fxApply(col), a);
+  gl_FragColor = vec4(fxApply(col), fxAlpha(a));
 }
 `;

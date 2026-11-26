@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { SimulationResult } from '@/core/types';
 import { THEME } from '@/visuals/theme';
+import { peakTflopsFor } from '@/engine';
 import { useStore } from '@/state/store';
 import { useActiveSim, getSimError } from '@/state/sim';
 import { clock } from '@/state/clock';
@@ -41,6 +42,31 @@ function LiveTokens({ sim }: { sim: SimulationResult }) {
   return <span ref={ref}>0</span>;
 }
 
+/**
+ * MFU is measured against the peak of the compute dtype, so FP8/FP4 runs read lower than BF16 ones
+ * at the same speed. The tile names the denominator and adds a BF16-equivalent figure.
+ */
+function MfuTile({ sim }: { sim: SimulationResult }) {
+  const dtype = sim.context.numerics.computeDtype;
+  const { mfu, hfu, achievedTflopsPerGpu } = sim.throughput;
+  const bf16Peak = peakTflopsFor(sim.context.cluster.accelerator, 'bf16');
+  const bf16Eq = bf16Peak > 0 ? achievedTflopsPerGpu / bf16Peak : NaN;
+  const badBelow = dtype === 'fp4' ? 0.12 : 0.2;
+  return (
+    <Tile
+      label={`MFU (vs ${dtype.toUpperCase()})`}
+      value={fmtPct(mfu)}
+      sub={
+        <>
+          {dtype !== 'bf16' && Number.isFinite(bf16Eq) && <span title="Achieved TFLOP/s ÷ BF16 dense peak">BF16-eq {fmtPct(bf16Eq)} · </span>}
+          HFU {fmtPct(hfu)} · {fmtTflops(achievedTflopsPerGpu)}
+        </>
+      }
+      tone={mfu >= 0.4 ? 'good' : mfu < badBelow ? 'bad' : undefined}
+    />
+  );
+}
+
 function Body({ sim }: { sim: SimulationResult }) {
   const mem = sim.memory;
   const kv = sim.kvCache;
@@ -48,12 +74,7 @@ function Body({ sim }: { sim: SimulationResult }) {
     <>
       <div className="lb-tiles">
         <Tile label="Throughput" value={fmtRate(sim.throughput.tokensPerSec)} sub={`${fmtRate(sim.throughput.tokensPerSecPerGpu)} / GPU`} />
-        <Tile
-          label="MFU"
-          value={fmtPct(sim.throughput.mfu)}
-          sub={`HFU ${fmtPct(sim.throughput.hfu)} · ${fmtTflops(sim.throughput.achievedTflopsPerGpu)}`}
-          tone={sim.throughput.mfu >= 0.4 ? 'good' : sim.throughput.mfu < 0.2 ? 'bad' : undefined}
-        />
+        <MfuTile sim={sim} />
         <Tile label="Step time" value={fmtSeconds(sim.timing.stepTimeS)} sub={`${fmtCount(sim.context.derived.tokensPerStep)} tokens / step`} />
         <Tile label="Tokens trained (sim)" value={<LiveTokens sim={sim} />} sub={`of ${fmtCount(sim.context.training.totalTokens)}`} />
       </div>

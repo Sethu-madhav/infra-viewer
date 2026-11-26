@@ -20,6 +20,9 @@ import { simulateSafe } from '@/state/sim';
 import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
 
+/** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
+const GHOST_TINT = new Color(1, 0.31, 0.85);
+
 const STAGE_PALETTE = [
   THEME.accent.cobalt,
   THEME.accent.ultraviolet,
@@ -234,6 +237,7 @@ export function StackTower() {
           mat.transparent = true;
           mat.opacity = 0.2;
           mat.depthWrite = false;
+          if ((mat as MeshBasicMaterial).color) mat.color.lerp(GHOST_TINT, 0.6); // magenta, as the slot visuals
         }
         o.raycast = () => {};
       });

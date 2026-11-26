@@ -9,15 +9,23 @@ export function fmtCount(n: number, digits = 1): string {
   return `${Math.round(n * 100) / 100}`;
 }
 
+/**
+ * Bytes in binary units (KiB/MiB/GiB/TiB/PiB, 1024-based). Vendor HBM capacities are decimal GB
+ * (`hbmGB * 1e9`), so an "80 GB" H100 reads as 74.5 GiB, the same figure nvidia-smi reports.
+ */
 export function fmtBytes(b: number, digits = 1): string {
   const a = Math.abs(b);
-  if (a >= 1e15) return `${(b / 1e15).toFixed(digits)} PB`;
-  if (a >= 1e12) return `${(b / 1e12).toFixed(digits)} TB`;
-  if (a >= 1e9) return `${(b / 1e9).toFixed(digits)} GB`;
-  if (a >= 1e6) return `${(b / 1e6).toFixed(digits)} MB`;
-  if (a >= 1e3) return `${(b / 1e3).toFixed(digits)} KB`;
+  for (const [v, u] of BIN) if (a >= v) return `${(b / v).toFixed(digits)} ${u}`;
   return `${Math.round(b)} B`;
 }
+
+const BIN: [number, string][] = [
+  [1024 ** 5, 'PiB'],
+  [1024 ** 4, 'TiB'],
+  [1024 ** 3, 'GiB'],
+  [1024 ** 2, 'MiB'],
+  [1024, 'KiB'],
+];
 
 export function fmtFlops(f: number, digits = 2): string {
   const a = Math.abs(f);

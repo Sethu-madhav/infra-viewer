@@ -25,8 +25,12 @@ function warnOnce(key: string, msg: string, err?: unknown) {
   console.warn(`[LatentBlocks] ${msg}`, err ?? '');
 }
 
-/** Make every material under `root` translucent for the ghost (B overlay) rendering. */
+/**
+ * Ghost (B overlay) rendering: magenta tint via the visual's `uGhost` uniform / HeatFx, then every
+ * material translucent with depthWrite=false so A stays readable through it.
+ */
 function ghostify(handle: VisualHandle) {
+  handle.setGhost?.(true);
   handle.object.traverse((o) => {
     const mat = (o as Mesh).material as Material | Material[] | undefined;
     if (!mat) return;
@@ -110,6 +114,17 @@ export function SlotVisual({ slot, selection, view, position, depsKey = '' }: Pr
           st.setActiveSide(scene.side);
           st.select(slot);
         },
+        // Double-click a node in the cluster view to drill into the Model Stack it trains.
+        ...(view === 'cluster'
+          ? {
+              onDoubleClick: (e: ThreeEvent<MouseEvent>) => {
+                e.stopPropagation();
+                const st = useStore.getState();
+                st.setActiveSide(scene.side);
+                st.setZoom('stack');
+              },
+            }
+          : {}),
       }
     : {};
 

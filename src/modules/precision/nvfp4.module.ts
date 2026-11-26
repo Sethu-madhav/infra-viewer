@@ -6,10 +6,13 @@ import { createVisual } from './nvfp4.visual';
 
 /**
  * NVFP4 training: E2M1 values with an FP8 (E4M3) scale per 16-element block plus a per-tensor FP32 scale.
- * A fraction of layers stays in BF16 for stability; effective efficiency (relative to FP4 peak) is
- * 1 / ((1−b)/e₄ + b·peak₄/peak₁₆) with e₄ the FP4-GEMM efficiency and b the BF16 layer share.
+ * A fraction of layers stays in BF16 for stability; effective efficiency (relative to the engine's GEMM
+ * ceiling at FP4 peak, applied once) is 1 / ((1−b)/e₄ + b·peak₄/peak₁₆), with e₄ the relative FP4-GEMM
+ * efficiency (quantisation kernels, Hadamard transforms, stochastic rounding) and b the BF16 layer share.
  */
-const FP4_GEMM_EFF = 0.6;
+const FP4_REL_EFF = 0.82;
+/** Relative efficiency when the device lacks FP4 and falls back to FP8 (MX-style casts) or BF16. */
+const FALLBACK_EFF: Record<string, number> = { fp8: 0.9, bf16: 1 };
 
 export default defineModule({
   meta: {
@@ -33,9 +36,9 @@ export default defineModule({
     const acc = ctx.cluster.accelerator;
     const dtype = resolveDtype(acc, 'fp4');
     const b = p.bf16LayerPct / 100;
-    const e4 = FP4_GEMM_EFF - (p.hadamard ? 0.03 : 0) - (p.stochasticRounding ? 0.01 : 0);
+    const e4 = FP4_REL_EFF - (p.hadamard ? 0.03 : 0) - (p.stochasticRounding ? 0.01 : 0);
     const ratio = peakTflopsFor(acc, dtype) / peakTflopsFor(acc, 'bf16');
-    const efficiency = dtype === 'fp4' ? 1 / ((1 - b) / e4 + b * ratio) : 0.7;
+    const efficiency = dtype === 'fp4' ? 1 / ((1 - b) / e4 + b * ratio) : (FALLBACK_EFF[dtype] ?? 1);
     return {
       numerics: { computeDtype: dtype, weightBytes: 2, gradBytes: 2, activationBytes: 1.25, masterWeightBytes: 4, commBytes: 2, kvBytes: 1, efficiency },
     };
@@ -44,7 +47,7 @@ export default defineModule({
     const acc = ctx.cluster.accelerator;
     const out: Issue[] = [];
     if (!supportsDtype(acc, 'fp4'))
-      out.push({ severity: 'error', message: `${acc.name} has no FP4 tensor cores — NVFP4 requires Blackwell (falls back to ${resolveDtype(acc, 'fp4').toUpperCase()})` });
+      out.push({ severity: 'error', message: `${acc.name} has no FP4 tensor cores — NVFP4 needs Blackwell-class (or MXFP4 on CDNA 4); falls back to ${resolveDtype(acc, 'fp4').toUpperCase()}` });
     return out;
   },
   inspect: (p, ctx, r) =>
@@ -52,7 +55,7 @@ export default defineModule({
       'E2M1 values ∈ {0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6}',
       'x = s_tensor(FP32) · s_block(E4M3, 16 elems) · q(E2M1)',
       p.hadamard ? 'Wgrad inputs: X′ = X·H_16 (random Hadamard) to spread outliers' : 'No Hadamard transform',
-      `effective eff = 1 / ((1−b)/e₄ + b·peak₄/peak₁₆),  b = ${p.bf16LayerPct}%`,
+      `relative eff = 1 / ((1−b)/e₄ + b·peak₄/peak₁₆),  e₄ = 0.82 − Hadamard − SR,  b = ${p.bf16LayerPct}%`,
     ], ['NVIDIA trained a 12B model on 10T tokens in NVFP4 matching FP8 loss, keeping ~15% of layers (the final ones) in BF16.']),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

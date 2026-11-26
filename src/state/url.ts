@@ -1,4 +1,5 @@
-import type { ArchConfig, ZoomLevel } from '@/core/types';
+import type { ArchConfig, Params, ParamValue, ZoomLevel } from '@/core/types';
+import { registry } from '@/core/registry';
 
 export interface SharedState {
   a: ArchConfig;
@@ -27,6 +28,31 @@ export function fromBase64Url(b64: string): string {
 
 export function encodeShared(s: SharedState): string {
   return toBase64Url(JSON.stringify(s));
+}
+
+/** Drop params equal to the module's schema default (sanitizeConfig refills them on decode). */
+export function compactConfig(cfg: ArchConfig): unknown {
+  const slots: Record<string, { moduleId: string; params?: Params }> = {};
+  for (const [slot, sel] of Object.entries(cfg.slots)) {
+    const schema = registry.get(sel.moduleId)?.schema;
+    const params: Record<string, ParamValue> = {};
+    for (const [k, v] of Object.entries(sel.params)) if (!schema || schema[k]?.default !== v) params[k] = v;
+    slots[slot] = Object.keys(params).length ? { moduleId: sel.moduleId, params } : { moduleId: sel.moduleId };
+  }
+  return { ...cfg, slots };
+}
+
+/**
+ * Compact share-link encoding: params at their defaults are stripped, `b` is only present while A/B
+ * is on, and `ab` / `zoom` are omitted at their defaults ('off' / 'layer'). `decodeShared` reads both
+ * this and the older full form, so existing links keep working.
+ */
+export function encodeSharedCompact(s: SharedState): string {
+  const out: Record<string, unknown> = { a: compactConfig(s.a) };
+  if (s.ab !== 'off' && s.b) out.b = compactConfig(s.b);
+  if (s.ab !== 'off') out.ab = s.ab;
+  if (s.zoom !== 'layer') out.zoom = s.zoom;
+  return toBase64Url(JSON.stringify(out));
 }
 
 /** Returns the raw (unsanitised) shared state or null. Callers must sanitise configs. */

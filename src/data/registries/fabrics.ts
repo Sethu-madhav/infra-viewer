@@ -40,15 +40,28 @@ export const FABRICS: FabricSpec[] = [
     ],
   },
   {
+    id: 'roce-800',
+    name: 'RoCEv2 Ethernet 800G (Spectrum-X800)',
+    kind: 'ethernet',
+    perDeviceBandwidthGBs: 100,
+    latencyUs: 1.6,
+    sources: [
+      { label: 'NVIDIA Spectrum-X800 Ethernet platform', url: 'https://www.nvidia.com/en-us/networking/spectrumx/' },
+      { label: 'NVIDIA ConnectX-8 SuperNIC (800 Gb/s)', url: 'https://www.nvidia.com/en-us/networking/products/ethernet/supernic/' },
+    ],
+  },
+  {
     id: 'tpu-ici',
-    name: 'Google TPU Inter-Chip Interconnect (torus)',
+    name: 'Google TPU ICI pod + DCN (multislice)',
     kind: 'ici',
-    // One torus axis, both directions of the two neighbour links (~1/3 of v5p's 1200 GB/s bidirectional total).
-    perDeviceBandwidthGBs: 200,
-    latencyUs: 1,
+    // Inside a pod, collectives ride the chip's ICI torus, modelled from the accelerator spec
+    // (100 GB/s per link, 200 GB/s per axis, per direction). This entry is the scale-out part:
+    // the data-centre network between pods / slices, ≈ 12.5–25 GB/s per chip per direction.
+    perDeviceBandwidthGBs: 25,
+    latencyUs: 8,
     sources: [
       { label: 'Cloud TPU v5p docs (ICI bandwidth)', url: 'https://docs.cloud.google.com/tpu/docs/v5p' },
-      { label: 'How to Scale Your Model — TPU networking', url: 'https://jax-ml.github.io/scaling-book/tpus/' },
+      { label: 'How to Scale Your Model — TPU networking (ICI vs DCN)', url: 'https://jax-ml.github.io/scaling-book/tpus/' },
     ],
   },
 ];

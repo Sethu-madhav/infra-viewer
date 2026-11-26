@@ -2,7 +2,7 @@ import type { BottleneckKind, SimulationResult } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
-import { fmtBytes, fmtDays, fmtDeltaPct, fmtRatio, fmtUsd } from './format';
+import { fmtBytes, fmtDays, fmtDeltaPct, fmtRatio, fmtTflops, fmtUsd } from './format';
 import { Icon } from './icons';
 
 /* ───────────────────────── A/B diff banner ───────────────────────── */
@@ -38,8 +38,23 @@ function badges(a: SimulationResult, b: SimulationResult): Badge[] {
     detail: `${fmtDays(a.run.trainingDays)} → ${fmtDays(b.run.trainingDays)}`,
     good: Math.abs(days) < 0.01 ? null : days < 0,
   });
+  const dtA = a.context.numerics.computeDtype;
+  const dtB = b.context.numerics.computeDtype;
+  if (dtA !== dtB) {
+    // MFU denominators differ (each side's own dtype peak) → compare achieved TFLOP/s instead.
+    const ta = a.throughput.achievedTflopsPerGpu;
+    const tb = b.throughput.achievedTflopsPerGpu;
+    const r = ta > 0 ? tb / ta : NaN;
+    if (Number.isFinite(r))
+      out.push({
+        label: 'TFLOP/s/GPU',
+        value: r >= 1 ? fmtRatio(r) : `${fmtRatio(1 / r)} lower`,
+        detail: `${fmtTflops(ta)} (${dtA.toUpperCase()}) → ${fmtTflops(tb)} (${dtB.toUpperCase()}): MFU uses different peaks`,
+        good: Math.abs(r - 1) < 0.01 ? null : r > 1,
+      });
+  }
   const mfu = (b.throughput.mfu - a.throughput.mfu) * 100;
-  out.push({ label: 'MFU', value: `${mfu > 0 ? '+' : mfu < 0 ? '−' : '±'}${Math.abs(mfu).toFixed(1)} pt`, detail: `${(a.throughput.mfu * 100).toFixed(1)}% → ${(b.throughput.mfu * 100).toFixed(1)}%`, good: Math.abs(mfu) < 0.05 ? null : mfu > 0 });
+  out.push({ label: 'MFU', value: `${mfu > 0 ? '+' : mfu < 0 ? '−' : '±'}${Math.abs(mfu).toFixed(1)} pt`, detail: `${(a.throughput.mfu * 100).toFixed(1)}% (vs ${dtA.toUpperCase()}) → ${(b.throughput.mfu * 100).toFixed(1)}% (vs ${dtB.toUpperCase()})`, good: Math.abs(mfu) < 0.05 ? null : mfu > 0 });
   const vram = rel(a.memory.total, b.memory.total);
   out.push({
     label: 'VRAM/GPU',

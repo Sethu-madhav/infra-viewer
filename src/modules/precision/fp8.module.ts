@@ -1,15 +1,16 @@
 import { defineModule } from '@/core/defineModule';
 import type { Issue } from '@/core/types';
-import { supportsDtype } from '@/engine/hardware';
+import { hasMicroscaling, supportsDtype } from '@/engine/hardware';
 import { precisionInspect } from '../_shared/precision';
 import { createVisual } from './fp8.visual';
 
 /**
  * FP8 (E4M3 fwd / E5M2 grads) GEMMs with BF16 storage and FP32 master weights.
- * Recipe efficiency covers scaling-factor bookkeeping and casts: per-tensor delayed scaling (TE) ≈ 0.8,
- * fine-grained 1×128 / 128×128 block scaling (DeepSeek-V3) ≈ 0.7, MXFP8 hardware block scales ≈ 0.78.
+ * Recipe efficiency is RELATIVE to the engine's sustained-GEMM ceiling (applied once): per-tensor
+ * delayed scaling (TE) ≈ 0.92, fine-grained 1×128 / 128×128 block scaling with FP32 promotion every
+ * 128 elements (DeepSeek-V3) ≈ 0.85, MXFP8 hardware block scales ≈ 0.90.
  */
-const RECIPE_EFF: Record<string, number> = { tensorwise: 0.8, blockwise: 0.7, mxfp8: 0.78 };
+const RECIPE_EFF: Record<string, number> = { tensorwise: 0.92, blockwise: 0.85, mxfp8: 0.9 };
 
 export default defineModule({
   meta: {
@@ -39,7 +40,7 @@ export default defineModule({
   },
   computeMetrics: (ctx, p) => {
     const native = supportsDtype(ctx.cluster.accelerator, 'fp8');
-    const mxPenalty = p.recipe === 'mxfp8' && !ctx.cluster.accelerator.family.startsWith('blackwell') ? 0.8 : 1;
+    const mxPenalty = p.recipe === 'mxfp8' && !hasMicroscaling(ctx.cluster.accelerator.family) ? 0.8 : 1;
     return {
       numerics: {
         computeDtype: native ? 'fp8' : 'bf16',
@@ -49,7 +50,9 @@ export default defineModule({
         masterWeightBytes: 4,
         commBytes: 2,
         kvBytes: 1,
-        efficiency: native ? (RECIPE_EFF[p.recipe] ?? 0.8) * mxPenalty : 1,
+        // MoE all-to-all: FP8 dispatch (1 B) + BF16 combine (2 B) when activations are FP8.
+        a2aBytes: native && p.fp8Activations ? 1.5 : 2,
+        efficiency: native ? (RECIPE_EFF[p.recipe] ?? 0.92) * mxPenalty : 1,
       },
     };
   },
@@ -57,7 +60,7 @@ export default defineModule({
     const acc = ctx.cluster.accelerator;
     const out: Issue[] = [];
     if (!supportsDtype(acc, 'fp8')) out.push({ severity: 'warning', message: `${acc.name} has no native FP8 tensor cores: matmuls fall back to BF16` });
-    else if (p.recipe === 'mxfp8' && !acc.family.startsWith('blackwell')) out.push({ severity: 'warning', message: 'MXFP8 block scaling is native only on Blackwell; emulated on this device' });
+    else if (p.recipe === 'mxfp8' && !hasMicroscaling(acc.family)) out.push({ severity: 'warning', message: 'MXFP8 block scaling is native only on Blackwell-class GPUs and CDNA 4; emulated on this device' });
     return out;
   },
   inspect: (p, ctx, r) =>

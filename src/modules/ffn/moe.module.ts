@@ -48,7 +48,9 @@ export default defineModule({
       paramsPerLayer: avg(dense, (p.numExperts + p.numShared) * expert + router),
       activeParamsPerLayer: avg(dense, (k + p.numShared) * expert + router),
       expertParamsPerLayer: frac * p.numExperts * expert,
-      matmulFlopsPerTokenPerLayer: avg(2 * dense, 2 * (k * p.capacityFactor * expert + p.numShared * expert + router)),
+      // Useful FLOPs only (MFU numerator); capacity padding is reported separately (HFU / step time).
+      matmulFlopsPerTokenPerLayer: avg(2 * dense, 2 * (k * expert + p.numShared * expert + router)),
+      paddingFlopsPerTokenPerLayer: avg(0, 2 * k * (p.capacityFactor - 1) * expert),
       activationElemsPerTokenPerLayer: avg(d + 3 * p.denseFfnDim, d + 2 * p.numExperts + k * p.capacityFactor * (d + 3 * p.expertDim) + p.numShared * 3 * p.expertDim),
       a2aElemsPerTokenPerLayer: frac * d * p.capacityFactor * fanout,
       layerFraction: frac,
@@ -63,7 +65,7 @@ export default defineModule({
     else if (p.numExperts % ep !== 0) out.push({ severity: 'warning', message: `${p.numExperts} experts not divisible by EP=${ep}: uneven expert placement` });
     if (p.denseLayers >= ctx.model.nLayers) out.push({ severity: 'warning', message: 'All layers are dense — the MoE block is never used' });
     if (ep === 1 && p.numExperts >= 32) out.push({ severity: 'info', message: 'EP=1: every data-parallel rank stores all experts' });
-    if (p.capacityFactor > 1) out.push({ severity: 'info', message: `Capacity factor ${p.capacityFactor}: expert buffers padded by ${fmtPct(p.capacityFactor - 1, 0)}; overflow tokens dropped` });
+    if (p.capacityFactor > 1) out.push({ severity: 'info', message: `Capacity factor ${p.capacityFactor}: expert GEMMs padded by ${fmtPct(p.capacityFactor - 1, 0)} (counted in HFU, not MFU); overflow tokens dropped` });
     if (p.nodeLimit > 0 && ep * ctx.parallel.tp <= ctx.cluster.accelerator.scaleUpDomain)
       out.push({ severity: 'info', message: 'Node-limited routing has no effect: the EP group fits in one scale-up domain' });
     return out;
@@ -87,7 +89,8 @@ export default defineModule({
       ],
       notes: [
         'Switch Transformer (arXiv:2101.03961) introduced top-1 routing and capacity factors; DeepSeekMoE splits experts finely and isolates shared experts.',
-        'All-to-all volume per token per MoE layer = K·d (dispatch) + K·d (combine), ×2 for backward.',
+        'All-to-all volume per token per MoE layer = K·d (dispatch) + K·d (combine), ×2 for backward. With FP8 activations, dispatch is FP8 and combine BF16 (1.5 B average).',
+        'MFU counts 2·(K + S)·3·d·f_e + 2·d·E useful FLOPs; the (C − 1)·K expert slots of padding are hardware FLOPs only.',
       ],
       stats: [
         { label: 'Total / active params', value: `${fmtCount(r.params.total)} / ${fmtCount(r.params.active)}` },

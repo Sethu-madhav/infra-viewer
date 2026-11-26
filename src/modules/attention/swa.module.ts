@@ -39,7 +39,10 @@ export default defineModule({
         `mean attended ctx = W − W²/(2L) = ${Math.round(causalMeanContext(s, p.window))}  (full causal: ${Math.round((s + 1) / 2)})`,
         `receptive field ≈ W·n_layers = ${(p.window * nLayers).toLocaleString()} tokens`,
       ],
-      notes: ['KV-cache figures are averaged over the configured sequence (ring buffer of W tokens).'],
+      notes: [
+        'KV cache / token is the full per-token size; a sequence holds a ring buffer of min(L, W) tokens.',
+        `Context parallel: each rank only needs KV from ⌈W / (L/cp)⌉ predecessors (${Math.min(ctx.parallel.cp - 1, Math.ceil(p.window / (s / ctx.parallel.cp)))} ring steps).`,
+      ],
       stats: attentionStats(r),
     };
   },

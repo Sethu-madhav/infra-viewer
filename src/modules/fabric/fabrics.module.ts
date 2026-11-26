@@ -8,6 +8,7 @@ const LOOK: Record<string, { short: string; color: string }> = {
   'ib-ndr': { short: 'NDR', color: '#f59e0b' },
   'ib-xdr': { short: 'XDR', color: '#f97316' },
   'roce-400': { short: 'RoCE', color: '#eab308' },
+  'roce-800': { short: 'RoCE 800', color: '#a3e635' },
   'tpu-ici': { short: 'ICI', color: '#4285f4' },
 };
 
@@ -47,7 +48,12 @@ function makeFabric(spec: FabricSpec, i: number): AtomicModule {
     inspect: (p, ctx, r) => ({
       tensorIO: [{ label: 'Per device', shape: `${p.nicsPerGpu} × ${spec.perDeviceBandwidthGBs} GB/s ÷ ${p.oversubscription} = ${ctx.fabric.fabric.perDeviceBandwidthGBs.toFixed(0)} GB/s` }],
       equations: ['T_allreduce = 2(n−1)/n · B / bw + 2·log₂(n)·α', 'T_allgather = T_reducescatter = (n−1)/n · B / bw + log₂(n)·α'],
-      notes: [`Scale-up (${ctx.cluster.accelerator.scaleUpBandwidthGBs} GB/s) is used for groups that fit in ${ctx.cluster.accelerator.scaleUpDomain} devices.`, ...spec.sources.map((s) => `Source: ${s.label}`)],
+      notes: [
+        ctx.cluster.accelerator.iciTorusDims
+          ? `In-pod collectives ride ICI (${ctx.cluster.accelerator.scaleUpBandwidthGBs / 2 / ctx.cluster.accelerator.iciTorusDims} GB/s per torus axis per direction); this fabric carries traffic between pods.`
+          : `Scale-up (${ctx.cluster.accelerator.scaleUpBandwidthGBs} GB/s) is used for groups that fit in ${ctx.cluster.accelerator.scaleUpDomain} devices.`,
+        ...spec.sources.map((s) => `Source: ${s.label}`),
+      ],
       stats: [
         { label: 'DP traffic / GPU / step', value: fmtBytes(r.comm.dp.bytesPerStep) },
         { label: 'PP traffic / GPU / step', value: fmtBytes(r.comm.pp.bytesPerStep) },

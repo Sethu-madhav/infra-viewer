@@ -11,7 +11,11 @@ export function InspectPopover({ hostSides }: { hostSides: Side[] }) {
   const side = hostSides.includes(activeSide) ? activeSide : null;
   const anchor = useSlotAnchor(side ?? 'a', side ? selected : null);
   const gl = useThree((s) => s.gl);
-  /** Keep the card inside the visible canvas area, between the HUD side panels, by sliding it. */
+  /**
+   * Keep the card inside the visible canvas area by sliding it: horizontally between the HUD side
+   * panels, vertically below the top bar / A/B diff banner and above the timeline. If it is still
+   * taller than that band it gets a max-height and scrolls.
+   */
   const keepInView = (el: HTMLDivElement, x: number, y: number) => {
     const card = el.firstElementChild as HTMLElement | null;
     if (!card) return;
@@ -21,12 +25,22 @@ export function InspectPopover({ hostSides }: { hostSides: Side[] }) {
     const pad = 12;
     const minX = Math.max(pad, sidebar && sidebar.right > canvas.left ? sidebar.right - canvas.left + pad : pad);
     const maxX = (drawer && drawer.left < canvas.right ? drawer.left - canvas.left : canvas.width) - pad;
+    const below = (sel: string) => {
+      const r = document.querySelector(sel)?.getBoundingClientRect();
+      return r && r.height > 0 && r.bottom > canvas.top && r.top < canvas.top + canvas.height / 2 ? r.bottom - canvas.top + pad : pad;
+    };
+    const minY = Math.max(pad, below('.lb-topbar'), below('.lb-diff'));
+    const tl = document.querySelector('.lb-timeline')?.getBoundingClientRect();
+    const maxY = (tl && tl.height > 0 && tl.top < canvas.bottom ? tl.top - canvas.top : canvas.height) - pad;
+    const body = card.firstElementChild as HTMLElement | null; // the scrollable .lb-inspect
+    const maxH = `${Math.max(160, Math.floor(Math.min(maxY - minY, 560, window.innerHeight * 0.7)))}px`;
+    if (body && body.style.maxHeight !== maxH) body.style.maxHeight = maxH;
     const w = card.offsetWidth;
     const h = card.offsetHeight;
     const left = x + 18;
     const top = y - h * 0.45;
     const dx = Math.round(Math.max(minX - left, Math.min(0, maxX - (left + w))));
-    const dy = Math.round(Math.max(pad - top, Math.min(0, canvas.height - pad - (top + h))));
+    const dy = Math.round(Math.max(minY - top, Math.min(0, maxY - (top + h))));
     const t = `translate(${18 + dx}px, ${dy - h * 0.45}px)`;
     if (card.style.transform !== t) card.style.transform = t;
   };

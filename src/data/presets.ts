@@ -69,7 +69,7 @@ export const PRESETS: Preset[] = [
   preset(
     'llama3-405b',
     'Llama-3.1 405B',
-    '126-layer dense GQA model on 16,384 H100s with TP8 × PP16 × DP128 at 8K context, BF16 — the setup reported at 38–43% MFU (arXiv:2407.21783 §3.3). 40% of layers checkpointed to fit 80 GB.',
+    '126-layer dense GQA model on 16,384 H100s with TP8 × PP16 × DP128 at 8K context, BF16 — the setup reported at 38–43% MFU (arXiv:2407.21783 §3.3). The paper balances 126 layers over PP=16 as 14 stages × 8 layers + 2 stages × 7 (first and last stages hold one layer fewer to offset the embedding and loss). 40% of layers checkpointed to fit 80 GB.',
     makeConfig(
       'Llama-3.1 405B',
       { nLayers: 126, dModel: 16384, nHeads: 128, headDim: 128 },
@@ -93,19 +93,19 @@ export const PRESETS: Preset[] = [
   preset(
     'deepseek-v3',
     'DeepSeek-V3 671B',
-    'MLA + 256-expert MoE (37B active), FP8 training on 2,048 GPUs with PP16 × EP64, 14.8T tokens, 2.664M GPU-hours pretraining (arXiv:2412.19437). Modelled on H100 (the real run used H800, reduced NVLink); DualPipe ≈ 1F1B here, and DeepSeek’s targeted recompute of RMSNorm / MLA up-projections / SwiGLU is approximated as 30% layer checkpointing.',
+    'MLA + 256-expert MoE (37B active), FP8 training on 2,048 H800s with PP16 (DualPipe) × EP64, 14.8T tokens, 2.664M GPU-hours pretraining (arXiv:2412.19437). 671B excludes the 14B multi-token-prediction module (685B released). 15,360 × 4,096 = 62.9M (60 Mi) tokens is the peak batch, reached after ramping from 3,072 sequences over the first 469B tokens. DeepSeek’s targeted recompute of RMSNorm / MLA up-projections / SwiGLU is approximated as partial layer checkpointing.',
     makeConfig(
       'DeepSeek-V3 671B',
       { nLayers: 61, dModel: 7168, nHeads: 128, headDim: 128 },
       { seqLen: 4096, globalBatchSeqs: 15360, microBatchSeqs: 1, totalTokens: 14.8e12 },
       {
-        hardware: ['h100', { gpuCount: 2048, pricePerHour: 2 }],
+        hardware: ['h800', { gpuCount: 2048, pricePerHour: 2 }],
         fabric: 'ib-ndr',
         precision: ['fp8', { recipe: 'blockwise', fp8Activations: true }],
         optimizer: ['adamw', { stateDtype: 'bf16' }],
-        recompute: ['recompute-full', { checkpointedPct: 30 }],
+        recompute: ['recompute-full', { checkpointedPct: 50 }],
         kernel: 'flash-attention',
-        parallelism: ['zero1', { tp: 1, pp: 16, ep: 64, virtualStages: 1 }],
+        parallelism: ['zero1', { tp: 1, pp: 16, ep: 64, virtualStages: 1, schedule: 'dualpipe' }],
         embedding: ['embedding', { vocabSize: 129280, tied: false }],
         posenc: ['rope', { theta: 10000 }],
         norm: ['rmsnorm', { placement: 'pre' }],
@@ -117,7 +117,7 @@ export const PRESETS: Preset[] = [
   preset(
     'gpt3-175b',
     'GPT-3 175B',
-    'The 2020 classic: MHA, learned absolute positions, post-2048 context, GeLU MLP, LayerNorm, 300B tokens (arXiv:2005.14165). Re-hosted on 1,024 H100s in BF16 (the original used FP16 on V100s).',
+    'The 2020 classic: MHA, learned absolute positions, 2,048 context, GeLU MLP, LayerNorm, 300B tokens (arXiv:2005.14165). The original alternated dense and locally banded sparse attention layers; modelled here as dense MHA. 1,536 × 2,048 = 3.15M (3 Mi) tokens per step approximates the paper’s 3.2M batch. Re-hosted on 1,024 H100s in BF16 (the original used FP16 on V100s).',
     makeConfig(
       'GPT-3 175B',
       { nLayers: 96, dModel: 12288, nHeads: 96, headDim: 128 },

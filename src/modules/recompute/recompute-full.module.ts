@@ -29,7 +29,7 @@ export default defineModule({
   inspect: (p, _ctx, r) => ({
     tensorIO: [{ label: 'Saved / checkpointed layer', shape: '[b, s, d]  (layer input only)' }],
     equations: [
-      `M_act = f·(2·s·b·h·L) + (1−f)·M_none,   f = ${(p.checkpointedPct / 100).toFixed(2)}`,
+      `M_act = f·(2·s·b·h·L) + (1−f)·M_none (+ one layer's working set if f > 0),   f = ${(p.checkpointedPct / 100).toFixed(2)}`,
       `FLOPs/step = (6 + 2f)·N·D   (HFU counts the recomputed forward)`,
     ],
     notes: ['Paper: Chen et al. show √L memory with segment checkpointing; LLM stacks checkpoint every layer.'],

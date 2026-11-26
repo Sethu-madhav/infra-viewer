@@ -113,7 +113,7 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
   const xsAll = [r.ridgePoint, ...pts.map((p) => p.arithmeticIntensity)].filter((x) => x > 0);
   const xMin = Math.pow(10, Math.floor(Math.log10(Math.min(...xsAll, 1)) - 0.3));
   const xMax = Math.pow(10, Math.ceil(Math.log10(Math.max(...xsAll, 10)) + 0.3));
-  const ysAll = [peak, ...pts.map((p) => p.attainableTflops), r.hbmTBs * xMin];
+  const ysAll = [peak, ...pts.flatMap((p) => [p.attainableTflops, p.achievedTflops].filter((v) => v > 0)), r.hbmTBs * xMin];
   const yMin = Math.pow(10, Math.floor(Math.log10(Math.max(1e-3, Math.min(...ysAll)))));
   const yMax = Math.pow(10, Math.ceil(Math.log10(peak * 1.5)));
   const sx = (x: number) => PAD.l + ((Math.log10(x) - Math.log10(xMin)) / (Math.log10(xMax) - Math.log10(xMin))) * (W - PAD.l - PAD.r);
@@ -124,6 +124,25 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
   const yTicks: number[] = [];
   for (let e = Math.log10(yMin); e <= Math.log10(yMax) + 1e-9; e++) yTicks.push(Math.pow(10, e));
   const tick = (v: number) => (v >= 1000 ? `${v / 1000}k` : v >= 1 ? String(v) : String(v));
+  // Points that land on the same pixel (e.g. every elementwise op) share one marker and label.
+  type Placed = { p: (typeof pts)[number]; names: string[]; x: number; yCeil: number; yAch: number; ly: number; left: boolean };
+  const placed: Placed[] = [];
+  for (const p of pts) {
+    const x = sx(p.arithmeticIntensity);
+    const yAch = sy(Math.max(p.achievedTflops, yMin));
+    const twin = placed.find((q) => Math.abs(q.x - x) < 3 && Math.abs(q.yAch - yAch) < 3);
+    if (twin) twin.names.push(p.label);
+    else placed.push({ p, names: [p.label], x, yCeil: sy(p.attainableTflops), yAch, ly: 0, left: x > W * 0.62 });
+  }
+  placed.sort((u, v) => u.yAch - v.yAch);
+  // Labels sit beside the achieved dot (left of it near the right edge); nudge down on overlap.
+  placed.forEach((q, i) => {
+    q.ly = q.yAch + 3;
+    for (let j = 0; j < i; j++) {
+      const o = placed[j]!;
+      if (o.left === q.left && Math.abs(o.x - q.x) < 70 && q.ly - o.ly < 10) q.ly = o.ly + 10;
+    }
+  });
   const roofPath = `M${sx(xMin)},${sy(roof(xMin))} L${sx(r.ridgePoint)},${sy(peak)} L${sx(xMax)},${sy(peak)}`;
 
   return (
@@ -155,23 +174,30 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
         ridge {r.ridgePoint.toFixed(0)}
       </text>
       <path d={roofPath} className="lb-roof" />
-      {pts.map((p, i) => {
+      {placed.map(({ p, names, x, yCeil, yAch, ly, left }, i) => {
         const c = THEME.slot[p.slot] ?? '#fff';
-        const x = sx(p.arithmeticIntensity);
-        const y = sy(p.attainableTflops);
+        const frac = p.attainableTflops > 0 ? p.achievedTflops / p.attainableTflops : 0;
         return (
           <g key={i} className="lb-roof-pt">
-            <circle cx={x} cy={y} r={9} fill="transparent" />
-            <circle cx={x} cy={y} r={4.5} fill={c} stroke={THEME.backgroundDeep} strokeWidth={2} />
-            {pts.length <= 6 && (
-              <text x={x + 7} y={y - 6} className="lb-roof-label">
-                {p.label}
-              </text>
-            )}
-            <title>{`${p.label} — ${p.arithmeticIntensity.toFixed(1)} FLOP/B, ${fmtTflops(p.attainableTflops)} (${p.bound}-bound)`}</title>
+            {/* ceiling (hollow) → achieved (filled): the gap is time lost to overheads */}
+            <line x1={x} x2={x} y1={yCeil} y2={yAch} stroke={c} className="lb-roof-gap" />
+            <circle cx={x} cy={yCeil} r={3.5} fill="none" stroke={c} strokeWidth={1.4} opacity={0.75} />
+            <circle cx={x} cy={yAch} r={9} fill="transparent" />
+            <circle cx={x} cy={yAch} r={4.5} fill={c} stroke={THEME.backgroundDeep} strokeWidth={2} />
+            <text x={left ? x - 7 : x + 7} y={ly} textAnchor={left ? 'end' : 'start'} className="lb-roof-label">
+              {names.length > 1 ? `${names[0]} +${names.length - 1}` : p.label}{' '}
+              <tspan className="lb-roof-frac">{Math.round(frac * 100)}%</tspan>
+            </text>
+            <title>{`${names.join(', ')} — ${p.arithmeticIntensity.toFixed(1)} FLOP/B · achieved ${fmtTflops(p.achievedTflops)} of ${fmtTflops(p.attainableTflops)} ceiling (${p.bound}-bound)`}</title>
           </g>
         );
       })}
+      <g className="lb-roof-key" transform={`translate(${PAD.l + 6}, ${PAD.t + 8})`}>
+        <circle cx={0} cy={0} r={3} fill="none" stroke="currentColor" strokeWidth={1.2} />
+        <text x={6} y={3} className="lb-axis">ceiling</text>
+        <circle cx={48} cy={0} r={3.5} fill="currentColor" />
+        <text x={55} y={3} className="lb-axis">achieved</text>
+      </g>
     </svg>
   );
 }

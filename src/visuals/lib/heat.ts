@@ -2,6 +2,9 @@ import { Color, type Material } from 'three';
 import type { FrameState } from '@/core/types';
 import { clamp01 } from './params';
 
+/** Ghost-mode tint (matches the GLSL constant in shaders/common.ts). */
+const GHOST = new Color(1, 0.31, 0.85);
+
 interface EmissiveLike extends Material {
   emissive: Color;
   emissiveIntensity: number;
@@ -31,6 +34,7 @@ export interface FxUniforms {
   uHeat: { value: number };
   uHeatColor: { value: Color };
   uBoost: { value: number };
+  uGhost: { value: number };
 }
 
 /**
@@ -43,6 +47,7 @@ export class HeatFx {
     uHeat: { value: 0 },
     uHeatColor: { value: new Color(1, 0.5, 0) },
     uBoost: { value: 1 },
+    uGhost: { value: 0 },
   };
   private emissive: EmissiveEntry[] = [];
   private colors: ColorEntry[] = [];
@@ -51,6 +56,7 @@ export class HeatFx {
   private tmp = new Color();
   private lastHeatHex = '';
   private lastKey = NaN;
+  private ghost = false;
 
   /** MeshStandard / MeshPhysical: tint `emissive` (works even when base emissive is black). */
   registerEmissive<T extends EmissiveLike>(mat: T): T {
@@ -71,6 +77,13 @@ export class HeatFx {
     mat.visible = false;
     this.halos.push({ mat, peak });
     return mat;
+  }
+
+  /** Ghost (A/B overlay) mode: magenta tint on built-in materials and the `uGhost` shader uniform. */
+  setGhost(on: boolean): void {
+    this.ghost = on;
+    this.uniforms.uGhost.value = on ? 1 : 0;
+    this.lastKey = NaN;
   }
 
   /** Re-capture base colours (call after changing a registered material's colour on purpose). */
@@ -97,7 +110,7 @@ export class HeatFx {
       h.mat.visible = haloLevel > 0.001;
     }
 
-    const key = heat * 1000 + boost;
+    const key = heat * 1000 + boost + (this.ghost ? 1e6 : 0);
     if (key === this.lastKey) return;
     this.lastKey = key;
     this.uniforms.uHeat.value = heat;
@@ -106,13 +119,16 @@ export class HeatFx {
     for (let i = 0; i < this.emissive.length; i++) {
       const e = this.emissive[i];
       e.mat.emissive.copy(e.base).lerp(this.heatColor, mix);
+      if (this.ghost) e.mat.emissive.lerp(GHOST, 0.6);
       const baseI = e.base.r + e.base.g + e.base.b > 0.01 ? e.baseIntensity : 1;
       e.mat.emissiveIntensity = (heat > 0 ? Math.max(baseI, 0.6 + heat * 1.6) : e.baseIntensity) * boost;
     }
     for (let i = 0; i < this.colors.length; i++) {
       const e = this.colors[i];
       this.tmp.copy(this.heatColor).multiplyScalar(Math.max(1, e.level));
-      e.mat.color.copy(e.base).lerp(this.tmp, mix).multiplyScalar(boost);
+      e.mat.color.copy(e.base).lerp(this.tmp, mix);
+      if (this.ghost) e.mat.color.lerp(this.tmp.copy(GHOST).multiplyScalar(e.level), 0.6);
+      e.mat.color.multiplyScalar(boost);
     }
   }
 }

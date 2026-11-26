@@ -59,6 +59,6 @@ void main() {
   float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
   float pulse = 0.6 + 0.4 * uActivity;
   vec3 c = rgb * uIntensity * (0.35 + 0.65 * stripe) * pulse + rgb * fres * 1.2 + uPhaseColor * fres * 0.6 * uActivity;
-  gl_FragColor = vec4(fxApply(c), 0.75 + 0.25 * fres);
+  gl_FragColor = vec4(fxApply(c), fxAlpha(0.75 + 0.25 * fres));
 }
 `;

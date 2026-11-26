@@ -1,12 +1,28 @@
 import { defineModule } from '@/core/defineModule';
+import type { SimContext } from '@/core/types';
 import { optimizerInspect } from '../_shared/optimizer';
 import { createVisual } from './muon.visual';
 
 /**
  * Muon: momentum + Newton–Schulz orthogonalisation of each 2-D update. One momentum buffer (4 B/param);
  * embeddings / LM head / gains use AdamW (8 B/param). Each NS iteration on an m×n matrix (m ≤ n) costs
- * ≈ 4m²n + 2m³ FLOPs → ≈ 5·d FLOPs per parameter per iteration for transformer matrices.
+ * ≈ 4m²n + 2m³ FLOPs → ≈ 5·min(m, n) FLOPs per parameter per iteration (≈ 25·min(m,n) for 5 steps).
+ * Dense matrices have min = d_model; fine-grained MoE experts (d × f_e) have min(d, f_e).
  */
+
+/** Parameter-weighted mean of min(m, n) over the stack's weight matrices. */
+function meanMinDim(ctx: SimContext): number {
+  const { dModel: d, nLayers: L } = ctx.model;
+  const ffn = ctx.config.slots.ffn;
+  if (ffn?.moduleId !== 'moe') return d;
+  const p = ffn.params;
+  const num = (k: string, fb: number) => (typeof p[k] === 'number' && Number.isFinite(p[k]) ? (p[k] as number) : fb);
+  const fe = num('expertDim', d);
+  const dl = Math.min(L, num('denseLayers', 0));
+  const expert = (L - dl) * (num('numExperts', 0) + num('numShared', 0)) * 3 * d * fe;
+  const other = L * 4 * d * d + dl * 3 * d * num('denseFfnDim', 4 * d);
+  return expert + other > 0 ? (expert * Math.min(d, fe) + other * d) / (expert + other) : d;
+}
 export default defineModule({
   meta: {
     id: 'muon',
@@ -30,7 +46,7 @@ export default defineModule({
     return {
       optimizer: {
         stateBytesPerParam: state,
-        flopsPerParam: (1 - fa) * p.nsSteps * 5 * ctx.model.dModel + 14 * fa,
+        flopsPerParam: (1 - fa) * p.nsSteps * 5 * meanMinDim(ctx) + 14 * fa,
         bytesPerParam: 2 + 2 * state + 8 + 2 + (1 - fa) * p.nsSteps * 4,
       },
     };
@@ -44,6 +60,7 @@ export default defineModule({
       'Bₜ = μBₜ₋₁ + Gₜ',
       'Oₜ = NewtonSchulz₅(Bₜ):  X ← aX + b(XXᵀ)X + c(XXᵀ)²X,  (a,b,c) = (3.4445, −4.7750, 2.0315)',
       'Wₜ = Wₜ₋₁ − η·0.2·√max(m,n)·Oₜ   (Moonlight update-RMS matching)',
+      `NS cost ≈ 5·min(m,n) FLOPs / param / iteration → ${Math.round(5 * p.nsSteps * meanMinDim(ctx)).toLocaleString()} FLOPs / param`,
     ], ['Introduced by K. Jordan (2024, kellerjordan.github.io/posts/muon); scaled to 16B MoE in Moonlight.']),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

@@ -107,7 +107,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const num = ctx.numerics;
   const par = ctx.parallel;
   const { tp, pp, cp, ep, dp } = par;
-  const v = pp > 1 ? par.virtualStages : 1;
+  const schedule = pp > 1 ? (par.schedule ?? (par.virtualStages > 1 ? 'interleaved' : '1f1b')) : '1f1b';
+  const dualpipe = schedule === 'dualpipe';
+  const v = pp > 1 && !dualpipe ? par.virtualStages : 1;
   const zero = par.zeroStage;
   const Nm = dp * tp * pp * cp;
   const m = Math.max(1, ctx.derived.microBatchesPerStep);
@@ -115,7 +117,14 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const tokMb = (mbs * s) / cp;
   const tokShare = T / Nm;
   const layersStage = L / pp;
-  const rf = clamp01(ctx.recompute.extraForwardFraction);
+  /*
+   * Recompute: `rf` = fraction of layers whose whole forward is re-run (full checkpointing only);
+   * `rfAttn` = fraction of the attention core re-run. Selective recompute re-runs only the attention
+   * core, and nothing at all when the fused kernel already recomputes S in its backward.
+   */
+  const mode = ctx.recompute.mode;
+  const rf = mode === 'full' ? clamp01(ctx.recompute.extraForwardFraction) : 0;
+  const rfAttn = mode === 'full' ? rf : mode === 'selective' && !ctx.kernel.fusedAttention ? 1 : 0;
   const wb = num.weightBytes;
   const gb = num.gradBytes;
   const ab = num.activationBytes;
@@ -128,6 +137,10 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const globalActive = sum((c) => c.globalActiveParams ?? c.globalParams);
   const expertPL = Math.min(perLayer, sum((c) => ext(c).expertParamsPerLayer));
   const matmulPL = sum((c) => c.matmulFlopsPerTokenPerLayer);
+  const padPL = sum((c) => c.paddingFlopsPerTokenPerLayer);
+  const kvReplPL = sum((c) => c.kvTpReplicatedElemsPerTokenPerLayer);
+  const windows = STRUCTURE_SLOTS.map((sl) => fin(contributions[sl.id].attentionWindow)).filter((w) => w > 0);
+  const window = windows.length ? Math.min(...windows) : 0;
   const attnPL = sum((c) => c.attnFlopsPerTokenPerLayer);
   const globalFlops = sum((c) => c.globalFlopsPerToken);
   const kvPL = sum((c) => c.kvCacheElemsPerTokenPerLayer);
@@ -148,7 +161,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const layerFwdPerToken = L * (matmulPL + attnPL);
   const perTokenFwd = layerFwdPerToken + globalFlops;
   const modelFlopsPerStep = 3 * perTokenFwd * T;
-  const hardwareFlopsPerStep = modelFlopsPerStep + rf * layerFwdPerToken * T;
+  // HFU numerator: + capacity padding (fwd + bwd) + recomputed forward work.
+  const wastedPerToken = 3 * L * padPL + rf * L * (matmulPL + padPL) + rfAttn * L * attnPL;
+  const hardwareFlopsPerStep = modelFlopsPerStep + wastedPerToken * T;
   const flops = {
     perTokenFwd,
     modelFlopsPerStep,
@@ -164,19 +179,21 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const dpShard = dp * cp;
   const edp = Math.max(1, (dp * cp) / ep);
   const shardP = (stage: number) => (zero >= stage ? Wd / dpShard + We / edp : Wd + We);
+  // DualPipe runs two pipelines in opposite directions: every rank holds two stages' parameters.
+  const paramCopies = dualpipe ? 2 : 1;
   const mem = {
-    weights: shardP(3) * wb,
-    gradients: shardP(2) * gb,
+    weights: shardP(3) * wb * paramCopies,
+    gradients: shardP(2) * gb * paramCopies,
     optimizer: shardP(1) * ctx.optimizer.stateBytesPerParam,
     masterWeights: shardP(1) * num.masterWeightBytes,
   };
   const fullElems = actPL + quadPL;
-  const mode = ctx.recompute.mode;
   const storedElems = mode === 'none' ? fullElems : mode === 'selective' ? actPL : rf * d + (1 - rf) * fullElems;
   const perLayerMb = (tokMb * storedElems * ab) / tp;
-  const inflight = pp > 1 ? Math.min(m, pp) : 1;
+  // 1F1B: the first stage holds min(m, p) micro-batches; DualPipe holds p + 1 (DeepSeek-V3 Table 2).
+  const inflight = pp > 1 ? Math.min(m, dualpipe ? pp + 1 : pp) : 1;
   const interleave = pp > 1 && v > 1 ? 1 + (pp - 1) / (pp * v) : 1;
-  const working = mode === 'full' ? (tokMb * fullElems * ab) / tp : 0;
+  const working = mode === 'full' && rf > 0 ? (tokMb * fullElems * ab) / tp : 0;
   const logits = (tokMb * globalActBytes) / tp;
   const embedOut = (tokMb * d * ab) / tp;
   const firstStage = perLayerMb * layersStage * inflight * interleave + working + embedOut * inflight;
@@ -185,7 +202,7 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const zero3Buffer = zero >= 3 ? (2 * (perLayer - expertPL + expertPL / ep) * wb) / tp : 0;
   const subtotal = mem.weights + mem.gradients + mem.optimizer + mem.masterWeights + activations;
   const overhead = K.MEMORY_FIXED_OVERHEAD_BYTES + K.MEMORY_FRAGMENTATION * subtotal + zero3Buffer;
-  const capacity = acc.hbmGB * 1e9;
+  const capacity = acc.hbmGB * 1e9; // decimal GB as marketed; formatted in GiB by fmtBytes
   const total = subtotal + overhead;
   const memory = { ...mem, activations, overhead, total, capacity, utilization: total / capacity, oom: total > capacity };
   if (memory.oom)
@@ -198,31 +215,37 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const kvCache = {
     bytesPerTokenPerLayer: kvBytesPL,
     bytesPerToken: kvBytesPerToken,
-    bytesPerSequence: kvBytesPerToken * s,
+    // Sliding window: a ring buffer of the last W tokens.
+    bytesPerSequence: kvBytesPerToken * (window > 0 ? Math.min(s, window) : s),
     mhaBytesPerToken,
     reductionVsMha: mhaBytesPerToken > 0 ? 1 - kvBytesPerToken / mhaBytesPerToken : 0,
   };
 
   /* Compute components & roofline */
   const peakCompute = peakTflopsFor(acc, num.computeDtype) * 1e12;
-  const peakAttn = peakTflopsFor(acc, attentionDtype(num.computeDtype)) * 1e12;
+  const attnDtype = ctx.kernel.attentionDtype ?? attentionDtype(num.computeDtype);
+  const peakAttn = peakTflopsFor(acc, attnDtype) * 1e12;
   const peakBf16 = peakTflopsFor(acc, 'bf16') * 1e12;
   const hbmRaw = acc.hbmBandwidthTBs * 1e12;
   const hbm = hbmRaw * K.HBM_EFFICIENCY;
   const dLocal = d / tp;
-  const mmEff = K.MATMUL_CEILING * num.efficiency * (dLocal / (dLocal + K.MATMUL_DIM_KNEE));
-  const attnEff = Math.max(0.01, ctx.kernel.attentionEfficiency);
+  const smShare = dualpipe ? 1 - K.DUALPIPE_SM_RESERVE : 1;
+  const mmEff = K.MATMUL_CEILING * num.efficiency * (dLocal / (dLocal + K.MATMUL_DIM_KNEE)) * smShare;
+  const baseAttnEff = Math.max(0.01, ctx.kernel.attentionEfficiency);
+  const speedup = acc.attentionSpeedup ?? 1;
+  const attnEff = speedup > 1 ? Math.max(baseAttnEff, Math.min(K.ATTENTION_EFF_CAP, baseAttnEff * speedup)) : baseAttnEff;
 
-  interface Comp { slot: SlotId; label: string; core: boolean; flops: number; bytes: number; peak: number; tF: number; tB: number; recomputeS: number }
+  interface Comp { slot: SlotId; label: string; core: boolean; flops: number; bytes: number; peak: number; tF: number; tB: number; recomputeS: number; paddingS: number }
   const comps: Comp[] = [];
-  const addComp = (slot: SlotId, label: string, core: boolean, flopsStep: number, bytes: number, peak: number, eff: number, recompFlops: number) => {
+  const addComp = (slot: SlotId, label: string, core: boolean, flopsStep: number, bytes: number, peak: number, eff: number, recompFlops: number, padFlops = 0) => {
     const rate = peak * eff;
-    comps.push({ slot, label, core, flops: flopsStep, bytes, peak, tF: flopsStep / rate, tB: bytes / hbm, recomputeS: recompFlops / rate });
+    comps.push({ slot, label, core, flops: flopsStep, bytes, peak, tF: flopsStep / rate, tB: bytes / hbm, recomputeS: recompFlops / rate, paddingS: padFlops / rate });
   };
   for (const sl of STRUCTURE_SLOTS) {
     const c = contributions[sl.id];
     const shortName = resolved[sl.id].module?.meta.shortName ?? sl.label;
     const mm = fin(c.matmulFlopsPerTokenPerLayer);
+    const pad = fin(c.paddingFlopsPerTokenPerLayer);
     const gf = fin(c.globalFlopsPerToken);
     const at = fin(c.attnFlopsPerTokenPerLayer);
     const act = fin(c.activationElemsPerTokenPerLayer);
@@ -234,8 +257,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
       const wBytes = localW * (2 * wb + gb + rf * wb) * m;
       // GEMM operand traffic: weights per micro-batch + input/output rows (fwd, dgrad, wgrad)
       const ioBytes = (mmTok / Math.max(1, d)) * ab * 6 * tokShare;
-      const rec = rf * L * mm * tokShare;
-      addComp(sl.id, shortName, false, 3 * mmTok * tokShare + rec, wBytes + ioBytes, peakCompute, mmEff, rec);
+      const rec = rf * L * (mm + pad) * tokShare;
+      const padFlops = 3 * L * pad * tokShare;
+      addComp(sl.id, shortName, false, 3 * mmTok * tokShare + padFlops + rec, wBytes + ioBytes, peakCompute, mmEff, rec, padFlops);
     }
     if (mmTok > 0 || at > 0) {
       // Unfused elementwise kernels around the GEMMs (activation fn, residual, casts, norm-in-epilogue
@@ -247,7 +271,7 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     if (at > 0) {
       const ioElems = 2 * d + fin(c.kvCacheElemsPerTokenPerLayer);
       const bytes = L * (ioElems * ab * K.ACT_TRAFFIC_PASSES + fin(c.extraHbmBytesPerTokenPerLayer) * 3) * tokShare;
-      const rec = rf * L * at * tokShare;
+      const rec = rfAttn * L * at * tokShare;
       addComp(sl.id, `${shortName} core`, true, 3 * L * at * tokShare + rec, bytes, peakAttn, attnEff, rec);
     }
     if (mmTok === 0 && at === 0 && act > 0) {
@@ -260,12 +284,17 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const optBytes = optParams * ctx.optimizer.bytesPerParam;
   const optimizerS = Math.max(optFlops / (peakBf16 * K.OPTIMIZER_PEAK_FRACTION), optBytes / hbm);
 
-  const points: RooflinePoint[] = comps.map((c) => roofPoint(c.label, c.slot, c.flops, c.bytes, c.peak, hbmRaw));
-  points.push(roofPoint('Optimizer update', 'optimizer', optFlops, optBytes, peakBf16, hbmRaw));
+  const points: RooflinePoint[] = comps.map((c) => roofPoint(c.label, c.slot, c.flops, c.bytes, c.peak, hbmRaw, Math.max(c.tF, c.tB)));
+  points.push(roofPoint('Optimizer update', 'optimizer', optFlops, optBytes, peakBf16, hbmRaw, optimizerS));
 
+  // The pipeline runs at the pace of its fullest stage: ⌈L / (p·v)⌉·v layers vs the L/p average
+  // (DeepSeek-V3: 61 layers on PP16 → 4-layer stages, +5%).
+  const stageImbalance = pp > 1 ? (Math.ceil(L / (pp * v)) * v) / layersStage : 1;
+  if (stageImbalance > 1) for (const c of comps) { c.tF *= stageImbalance; c.tB *= stageImbalance; c.recomputeS *= stageImbalance; c.paddingS *= stageImbalance; }
   const computeS = comps.reduce((a, c) => a + c.tF, 0);
   const memoryStallS = comps.reduce((a, c) => a + Math.max(0, c.tB - c.tF), 0);
   const recomputeS = comps.reduce((a, c) => a + c.recomputeS, 0);
+  const paddingS = comps.reduce((a, c) => a + c.paddingS, 0);
   const attnCoreS = comps.filter((c) => c.core).reduce((a, c) => a + Math.max(c.tF, c.tB), 0);
   const busyS = computeS + memoryStallS;
 
@@ -277,7 +306,20 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     bw: Math.max(1e6, fab.perDeviceBandwidthGBs * 1e9 * (K.FABRIC_BUS_EFFICIENCY[fab.kind] ?? 0.75)),
     latency: fab.latencyUs * 1e-6 + K.SOFTWARE_LATENCY_S,
   };
-  const linkFor = (span: number): Link => (span <= acc.scaleUpDomain ? scaleUp : scaleOut);
+  /*
+   * TPU ICI: a 1-D collective rides one torus axis (two neighbour links, ≈ 200 GB/s per direction);
+   * only a group larger than one axis (ICI_AXIS_CHIPS) can stripe over several axes. Beyond the pod
+   * (span > scaleUpDomain) traffic falls back to DCN — the scale-out fabric.
+   */
+  const torusDims = acc.iciTorusDims ?? 0;
+  const iciAxisGBs = torusDims > 0 ? acc.scaleUpBandwidthGBs / 2 / torusDims : 0;
+  const iciLink = (n: number): Link => {
+    const axes = Math.min(torusDims, Math.max(1, Math.ceil(Math.log(Math.max(2, n)) / Math.log(K.ICI_AXIS_CHIPS))));
+    return { kind: 'scale-up', bw: axes * iciAxisGBs * 1e9 * K.ICI_BUS_EFFICIENCY, latency: K.ICI_LATENCY_S };
+  };
+  /** `span`: rank stride × group size (does the group fit in one scale-up domain?); `n`: group size. */
+  const linkFor = (span: number, n: number = span): Link =>
+    span > acc.scaleUpDomain ? scaleOut : torusDims > 0 ? iciLink(n) : scaleUp;
   const cb = num.commBytes;
   const none: CommStat = { bytesPerStep: 0, timeS: 0, exposedS: 0, link: 'none' };
 
@@ -285,37 +327,41 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   if (tp > 1) {
     const size = tokMb * d * cb;
     const count = m * layersStage * (4 + 2 * rf);
-    const link = linkFor(tp);
+    const link = linkFor(tp, tp);
     const t = count * allReduceTime(tp, size, link);
     tpComm = { bytesPerStep: count * allReduceBytes(tp, size), timeS: t, exposedS: t * K.TP_EXPOSED_FRACTION, link: link.kind };
   }
   let cpComm = none;
   if (cp > 1) {
-    const chunk = (tokMb * kvPL * cb) / tp;
-    const sends = m * layersStage * (3 + rf) * (cp - 1);
-    const link = linkFor(tp * cp);
+    // MLA's shared latent is replicated across TP ranks, not sharded.
+    const chunk = tokMb * cb * ((kvPL - kvReplPL) / tp + kvReplPL);
+    // Sliding window: a chunk only needs KV from the ⌈W / (s/cp)⌉ preceding ranks.
+    const steps = window > 0 ? Math.min(cp - 1, Math.ceil(window / (s / cp))) : cp - 1;
+    const sends = m * layersStage * (3 + rfAttn) * steps;
+    const link = linkFor(tp * cp, cp);
     const t = (sends * chunk) / link.bw + sends * link.latency;
     cpComm = { bytesPerStep: sends * chunk, timeS: t, exposedS: Math.max(0, t - K.CP_OVERLAP * attnCoreS), link: link.kind };
   }
   let epComm = none;
   if (ep > 1 && a2aPL > 0) {
-    const size = (tokMb / tp) * a2aPL * cb;
+    const size = (tokMb / tp) * a2aPL * (num.a2aBytes ?? cb);
     const count = m * layersStage * (4 + 2 * rf);
-    const link = linkFor(tp * ep);
+    const link = linkFor(tp * ep, ep);
     const t = count * shardedCollectiveTime(ep, size, link);
-    epComm = { bytesPerStep: count * shardedCollectiveBytes(ep, size), timeS: t, exposedS: Math.max(0, t - K.EP_OVERLAP * busyS), link: link.kind };
+    const overlap = dualpipe ? K.EP_OVERLAP_DUALPIPE : K.EP_OVERLAP;
+    epComm = { bytesPerStep: count * shardedCollectiveBytes(ep, size), timeS: t, exposedS: Math.max(0, t - overlap * busyS), link: link.kind };
   }
   let ppComm = none;
   if (pp > 1) {
     const size = (tokMb * d * cb) / tp;
     const count = 2 * m * v;
-    const link = linkFor(tp * cp * dp * pp);
+    const link = linkFor(tp * cp * dp * pp, 2);
     const t = count * p2pTime(size, link);
     ppComm = { bytesPerStep: count * size, timeS: t, exposedS: t * Math.min(1, K.PP_EXPOSED_BASE + (pp - 1) / (v * m)), link: link.kind };
   }
   let dpComm = none;
   if (dpShard > 1 || edp > 1) {
-    const link = linkFor(tp * cp * dp);
+    const link = linkFor(tp * cp * dp, dpShard);
     const gD = Wd * gb;
     const gE = We * gb;
     const pD = Wd * wb;
@@ -350,7 +396,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const comm = { tp: tpComm, pp: ppComm, dp: dpComm, ep: epComm, cp: cpComm, totalExposedS };
 
   /* Timing */
-  const bubbleS = pp > 1 ? ((busyS + mbExposed) * (pp - 1)) / (v * m) : 0;
+  // 1F1B / interleaved: (p−1)/(v·m) of the ideal step; DualPipe: (p/2 − 1)/m (DeepSeek-V3 Table 2).
+  const bubbleFrac = pp <= 1 ? 0 : dualpipe ? Math.max(0, pp / 2 - 1) / m : (pp - 1) / (v * m);
+  const bubbleS = (busyS + mbExposed) * bubbleFrac;
   const stepTimeS = Math.max(1e-9, busyS + totalExposedS + bubbleS + optimizerS);
   const work = busyS + mbExposed + bubbleS;
   const fwdFrac = 1 / (3 + rf);
@@ -404,7 +452,8 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     return { kind: memBound ? 'memory' : 'compute', score: share(t), note: `${fmtPct(share(t))} of step${memBound ? ', HBM-bound' : ''}` };
   };
   const scaleOutExposed = [tpComm, cpComm, epComm, ppComm, dpComm].filter((c) => c.link === 'scale-out').reduce((a, c) => a + c.exposedS, 0);
-  const ffnB = structural('ffn');
+  const ffnS = structural('ffn');
+  const ffnB = paddingS > 0 ? { ...ffnS, note: `${ffnS.note}; ${fmtPct(share(paddingS))} on capacity padding` } : ffnS;
   const kernelKind: BottleneckKind = attnCoreS > 0 && comps.some((c) => c.core && c.tB > c.tF) ? 'memory' : 'compute';
   const parallelComm = tpComm.exposedS + ppComm.exposedS + cpComm.exposedS + dpComm.exposedS;
   const bySlot: Record<SlotId, SlotBottleneck> = {
@@ -472,10 +521,12 @@ function clamp01(x: number): number {
   return Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0;
 }
 
-function roofPoint(label: string, slot: SlotId, flops: number, bytes: number, peak: number, hbmRaw: number): RooflinePoint {
+function roofPoint(label: string, slot: SlotId, flops: number, bytes: number, peak: number, hbmRaw: number, timeS: number): RooflinePoint {
   const ai = bytes > 0 ? flops / bytes : 0;
   const ridge = peak / hbmRaw;
-  return { label, slot, arithmeticIntensity: ai, attainableTflops: Math.min(peak, ai * hbmRaw) / 1e12, bound: ai < ridge ? 'memory' : 'compute' };
+  const attainable = Math.min(peak, ai * hbmRaw) / 1e12;
+  const achieved = timeS > 0 ? Math.min(attainable, flops / timeS / 1e12) : 0;
+  return { label, slot, arithmeticIntensity: ai, attainableTflops: attainable, achievedTflops: achieved, bound: ai < ridge ? 'memory' : 'compute' };
 }
 
 function guard<T>(fn: () => T, fallback: T, issues: Issue[], slot: SlotId): T {
@@ -500,6 +551,7 @@ function sanitizeParallel(p: ParallelPolicy): ParallelPolicy {
     dp: typeof p.dp === 'number' && Number.isFinite(p.dp) && p.dp >= 1 ? p.dp : 1,
     zeroStage: p.zeroStage,
     virtualStages: posInt(p.virtualStages, 1),
+    ...(p.schedule === '1f1b' || p.schedule === 'interleaved' || p.schedule === 'dualpipe' ? { schedule: p.schedule } : {}),
   };
 }
 

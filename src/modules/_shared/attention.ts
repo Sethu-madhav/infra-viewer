@@ -49,6 +49,7 @@ export function attentionMetrics(ctx: SimContext, a: AttentionShape): MetricCont
     activationElemsPerTokenPerLayer: a.actElems,
     quadraticActivationElemsPerTokenPerLayer: fused ? 0 : EAGER_QUADRATIC_ELEMS_PER_SCORE * scoresPerToken,
     extraHbmBytesPerTokenPerLayer: fused ? 0 : EAGER_BYTES_PER_SCORE * scoresPerToken,
+    ...(a.window && a.window < s ? { attentionWindow: a.window } : {}),
   };
 }
 
@@ -64,7 +65,7 @@ export function groupedShape(ctx: SimContext, kvHeads: number, bias: boolean, wi
     vHeadDim: hd,
     params: matmulParams + biasParams,
     matmulParams,
-    kvElems: 2 * kv * hd * (window && window < ctx.training.seqLen ? window / ctx.training.seqLen : 1),
+    kvElems: 2 * kv * hd, // per token; a sliding window caps the tokens held (engine: min(seqLen, W))
     // QKV input + Q + K + V + attention output (input to O-proj)
     actElems: d + h * hd + 2 * kv * hd + h * hd,
     window,

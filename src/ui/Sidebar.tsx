@@ -1,4 +1,5 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { Issue, NumberParamDef, SlotDef } from '@/core/types';
 import { UI_SLOT_ORDER } from '@/core/slots';
 import { registry } from '@/core/registry';
@@ -6,7 +7,7 @@ import { useStore } from '@/state/store';
 import { useActiveSim } from '@/state/sim';
 import { getSimError } from '@/state/sim';
 import { ModuleChips, NumberSlider, ParamControls, Section, SeverityChip } from './controls';
-import { fmtCount, fmtTokens } from './format';
+import { fmtCount, fmtDays, fmtPct, fmtSeconds, fmtTokens } from './format';
 import { Icon } from './icons';
 
 const num = (label: string, min: number, max: number, scale: NumberParamDef['scale'] = 'linear', type: 'int' | 'float' = 'int', step?: number): NumberParamDef => ({
@@ -30,19 +31,48 @@ const DIMS = {
   totalTokens: num('Training tokens', 1e9, 1e14, 'log', 'float'),
 };
 
-function ModelAndTraining() {
+/** Head dim snapped to a multiple of 8 within the slider range. */
+const snapHeadDim = (v: number) => Math.min(DIMS.headDim.max, Math.max(DIMS.headDim.min, Math.round(v / 8) * 8));
+
+function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
   const side = useStore((s) => s.activeSide);
   const model = useStore((s) => s.configs[s.activeSide].model);
   const training = useStore((s) => s.configs[s.activeSide].training);
   const setModel = useStore((s) => s.setModel);
   const setTraining = useStore((s) => s.setTraining);
+  // Lock d_model: changing the head count rescales head_dim (and vice versa) so the width stays fixed.
+  const [lockD, setLockD] = useState(false);
+  const onHeads = (v: number) => setModel(side, lockD ? { nHeads: v, headDim: snapHeadDim(model.dModel / v) } : { nHeads: v });
+  const onHeadDim = (v: number) =>
+    setModel(side, lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
   return (
-    <Section title="Model & Training">
+    <Section
+      title="Model & Training"
+      defaultOpen={false}
+      forceOpen={forceOpen}
+      right={
+        <span className="lb-section-summary lb-mono" title="layers · d_model · context">
+          {model.nLayers}L · d{model.dModel} · {fmtTokens(training.seqLen)}
+        </span>
+      }
+    >
       <div className="lb-params">
         <NumberSlider def={DIMS.nLayers} value={model.nLayers} onChange={(v) => setModel(side, { nLayers: v })} />
-        <NumberSlider def={DIMS.dModel} value={model.dModel} onChange={(v) => setModel(side, { dModel: Math.max(128, Math.round(v / 128) * 128) })} />
-        <NumberSlider def={DIMS.nHeads} value={model.nHeads} onChange={(v) => setModel(side, { nHeads: v })} />
-        <NumberSlider def={DIMS.headDim} value={model.headDim} onChange={(v) => setModel(side, { headDim: v })} />
+        <div className="lb-lock-row">
+          <NumberSlider def={DIMS.dModel} value={model.dModel} disabled={lockD} onChange={(v) => setModel(side, { dModel: Math.max(128, Math.round(v / 128) * 128) })} />
+          <button
+            type="button"
+            className={`lb-icon-btn lb-lock ${lockD ? 'is-on' : ''}`}
+            aria-pressed={lockD}
+            onClick={() => setLockD(!lockD)}
+            title={lockD ? 'd_model locked: heads and head dim trade off against each other' : 'Lock d_model while changing heads / head dim'}
+            aria-label="Lock d_model"
+          >
+            <Icon name={lockD ? 'lock' : 'unlock'} size={14} />
+          </button>
+        </div>
+        <NumberSlider def={DIMS.nHeads} value={model.nHeads} onChange={onHeads} />
+        <NumberSlider def={DIMS.headDim} value={model.headDim} onChange={onHeadDim} />
         <NumberSlider def={DIMS.seqLen} value={training.seqLen} format={fmtTokens} onChange={(v) => setTraining(side, { seqLen: v })} />
         <NumberSlider def={DIMS.globalBatchSeqs} value={training.globalBatchSeqs} onChange={(v) => setTraining(side, { globalBatchSeqs: v })} />
         <NumberSlider def={DIMS.microBatchSeqs} value={training.microBatchSeqs} onChange={(v) => setTraining(side, { microBatchSeqs: v })} />
@@ -52,8 +82,32 @@ function ModelAndTraining() {
   );
 }
 
-function SlotBlock({ def }: { def: SlotDef }) {
-  const side = useStore((s) => s.activeSide);
+/** Compact always-visible KPIs for the active side (the drawer has the full telemetry). */
+function MiniKpis() {
+  const sim = useActiveSim();
+  if (!sim) return null;
+  const dtype = sim.context.numerics.computeDtype.toUpperCase();
+  const mfuBad = sim.throughput.mfu < (sim.context.numerics.computeDtype === 'fp4' ? 0.12 : 0.2);
+  const kpis: { label: string; value: string; tone?: 'good' | 'bad' }[] = [
+    { label: 'tok/s', value: fmtCount(sim.throughput.tokensPerSec) },
+    { label: `MFU ${dtype}`, value: fmtPct(sim.throughput.mfu, 0), tone: sim.throughput.mfu >= 0.4 ? 'good' : mfuBad ? 'bad' : undefined },
+    { label: 'step', value: fmtSeconds(sim.timing.stepTimeS) },
+    { label: 'VRAM', value: sim.memory.oom ? 'OOM' : fmtPct(sim.memory.utilization, 0), tone: sim.memory.oom ? 'bad' : undefined },
+    { label: 'days', value: fmtDays(sim.run.trainingDays) },
+  ];
+  return (
+    <div className="lb-kpis" role="status" aria-label="Key metrics">
+      {kpis.map((k) => (
+        <div key={k.label} className={`lb-kpi ${k.tone ? `is-${k.tone}` : ''}`}>
+          <span className="lb-kpi-v lb-mono">{k.value}</span>
+          <span className="lb-kpi-l">{k.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SlotBlock({ def }: { def: SlotDef }) {  const side = useStore((s) => s.activeSide);
   const moduleId = useStore((s) => s.configs[s.activeSide].slots[def.id].moduleId);
   const selected = useStore((s) => s.selectedSlot === def.id);
   const select = useStore((s) => s.select);
@@ -103,17 +157,47 @@ function Issues() {
   );
 }
 
+const norm = (x: string) => x.toLowerCase();
+
+/** Does a slot match the search query (slot label, module names, ids, tags, vendor)? */
+function slotMatches(def: SlotDef, q: string): boolean {
+  if (norm(def.label).includes(q) || def.id.includes(q)) return true;
+  return registry.forSlot(def.id).some((m) =>
+    [m.meta.id, m.meta.name, m.meta.shortName, ...m.meta.tags].some((t) => norm(t).includes(q)),
+  );
+}
+
+const MODEL_TERMS = ['model', 'training', ...Object.values(DIMS).map((d) => d.label)].map(norm);
+
+/** One-line summary of the modules selected in a tier, for the collapsed section header. */
+function TierSummary({ slots }: { slots: SlotDef[] }) {
+  const ids = useStore(useShallow((s) => slots.map((d) => s.configs[s.activeSide].slots[d.id].moduleId)));
+  const text = ids.map((id) => registry.get(id)?.meta.shortName ?? id).join(' · ');
+  return (
+    <span className="lb-section-summary lb-mono" title={text}>
+      {text}
+    </span>
+  );
+}
+
 /** Left sidebar — Atomic Module Swapper grouped by taxonomy tier. */
 export function Sidebar() {
   const side = useStore((s) => s.activeSide);
   const abMode = useStore((s) => s.abMode);
+  const presetId = useStore((s) => s.presetIds[s.activeSide]);
+  const pristine = useStore((s) => s.pristine[s.activeSide]);
+  const resetPreset = useStore((s) => s.resetPreset);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
+  const [query, setQuery] = useState('');
+  const q = norm(query.trim());
   const groups: { tier: number; label: string; slots: SlotDef[] }[] = [];
   for (const d of UI_SLOT_ORDER) {
+    if (q && !slotMatches(d, q)) continue;
     const g = groups.find((x) => x.tier === d.tier);
     if (g) g.slots.push(d);
     else groups.push({ tier: d.tier, label: d.tierLabel, slots: [d] });
   }
+  const showModel = !q || MODEL_TERMS.some((t) => t.includes(q));
   return (
     <aside className="lb-sidebar lb-glass" aria-label="Atomic module swapper">
       <header className="lb-panel-head">
@@ -124,28 +208,54 @@ export function Sidebar() {
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
           </h2>
         </div>
-        <button type="button" className="lb-icon-btn" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar">
-          <Icon name="close" />
-        </button>
+        <div className="lb-panel-actions">
+          {presetId && !pristine && (
+            <button type="button" className="lb-icon-btn" onClick={() => resetPreset(side)} title="Reset to the loaded preset" aria-label="Reset preset">
+              <Icon name="reset" />
+            </button>
+          )}
+          <button type="button" className="lb-icon-btn" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar">
+            <Icon name="close" />
+          </button>
+        </div>
       </header>
+      <MiniKpis />
+      <label className="lb-search">
+        <Icon name="search" size={13} />
+        <input
+          type="search"
+          placeholder="Filter modules (e.g. MoE, FP8, AMD)"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setQuery('');
+            e.stopPropagation(); // keep 1–4 / B / H typed here out of the global shortcuts
+          }}
+          aria-label="Filter modules"
+        />
+      </label>
       <div className="lb-panel-scroll">
         <Issues />
-        <ModelAndTraining />
+        {showModel && <ModelAndTraining forceOpen={!!q} />}
         {groups.map((g) => (
           <Section
             key={g.tier}
+            defaultOpen={false}
+            forceOpen={!!q}
             title={
               <Fragment>
                 <span className="lb-tier">{g.tier}</span>
                 {g.label}
               </Fragment>
             }
+            right={<TierSummary slots={g.slots} />}
           >
             {g.slots.map((d) => (
               <SlotBlock key={d.id} def={d} />
             ))}
           </Section>
         ))}
+        {q && groups.length === 0 && !showModel && <div className="lb-empty">No module matches “{query}”</div>}
       </div>
     </aside>
   );

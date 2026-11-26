@@ -12,14 +12,19 @@ uniform vec3 uPhaseColor;
 uniform float uHeat;
 uniform vec3 uHeatColor;
 uniform float uBoost;
+uniform float uGhost;
 `;
 
 export const FX_APPLY = /* glsl */ `
 vec3 fxApply(vec3 c) {
   float l = max(max(c.r, c.g), c.b);
   c = mix(c, uHeatColor * max(l, 1.0), uHeat * 0.85);
+  // Ghost (B overlay): magenta tint, keeps the original brightness.
+  c = mix(c, vec3(1.0, 0.31, 0.85) * max(l, 0.8), uGhost * 0.6);
   return c * uBoost;
 }
+/** Fragment alpha scaled down in ghost mode (ShaderMaterial ignores material.opacity). */
+float fxAlpha(float a) { return a * mix(1.0, 0.3, uGhost); }
 vec3 hsv2rgb(vec3 c) {
   vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
   return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);

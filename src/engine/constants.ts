@@ -19,12 +19,18 @@ export const MATMUL_DIM_KNEE = 96;
 export const HBM_EFFICIENCY = 0.85;
 /** Achieved bus-bandwidth fraction for NCCL-style collectives on NVLink / Infinity Fabric. */
 export const SCALEUP_BUS_EFFICIENCY = 0.8;
-/** Achieved bus-bandwidth fraction on scale-out fabrics, by `FabricSpec.kind`. */
+/** Achieved bus-bandwidth fraction on scale-out fabrics, by `FabricSpec.kind` (`ici` = TPU DCN between pods). */
 export const FABRIC_BUS_EFFICIENCY: Record<'infiniband' | 'ethernet' | 'ici', number> = {
   infiniband: 0.8,
   ethernet: 0.7,
-  ici: 0.85,
+  ici: 0.7,
 };
+/** Achieved fraction of TPU ICI axis bandwidth for in-pod collectives [SB §TPU networking]. */
+export const ICI_BUS_EFFICIENCY = 0.85;
+/** Chips along one TPU torus axis before a collective must span another axis (16×16 v6e pod, 16-chip v5p/v7 axes). */
+export const ICI_AXIS_CHIPS = 16;
+/** Per-hop ICI latency (seconds). */
+export const ICI_LATENCY_S = 1e-6;
 /** Per-hop latency on the scale-up domain (seconds). */
 export const SCALEUP_LATENCY_S = 3e-6;
 /** Software / NCCL protocol latency added to each scale-out hop (seconds). */
@@ -36,13 +42,25 @@ export const TP_EXPOSED_FRACTION = 0.7;
 export const CP_OVERLAP = 0.9;
 /** Fraction of per-layer compute that can hide MoE all-to-all (micro-batch overlap). */
 export const EP_OVERLAP = 0.4;
+/** DualPipe overlaps forward / backward chunks of two micro-batches so all-to-all hides almost fully (DeepSeek-V3 §3.2.1). */
+export const EP_OVERLAP_DUALPIPE = 0.96;
+/** SMs reserved for communication kernels under DualPipe: 20 of 132 on H800 ≈ 15% of GEMM throughput. */
+export const DUALPIPE_SM_RESERVE = 0.15;
 /** Fraction of the eligible compute window that hides DP gradient reduce-scatter / param all-gather [UP]. */
 export const DP_OVERLAP = 0.8;
 /** Baseline exposed fraction of pipeline P2P sends (plus the bubble fraction). */
 export const PP_EXPOSED_BASE = 0.2;
 
-/** Activation-tensor HBM passes per training step (fwd write/read + bwd read/grad write). */
-export const ACT_TRAFFIC_PASSES = 4;
+/**
+ * Activation-tensor HBM passes per training step outside fused GEMM epilogues (one write in forward,
+ * one read in backward; the rest is fused by torch.compile / TE kernels).
+ */
+export const ACT_TRAFFIC_PASSES = 2;
+/**
+ * Upper bound on attention-core efficiency (fraction of the attention dtype's dense peak) after a
+ * device's `attentionSpeedup`: faster exp units stop helping once the tensor cores saturate.
+ */
+export const ATTENTION_EFF_CAP = 0.8;
 /** Arithmetic work per element for elementwise kernels (norms, activations, residual adds). */
 export const ELEMENTWISE_FLOPS_PER_ELEM = 6;
 /** Fraction of BF16 peak achievable by the optimizer step (mostly elementwise / NS matmuls). */

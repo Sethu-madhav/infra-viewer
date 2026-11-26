@@ -165,6 +165,7 @@ function shared(kit: Kit) {
     uHeat: u.uHeat,
     uHeatColor: u.uHeatColor,
     uBoost: u.uBoost,
+    uGhost: u.uGhost,
   };
 }
 

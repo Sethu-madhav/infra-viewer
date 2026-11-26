@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { NumberParamDef, ParamDef, ParamValue, SlotBottleneck, SlotId } from '@/core/types';
+import type { AtomicModule, NumberParamDef, ParamDef, ParamValue, SlotBottleneck, SlotId } from '@/core/types';
 import { registry } from '@/core/registry';
+import { acceleratorById } from '@/data/registries/accelerators';
 import { THEME } from '@/visuals/theme';
 import { useStore, type Side } from '@/state/store';
 import { fmtParamValue, fmtPct } from './format';
@@ -40,11 +41,13 @@ export function NumberSlider({
   value,
   onChange,
   format,
+  disabled = false,
 }: {
   def: NumberParamDef;
   value: number;
   onChange: (v: number) => void;
   format?: (v: number) => string;
+  disabled?: boolean;
 }) {
   const b = sliderBounds(def);
   const [editing, setEditing] = useState(false);
@@ -63,10 +66,10 @@ export function NumberSlider({
   };
   const pct = ((toSlider(def, value) - b.min) / (b.max - b.min || 1)) * 100;
   return (
-    <div className="lb-param" title={def.description}>
+    <div className={`lb-param ${disabled ? 'is-disabled' : ''}`} title={def.description}>
       <div className="lb-param-head">
         <span className="lb-param-label">{def.label}</span>
-        {editing ? (
+        {editing && !disabled ? (
           <input
             className="lb-param-input"
             autoFocus
@@ -80,7 +83,7 @@ export function NumberSlider({
             }}
           />
         ) : (
-          <button type="button" className="lb-param-value" onClick={() => setEditing(true)} title="Click to type a value">
+          <button type="button" className="lb-param-value" onClick={() => setEditing(true)} title="Click to type a value" disabled={disabled}>
             {format ? format(value) : fmtParamValue(value, def.unit)}
           </button>
         )}
@@ -95,6 +98,7 @@ export function NumberSlider({
         value={toSlider(def, value)}
         onChange={(e) => onChange(fromSlider(def, Number(e.target.value)))}
         aria-label={def.label}
+        disabled={disabled}
       />
     </div>
   );
@@ -180,27 +184,50 @@ export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
   const setModule = useStore((s) => s.setModule);
   const mods = registry.forSlot(slot);
   if (mods.length === 0) return <div className="lb-empty">No modules registered yet</div>;
+  if (slot === 'hardware') {
+    // Group accelerators by vendor (NVIDIA / AMD / Google) to keep the long list scannable.
+    const groups = new Map<string, typeof mods>();
+    for (const m of mods) {
+      const v = acceleratorById(m.meta.id)?.vendor ?? 'Other';
+      groups.set(v, [...(groups.get(v) ?? []), m]);
+    }
+    return (
+      <div className="lb-chip-groups" role="radiogroup">
+        {[...groups].map(([vendor, list]) => (
+          <div key={vendor} className="lb-chip-group">
+            <span className="lb-chip-vendor">{vendor}</span>
+            <Chips mods={list} current={current} onPick={(id) => setModule(side, slot, id)} />
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="lb-chips" role="radiogroup">
-      {mods.map((m) => {
-        const on = m.meta.id === current;
-        return (
-          <button
-            type="button"
-            role="radio"
-            aria-checked={on}
-            key={m.meta.id}
-            className={`lb-chip ${on ? 'is-on' : ''}`}
-            style={{ ['--c' as string]: m.meta.color }}
-            title={`${m.meta.name} — ${m.meta.description}`}
-            onClick={() => setModule(side, slot, m.meta.id)}
-          >
-            {m.meta.shortName}
-          </button>
-        );
-      })}
+      <Chips mods={mods} current={current} onPick={(id) => setModule(side, slot, id)} inline />
     </div>
   );
+}
+
+function Chips({ mods, current, onPick, inline = false }: { mods: readonly AtomicModule[]; current: string; onPick: (id: string) => void; inline?: boolean }) {
+  const chips = mods.map((m) => {
+    const on = m.meta.id === current;
+    return (
+      <button
+        type="button"
+        role="radio"
+        aria-checked={on}
+        key={m.meta.id}
+        className={`lb-chip ${on ? 'is-on' : ''}`}
+        style={{ ['--c' as string]: m.meta.color }}
+        title={`${m.meta.name} — ${m.meta.description}`}
+        onClick={() => onPick(m.meta.id)}
+      >
+        {m.meta.shortName}
+      </button>
+    );
+  });
+  return inline ? <>{chips}</> : <div className="lb-chips">{chips}</div>;
 }
 
 const KIND_LABEL: Record<SlotBottleneck['kind'], string> = {
@@ -222,12 +249,26 @@ export function SeverityChip({ b, compact = false }: { b: SlotBottleneck | undef
   );
 }
 
-export function Section({ title, right, children, defaultOpen = true }: { title: ReactNode; right?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
+export function Section({
+  title,
+  right,
+  children,
+  defaultOpen = true,
+  forceOpen = false,
+}: {
+  title: ReactNode;
+  right?: ReactNode;
+  children: ReactNode;
+  defaultOpen?: boolean;
+  /** Show the body regardless of the user's toggle (e.g. while a search matches inside). */
+  forceOpen?: boolean;
+}) {
+  const [userOpen, setOpen] = useState(defaultOpen);
+  const open = forceOpen || userOpen;
   return (
     <section className="lb-section">
       <div className="lb-section-head">
-        <button type="button" className="lb-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <button type="button" className="lb-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open} disabled={forceOpen}>
           <span className={`lb-caret ${open ? 'is-open' : ''}`}>▸</span>
           <span className="lb-section-title">{title}</span>
         </button>

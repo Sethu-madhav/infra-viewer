@@ -27,6 +27,6 @@ void main() {
   if (!gl_FrontFacing) n = -n;
   float fres = pow(1.0 - abs(dot(n, normalize(vV))), uPower);
   vec3 c = mix(uColor, uPhaseColor, uPhaseMix * uActivity) * uIntensity * fres;
-  gl_FragColor = vec4(fxApply(c), fres);
+  gl_FragColor = vec4(fxApply(c), fxAlpha(fres));
 }
 `;

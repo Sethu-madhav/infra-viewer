@@ -20,10 +20,12 @@ export default defineModule({
     order: 1,
   },
   schema: {},
-  computeMetrics: () => ({ recompute: { mode: 'selective', extraForwardFraction: 0.03 } }),
+  // The engine re-runs only the attention core (L·attn FLOPs), and nothing with a fused kernel:
+  // matmuls, weight reads, TP all-reduces and EP all-to-alls are never repeated.
+  computeMetrics: () => ({ recompute: { mode: 'selective', extraForwardFraction: 0 } }),
   inspect: (_p, _ctx, r) => ({
     tensorIO: [{ label: 'Saved / layer', shape: '[b, s, d]·34 / t  (sequence parallel)' }],
-    equations: ['M_act = s·b·h·L·34 / t   bytes  (selective + SP)', 'extra FLOPs ≈ 2·(4·b·s²·h)·L  ≈ 2.7% for GPT-3 175B'],
+    equations: ['M_act = s·b·h·L·34 / t   bytes  (selective + SP)', 'extra FLOPs = attention core only: L·(QKᵀ + PV) fwd  ≈ 2.7% for GPT-3 175B (eager); 0 with FlashAttention'],
     notes: ['Megatron-LM default: --recompute-activations.', 'With FlashAttention the attention core is already recomputed inside the backward kernel, so selective ≈ none in memory and FLOPs.'],
     stats: recomputeStats(r),
   }),

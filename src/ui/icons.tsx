@@ -16,7 +16,10 @@ export type IconName =
   | 'warn'
   | 'error'
   | 'info'
-  | 'reset';
+  | 'reset'
+  | 'search'
+  | 'lock'
+  | 'unlock';
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
@@ -61,6 +64,9 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
         </>
       )}
       {name === 'reset' && <path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5" />}
+      {name === 'search' && <path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />}
+      {name === 'lock' && <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3" />}
+      {name === 'unlock' && <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2" />}
     </svg>
   );
 }

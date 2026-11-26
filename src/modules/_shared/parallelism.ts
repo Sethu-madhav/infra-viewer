@@ -1,4 +1,4 @@
-import type { InspectInfo, Issue, MetricContribution, ParamSchema, SimContext, SimulationResult } from '@/core/types';
+import type { InspectInfo, Issue, MetricContribution, ParamSchema, PipelineSchedule, SimContext, SimulationResult } from '@/core/types';
 import { fmtBytes, fmtPct, fmtTime } from '@/engine/format';
 
 /** Shared schema: identical keys across ddp / zero1 / zero2 / zero3 so hot-swaps carry the mesh over. */
@@ -8,6 +8,18 @@ export const PARALLEL_SCHEMA = {
   cp: { type: 'int', label: 'Context parallel (CP)', description: 'Sequence sharded across ranks, ring attention', default: 1, min: 1, max: 64, scale: 'pow2' },
   ep: { type: 'int', label: 'Expert parallel (EP)', description: 'MoE experts sharded across the data-parallel ranks', default: 1, min: 1, max: 256, scale: 'pow2' },
   virtualStages: { type: 'int', label: 'Virtual stages (interleave)', description: 'Model chunks per PP rank; shrinks the bubble', default: 1, min: 1, max: 16, advanced: true },
+  schedule: {
+    type: 'enum',
+    label: 'Pipeline schedule',
+    description: '1F1B switches to interleaved automatically when virtual stages > 1',
+    default: '1f1b',
+    options: [
+      { value: '1f1b', label: '1F1B (interleaved when v > 1)' },
+      { value: 'interleaved', label: 'Interleaved 1F1B (Megatron)' },
+      { value: 'dualpipe', label: 'DualPipe (DeepSeek-V3)' },
+    ],
+    advanced: true,
+  },
 } as const satisfies ParamSchema;
 
 export interface ParallelParams {
@@ -16,12 +28,21 @@ export interface ParallelParams {
   cp: number;
   ep: number;
   virtualStages: number;
+  schedule: string;
+}
+
+/** Effective schedule: DualPipe as chosen; otherwise interleaved iff PP > 1 and v > 1. */
+export function effectiveSchedule(p: Pick<ParallelParams, 'pp' | 'virtualStages' | 'schedule'>): PipelineSchedule {
+  if (p.pp <= 1) return '1f1b';
+  if (p.schedule === 'dualpipe') return 'dualpipe';
+  return p.virtualStages > 1 ? 'interleaved' : '1f1b';
 }
 
 /** dp = gpuCount / (tp·pp·cp), floored (non-divisible meshes are reported as errors). */
 export function parallelMetrics(zeroStage: 0 | 1 | 2 | 3) {
   return (ctx: SimContext, p: ParallelParams): MetricContribution => {
     const mp = p.tp * p.pp * p.cp;
+    const schedule = effectiveSchedule(p);
     return {
       parallel: {
         tp: p.tp,
@@ -30,7 +51,8 @@ export function parallelMetrics(zeroStage: 0 | 1 | 2 | 3) {
         ep: p.ep,
         dp: Math.max(1, Math.floor(ctx.cluster.gpuCount / mp)),
         zeroStage,
-        virtualStages: p.pp > 1 ? p.virtualStages : 1,
+        virtualStages: p.pp > 1 && schedule !== 'dualpipe' ? p.virtualStages : 1,
+        schedule,
       },
     };
   };
@@ -53,6 +75,13 @@ export function parallelIssues(ctx: SimContext, p: ParallelParams, zeroStage: nu
   else if (nLayers % (p.pp * Math.max(1, p.virtualStages)) !== 0)
     out.push({ severity: 'warning', message: `nLayers ${nLayers} not divisible by PP·v = ${p.pp * p.virtualStages}: stages are unbalanced` });
   if (p.virtualStages > 1 && p.pp === 1) out.push({ severity: 'info', message: 'Virtual stages only apply when PP > 1' });
+  if (p.schedule === 'interleaved' && p.pp > 1 && p.virtualStages <= 1)
+    out.push({ severity: 'info', message: 'Interleaved schedule needs virtual stages > 1: running plain 1F1B' });
+  if (p.schedule === 'dualpipe') {
+    if (p.pp > 1 && p.pp % 2 !== 0) out.push({ severity: 'warning', message: `DualPipe needs an even PP (got ${p.pp})` });
+    if (p.pp > 1 && p.virtualStages > 1) out.push({ severity: 'info', message: 'DualPipe ignores virtual stages (its two chunks per rank run in opposite directions)' });
+    if (p.pp > 1) out.push({ severity: 'info', message: 'DualPipe keeps two copies of each stage’s parameters (weights + grads ×2 per rank)' });
+  }
   if (globalBatchSeqs % (dp * microBatchSeqs) !== 0)
     out.push({ severity: 'warning', message: `Global batch ${globalBatchSeqs} not divisible by dp·micro-batch = ${dp * microBatchSeqs}` });
   const m = globalBatchSeqs / (dp * microBatchSeqs);
@@ -84,13 +113,15 @@ export function parallelInspect(zeroStage: 0 | 1 | 2 | 3) {
   return (p: ParallelParams, ctx: SimContext, r: SimulationResult): InspectInfo => ({
     tensorIO: [
       { label: 'Linear (column ∥)', shape: `[B, L/${p.cp}, d] × [d, d_out/${p.tp}] → [B, L/${p.cp}, d_out/${p.tp}]` },
-      { label: 'Stage', shape: `${ctx.model.nLayers} layers → ${p.pp} stages × ${ctx.parallel.virtualStages} chunks` },
+      { label: 'Stage', shape: `${ctx.model.nLayers} layers → ${p.pp} stages × ${ctx.parallel.virtualStages} chunks (${(ctx.parallel.schedule ?? '1f1b').toUpperCase()})` },
       { label: 'Mesh', shape: `dp ${ctx.parallel.dp} × tp ${p.tp} × pp ${p.pp} × cp ${p.cp} (ep ${p.ep})` },
     ],
     equations: [
       MEMORY_EQ[zeroStage]!,
       COMM_EQ[zeroStage]!,
-      'bubble = (p − 1) / (v · m)   of ideal step time (1F1B, interleaved)',
+      ctx.parallel.schedule === 'dualpipe'
+        ? 'bubble = (p/2 − 1) / m   (DualPipe, bidirectional; 2× params per rank)'
+        : 'bubble = (p − 1) / (v · m)   of ideal step time (1F1B, interleaved)',
       'TP: 4 × all-reduce([b·s/cp, d]) per layer (2 fwd + 2 bwd)',
     ],
     notes: [

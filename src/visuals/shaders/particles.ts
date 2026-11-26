@@ -44,6 +44,6 @@ void main() {
   a *= a * vFade;
   if (a < 0.01) discard;
   vec3 c = mix(uColor, uPhaseColor, uPhaseMix) * uIntensity * (0.7 + 0.6 * vSeed);
-  gl_FragColor = vec4(fxApply(c) * a, a);
+  gl_FragColor = vec4(fxApply(c) * a, fxAlpha(a));
 }
 `;

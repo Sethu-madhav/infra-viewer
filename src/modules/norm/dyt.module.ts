@@ -1,6 +1,6 @@
 import { Mesh, TorusGeometry } from 'three';
 import { defineModule } from '@/core/defineModule';
-import { createKit, finishKit, glowMat } from '@/visuals/lib';
+import { createKit, finishKit, glowMat, normSiteYs, qkNormRings } from '@/visuals/lib';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
 
 /** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
@@ -21,10 +21,9 @@ export default defineModule({
   computeMetrics: (ctx, p) => normMetrics(ctx, p, 2), // γ and β per channel (α is one scalar)
   compatibility: (ctx, p) => normIssues(ctx, p),
   inspect: (p, ctx, r) => normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r),
-  createGeometry: (_p, theme, ctx) => {
+  createGeometry: (p, theme, ctx) => {
     const kit = createKit(theme, ctx, 'dyt');
-    const A = ctx.anchors;
-    const ys = [A.attentionY, A.ffnY].map((y) => y - A.blockHalfHeight - 0.28);
+    const ys = normSiteYs(p, ctx.anchors); // pre / post / sandwich, same sites as RMSNorm
     const geo = kit.bag.add(new TorusGeometry(3.4, 0.06, 8, kit.seg(128, 64)));
     geo.rotateX(Math.PI / 2);
     const mat = glowMat(kit, theme.accent.magenta, 2.6);
@@ -34,11 +33,15 @@ export default defineModule({
       kit.root.add(m);
       return m;
     });
+    const qk = qkNormRings(kit, p, ctx.anchors, theme.accent.magenta); // only when qkNorm is on
     return finishKit(kit, {
       radius: 3.7,
       halo: { radius: 3.85, y: ys[0] - 0.05, color: theme.accent.magenta },
       // Rings squash with a tanh-shaped pulse: saturating, never normalising.
-      update: (a) => rings.forEach((m, i) => m.scale.setScalar(1 + 0.06 * Math.tanh(3 * Math.sin(a.t * 2 + i)))),
+      update: (a) => {
+        rings.forEach((m, i) => m.scale.setScalar(1 + 0.06 * Math.tanh(3 * Math.sin(a.t * 2 + i))));
+        qk?.update(a.t);
+      },
     });
   },
 });

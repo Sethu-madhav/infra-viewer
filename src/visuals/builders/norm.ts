@@ -3,27 +3,19 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { createKit, finishKit } from '../lib/kit';
 import { crystalMat, glassMat, glowMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
-import { bool, str } from '../lib/params';
+import { normSiteYs, qkNormRings } from '../lib/normSites';
 
 const RING_R = 3.4;
 
 /**
  * RMSNorm (single cobalt collar) / LayerNorm (dual mean + variance caliper). Anchored at the layer
  * origin; places its own collars from ctx.anchors per `placement` (pre / post / sandwich) and adds
- * small Q/K rings at the attention core when `qkNorm`.
+ * small Q/K rings at the attention core when `qkNorm` (both via lib/normSites, shared with DyT).
  */
 export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext, kind: 'rms' | 'layer'): VisualHandle {
   const kit = createKit(theme, ctx, kind === 'rms' ? 'rmsnorm' : 'layernorm');
   const A = ctx.anchors;
-  const placement = str(params, 'placement', 'pre');
-  const qk = bool(params, 'qkNorm', false);
-  const gap = 0.28;
-  const ys: number[] = [];
-  for (const by of [A.attentionY, A.ffnY]) {
-    if (placement === 'pre' || placement === 'sandwich') ys.push(by - A.blockHalfHeight - gap);
-    if (placement === 'post' || placement === 'sandwich') ys.push(by + A.blockHalfHeight + gap);
-  }
-  if (ys.length === 0) ys.push(A.attentionY - A.blockHalfHeight - gap, A.ffnY - A.blockHalfHeight - gap);
+  const ys = normSiteYs(params, A);
   const color = kind === 'rms' ? theme.accent.cobalt : theme.accent.ice;
   const seg = kit.seg(128, 64);
   const ringGeo = kit.bag.add(new TorusGeometry(RING_R, 0.045, 8, seg));
@@ -50,8 +42,7 @@ export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext,
   const jaws = instanced(kit, jawGeo, crystalMat(kit, { color: kind === 'layer' ? theme.accent.teal : theme.accent.cobalt, intensity: 2, opacity: 0.75, base: -0.21, height: 0.42 }), ys.length * jawsPer, 'calipers');
   kit.root.add(jaws);
   // QK-norm mini rings at the attention core.
-  const qkRings = qk ? instanced(kit, kit.bag.add(new TorusGeometry(0.75, 0.035, 6, kit.seg(48, 24))), glowMat(kit, theme.accent.violet, 3), 2, 'qk-norm') : null;
-  if (qkRings) kit.root.add(qkRings);
+  const qkRings = qkNormRings(kit, params, A, theme.accent.violet);
   const place = (rot: number) => {
     ys.forEach((y, s) => {
       for (let j = 0; j < jawsPer; j++) {
@@ -67,11 +58,7 @@ export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext,
     halo: { radius: RING_R + 0.45, y: ys[0] - 0.05, color },
     update(a) {
       place(a.t * 0.15);
-      if (qkRings) {
-        setTRS(qkRings, 0, 0, A.attentionY + 0.5, 0, Math.PI / 2 + 0.3 * Math.sin(a.t), a.t, 0);
-        setTRS(qkRings, 1, 0, A.attentionY - 0.5, 0, Math.PI / 2 - 0.3 * Math.sin(a.t), -a.t, 0);
-        commit(qkRings);
-      }
+      qkRings?.update(a.t);
     },
   });
 }

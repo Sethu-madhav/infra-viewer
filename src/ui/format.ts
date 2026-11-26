@@ -28,15 +28,22 @@ export function fmtCount(n: number | undefined | null): string {
   return sig(n);
 }
 
-/** Bytes with binary-ish decimal units (GB = 1e9 to match vendor HBM specs). */
+const BIN: [number, string][] = [
+  [1024 ** 5, 'PiB'],
+  [1024 ** 4, 'TiB'],
+  [1024 ** 3, 'GiB'],
+  [1024 ** 2, 'MiB'],
+  [1024, 'KiB'],
+];
+
+/**
+ * Bytes in binary units (1024-based, labelled GiB etc.). Capacities are decimal vendor GB
+ * (`hbmGB * 1e9`) converted through the same formatter, so usage and capacity always agree.
+ */
 export function fmtBytes(n: number | undefined | null): string {
   if (n == null || !Number.isFinite(n)) return '—';
   const a = Math.abs(n);
-  if (a >= 1e15) return sig(n / 1e15) + ' PB';
-  if (a >= 1e12) return sig(n / 1e12) + ' TB';
-  if (a >= 1e9) return sig(n / 1e9) + ' GB';
-  if (a >= 1e6) return sig(n / 1e6) + ' MB';
-  if (a >= 1e3) return sig(n / 1e3) + ' KB';
+  for (const [v, u] of BIN) if (a >= v) return sig(n / v) + ' ' + u;
   return nf0.format(n) + ' B';
 }
 

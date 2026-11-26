@@ -15,6 +15,7 @@ import type {
   ZoomLevel,
 } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
+import { registry } from '@/core/registry';
 import { THEME } from './theme';
 
 type Factory = (params: Params, theme: Theme, ctx: VisualBuildContext, spec?: unknown) => VisualHandle;
@@ -47,7 +48,10 @@ const ACCELS: AcceleratorSpec[] = [
   { ...H100, id: 'gb300-nvl72', family: 'blackwell-ultra', devicesPerNode: 72, scaleUpDomain: 72, hbmGB: 288, tdpWatts: 1400 },
   { ...H100, id: 'mi300x', vendor: 'AMD', family: 'cdna3', hbmGB: 192, tdpWatts: 750 },
   { ...H100, id: 'tpu-v5p', vendor: 'Google', family: 'tpu-v5', devicesPerNode: 4, hbmGB: 95, tdpWatts: 450 },
-  { ...H100, id: 'tpu-v6e', vendor: 'Google', family: 'tpu-v6', devicesPerNode: 4, hbmGB: 32, tdpWatts: 300 },
+  { ...H100, id: 'tpu-v6e', vendor: 'Google', family: 'tpu-v6', devicesPerNode: 4, hbmGB: 32, tdpWatts: 350 },
+  { ...H100, id: 'rubin-nvl72', family: 'rubin', devicesPerNode: 72, scaleUpDomain: 72, hbmGB: 288, tdpWatts: 1800 },
+  { ...H100, id: 'mi355x', vendor: 'AMD', family: 'cdna4', hbmGB: 288, tdpWatts: 1400 },
+  { ...H100, id: 'tpu-v7', vendor: 'Google', family: 'tpu-v7', devicesPerNode: 4, hbmGB: 192, tdpWatts: 600 },
 ];
 const FABRICS: FabricSpec[] = [
   { id: 'ib-ndr', name: 'NDR', kind: 'infiniband', perDeviceBandwidthGBs: 50, latencyUs: 1, sources: [] },
@@ -187,6 +191,36 @@ describe('procedural visuals', () => {
       });
     }
   }
+
+  // Every registered module, including ones that build their geometry inline (e.g. DyT) rather than
+  // in a sibling *.visual.ts, is built, animated and disposed with each param variant.
+  for (const m of registry.all()) {
+    const slot = m.meta.slot;
+    const view: ZoomLevel = slot === 'hardware' || slot === 'fabric' ? 'cluster' : 'layer';
+    it(`registry ${slot}/${m.meta.id} createGeometry${m.createMicroGeometry ? ' + micro' : ''}`, () => {
+      PARAM_VARIANTS.forEach((p, i) => {
+        const sim = i % 2 ? fakeSim(ACCELS[i % ACCELS.length]!, 512) : null;
+        check(m.createGeometry(p as never, THEME, ctxFor(slot, view, 'high', sim)), `${m.meta.id}[${i}]`);
+        if (m.createMicroGeometry) check(m.createMicroGeometry(p as never, THEME, ctxFor(slot, 'micro', 'low', sim)), `${m.meta.id}#micro[${i}]`);
+      });
+    });
+  }
+
+  it('DyT rings follow placement and add QK-Norm rings', () => {
+    const dyt = registry.require('dyt');
+    const count = (p: Params) => {
+      const h = dyt.createGeometry(p as never, THEME, ctxFor('norm', 'layer', 'high'));
+      let rings = 0;
+      h.object.traverse((o) => {
+        if ((o as Mesh).isMesh && !(o as InstancedMesh).isInstancedMesh && (o as Mesh).geometry.type === 'TorusGeometry') rings++;
+      });
+      const qk = !!h.object.getObjectByName('qk-norm');
+      h.dispose();
+      return { rings, qk };
+    };
+    expect(count({ placement: 'pre', qkNorm: false })).toEqual({ rings: 2, qk: false });
+    expect(count({ placement: 'sandwich', qkNorm: true })).toEqual({ rings: 4, qk: true });
+  });
 
   it('micro visuals exist for posenc / attention / kernel / ffn', () => {
     for (const [path, mod] of entries) {

@@ -43,6 +43,6 @@ void main() {
   float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
   float k = 0.12 + arms * 0.9 + w * w * 1.2 + rings * 0.6 * uActivity + fres * 0.6;
   vec3 c = col * k * uIntensity + uPhaseColor * rings * 0.5 * uActivity;
-  gl_FragColor = vec4(fxApply(c), clamp(0.08 + arms * 0.45 + w * 0.25 + fres * 0.3, 0.0, 1.0));
+  gl_FragColor = vec4(fxApply(c), fxAlpha(clamp(0.08 + arms * 0.45 + w * 0.25 + fres * 0.3, 0.0, 1.0)));
 }
 `;

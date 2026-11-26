@@ -1,4 +1,4 @@
-import type { AcceleratorSpec, DType } from '@/core/types';
+import type { AcceleratorFamily, AcceleratorSpec, DType } from '@/core/types';
 
 /** Fallback chain when a device has no native tensor-core path for a dtype. */
 const FALLBACK: Record<DType, DType[]> = {
@@ -34,7 +34,38 @@ export function peakTflopsFor(acc: AcceleratorSpec, dtype: DType): number {
   return dtype === 'fp32' || dtype === 'tf32' ? bf16 / 3 : bf16;
 }
 
-/** Dtype the attention core (QKᵀ / softmax / PV) runs in: low-precision recipes keep it in BF16. */
+/** Default dtype of the attention core (QKᵀ / softmax / PV): low-precision recipes keep it in BF16. */
 export function attentionDtype(compute: DType): DType {
   return compute === 'fp8' || compute === 'fp4' ? 'bf16' : compute;
+}
+
+/** Blackwell-class (5th-gen tensor cores, TMEM, tcgen05) or newer NVIDIA parts. */
+export function isBlackwellClass(family: AcceleratorFamily): boolean {
+  return family === 'blackwell' || family === 'blackwell-ultra' || family === 'rubin';
+}
+
+/** Hardware micro-scaling (MX block scales) for FP8 / FP4: Blackwell-class NVIDIA and AMD CDNA 4. */
+export function hasMicroscaling(family: AcceleratorFamily): boolean {
+  return isBlackwellClass(family) || family === 'cdna4';
+}
+
+/**
+ * Whether a fused attention kernel can run QKᵀ / PV in FP8 on this device: FA3 on Hopper,
+ * FA4 / cuDNN on Blackwell-class, CK/AITER on CDNA 4, Pallas on TPU v7. Requires native FP8.
+ */
+export function supportsFp8Attention(acc: AcceleratorSpec, kernelVersion: string): boolean {
+  if (!supportsDtype(acc, 'fp8')) return false;
+  switch (acc.family) {
+    case 'hopper':
+      return kernelVersion === 'fa3' || kernelVersion === 'auto';
+    case 'blackwell':
+    case 'blackwell-ultra':
+    case 'rubin':
+      return kernelVersion !== 'fa2';
+    case 'cdna4':
+    case 'tpu-v7':
+      return true;
+    default:
+      return false;
+  }
 }

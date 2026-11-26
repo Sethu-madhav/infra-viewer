@@ -54,13 +54,17 @@ export default defineModule({
     nopeHeadDim: { type: 'int', label: 'Content (NoPE) head dim', default: 128, min: 16, max: 512, step: 16 },
     vHeadDim: { type: 'int', label: 'Value head dim', default: 128, min: 16, max: 512, step: 16 },
   },
-  computeMetrics: (ctx, p) => attentionMetrics(ctx, mlaShape(ctx, p)),
+  computeMetrics: (ctx, p) => ({
+    ...attentionMetrics(ctx, mlaShape(ctx, p)),
+    // The latent c_KV and k_R are shared by all heads → replicated, not sharded, across TP ranks.
+    kvTpReplicatedElemsPerTokenPerLayer: p.kvLoraRank + p.ropeHeadDim,
+  }),
   compatibility: (ctx, p) => {
     const out: Issue[] = [];
     const pe = ctx.config.slots.posenc?.moduleId;
     if (pe !== 'rope' && pe !== 'yarn' && p.ropeHeadDim > 0)
       out.push({ severity: 'info', message: `MLA with ${pe ?? 'no'} positional encoding: the ${p.ropeHeadDim} decoupled RoPE dims carry no rotation (set d_R = 0 to save cache)` });
-    const mhaKv = 2 * ctx.model.nHeads * p.nopeHeadDim;
+    const mhaKv = 2 * ctx.model.nHeads * ctx.model.headDim;
     if (p.kvLoraRank >= mhaKv) out.push({ severity: 'warning', message: `KV latent ${p.kvLoraRank} ≥ 2·n_h·d_h = ${mhaKv}: no compression` });
     if (p.qLoraRank > ctx.model.dModel) out.push({ severity: 'info', message: 'Query latent wider than d_model adds parameters without compression' });
     return out;
@@ -79,7 +83,7 @@ export default defineModule({
         'c_KV = W_DKV·h,   k_C = W_UK·c_KV,   v_C = W_UV·c_KV',
         'k_R = RoPE(W_KR·h),   kᵢ = [k_Cᵢ ; k_R]',
         'qᵢ = [W_UQ·c_Q ; RoPE(W_QR·c_Q)],   c_Q = W_DQ·h',
-        `cache / token / layer = d_c + d_R = ${p.kvLoraRank + p.ropeHeadDim}   vs MHA 2·n_h·d_h = ${2 * h * p.nopeHeadDim}`,
+        `cache / token / layer = d_c + d_R = ${p.kvLoraRank + p.ropeHeadDim}   vs MHA 2·n_h·d_h = ${2 * h * ctx.model.headDim}`,
         'Inference: W_UK absorbed into W_Q and W_UV into W_O (attend directly in latent space)',
       ],
       notes: ['Attention core runs with d_qk = nope + rope and d_v = v head dims (DeepSeek-V3: 192 / 128).'],
