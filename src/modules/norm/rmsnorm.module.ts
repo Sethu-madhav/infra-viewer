@@ -1,0 +1,24 @@
+import { defineModule } from '@/core/defineModule';
+import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
+import { createVisual } from './rmsnorm.visual';
+
+/** RMSNorm: x / RMS(x) · γ — no mean subtraction, no bias (Llama, DeepSeek). */
+export default defineModule({
+  meta: {
+    id: 'rmsnorm',
+    name: 'RMSNorm',
+    shortName: 'RMS',
+    slot: 'norm',
+    category: 'Normalization',
+    tags: ['llama', 'deepseek', 'cheap'],
+    description: 'Root-mean-square normalisation with a learned gain; ~10–40% cheaper than LayerNorm and equally stable.',
+    paperCitation: { label: 'Zhang & Sennrich 2019 — RMSNorm (arXiv:1910.07467)', url: 'https://arxiv.org/abs/1910.07467' },
+    color: '#2dd4bf',
+    order: 0,
+  },
+  schema: NORM_SCHEMA,
+  computeMetrics: (ctx, p) => normMetrics(ctx, p, 1),
+  compatibility: (ctx, p) => normIssues(ctx, p),
+  inspect: (p, ctx, r) => normInspect('RMSNorm', 'y = x / √(mean(x²) + ε) · γ', p, ctx, r),
+  createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
+});

@@ -1,0 +1,85 @@
+import type { ArchConfig, SimulationResult, Vec3, ZoomLevel } from '@/core/types';
+import { LAYER_ANCHORS } from '@/core/slots';
+import { clusterLayout } from '@/core/layout';
+
+/** World-space origin of each zoom level's content (floor is y = 0). */
+export const VIEW_ORIGIN: Record<ZoomLevel, Vec3> = {
+  cluster: [0, 1.2, 0],
+  stack: [0, 0.4, 0],
+  layer: [0, -LAYER_ANCHORS.layerBottomY + 1, 0],
+  micro: [0, 5, 0],
+};
+
+/** Ghost (config B in 'ghost' mode) offset so the overlay reads as "behind". */
+export const GHOST_OFFSET: Vec3 = [0, 0, -1.5];
+
+/** Policy dais x position in the layer view (matches SLOTS layerAnchor). */
+export const DAIS_X = 12;
+/** Residual-stream spine x position in the layer view. */
+export const SPINE_X = -5.5;
+
+export const MAX_VISIBLE_SLABS = 128;
+
+export interface TowerMetrics {
+  slabs: number;
+  layersPerSlab: number;
+  spacing: number;
+  thickness: number;
+  stageGap: number;
+  height: number;
+  width: number;
+  depth: number;
+}
+
+export function towerMetrics(nLayers: number, pp: number): TowerMetrics {
+  const layersPerSlab = Math.max(1, Math.ceil(nLayers / MAX_VISIBLE_SLABS));
+  const slabs = Math.max(1, Math.ceil(nLayers / layersPerSlab));
+  const spacing = slabs > 96 ? 0.26 : slabs > 48 ? 0.34 : 0.5;
+  const stageGap = pp > 1 ? Math.min(0.9, 6 / pp) : 0;
+  const thickness = spacing * 0.62;
+  const height = slabs * spacing + Math.max(0, Math.min(pp, slabs) - 1) * stageGap;
+  return { slabs, layersPerSlab, spacing, thickness, stageGap, height, width: 9, depth: 6 };
+}
+
+export function ppOf(config: ArchConfig, sim: SimulationResult | null): number {
+  const p = sim?.context.parallel.pp ?? config.slots.parallelism?.params.pp;
+  return typeof p === 'number' && p >= 1 ? Math.round(p) : 1;
+}
+
+export function clusterInfo(config: ArchConfig, sim: SimulationResult | null) {
+  const hw = config.slots.hardware?.params ?? {};
+  const gpuCount = sim?.context.cluster.gpuCount ?? (typeof hw.gpuCount === 'number' ? hw.gpuCount : 8);
+  const dpn = sim?.context.cluster.accelerator.devicesPerNode ?? 8;
+  return { gpuCount, devicesPerNode: dpn, layout: clusterLayout(gpuCount, dpn) };
+}
+
+export interface CameraPose {
+  pos: Vec3;
+  target: Vec3;
+}
+
+/** Default camera pose for a zoom level (world space). */
+export function viewPose(zoom: ZoomLevel, config: ArchConfig, sim: SimulationResult | null): CameraPose {
+  const o = VIEW_ORIGIN[zoom];
+  switch (zoom) {
+    case 'layer': {
+      const cy = o[1] + (LAYER_ANCHORS.layerBottomY + LAYER_ANCHORS.layerTopY) / 2;
+      return { pos: [11, cy + 4, 38], target: [4, cy, 0] };
+    }
+    case 'stack': {
+      const t = towerMetrics(config.model.nLayers, ppOf(config, sim));
+      const h = t.height;
+      const cy = o[1] + h / 2;
+      const d = Math.max(22, h * 1.45 + 10);
+      return { pos: [d * 0.55, cy + d * 0.22, d * 0.85], target: [0, cy, 0] };
+    }
+    case 'cluster': {
+      const { layout } = clusterInfo(config, sim);
+      const span = Math.max(layout.cols, layout.rows) * layout.spacing;
+      const d = span * 1.15 + 16;
+      return { pos: [d * 0.25, d * 0.62, d * 0.9], target: [0, o[1] + 1, 0] };
+    }
+    case 'micro':
+      return { pos: [2, o[1] + 2.5, 13], target: [0, o[1], 0] };
+  }
+}
