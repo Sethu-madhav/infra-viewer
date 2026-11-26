@@ -1,6 +1,7 @@
 import type { SimulationResult } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { fmtBytes, fmtPct, fmtSeconds, fmtTflops } from './format';
+import { tone } from './theme';
 
 /* ───────────────────────── Stacked horizontal bar ───────────────────────── */
 
@@ -21,7 +22,7 @@ export function StackedBar({ segments, total, marker, markerLabel, danger }: { s
         {segments
           .filter((s) => s.value > 0)
           .map((s) => (
-            <div key={s.key} className="lb-stack-seg" style={{ width: `${(s.value / scale) * 100}%`, background: s.color }} title={`${s.label}: ${s.display}`} />
+            <div key={s.key} className="lb-stack-seg" style={{ width: `${(s.value / scale) * 100}%`, background: tone(s.color) }} title={`${s.label}: ${s.display}`} />
           ))}
         {marker !== undefined && (
           <div className="lb-stack-marker" style={{ left: `${Math.min(100, (marker / scale) * 100)}%` }} title={markerLabel}>
@@ -32,7 +33,7 @@ export function StackedBar({ segments, total, marker, markerLabel, danger }: { s
       <ul className="lb-legend">
         {segments.map((s) => (
           <li key={s.key} title={s.label}>
-            <i style={{ background: s.color }} />
+            <i style={{ background: tone(s.color) }} />
             <span>{s.label}</span>
             <b className="lb-mono">{s.display}</b>
           </li>
@@ -180,10 +181,10 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
         return (
           <g key={i} className="lb-roof-pt">
             {/* ceiling (hollow) → achieved (filled): the gap is time lost to overheads */}
-            <line x1={x} x2={x} y1={yCeil} y2={yAch} stroke={c} className="lb-roof-gap" />
-            <circle cx={x} cy={yCeil} r={3.5} fill="none" stroke={c} strokeWidth={1.4} opacity={0.75} />
+            <line x1={x} x2={x} y1={yCeil} y2={yAch} style={{ stroke: tone(c) }} className="lb-roof-gap" />
+            <circle cx={x} cy={yCeil} r={3.5} fill="none" style={{ stroke: tone(c) }} strokeWidth={1.4} opacity={0.75} />
             <circle cx={x} cy={yAch} r={9} fill="transparent" />
-            <circle cx={x} cy={yAch} r={4.5} fill={c} stroke={THEME.backgroundDeep} strokeWidth={2} />
+            <circle cx={x} cy={yAch} r={4.5} style={{ fill: tone(c), stroke: 'var(--surface)' }} strokeWidth={2} />
             <text x={left ? x - 7 : x + 7} y={ly} textAnchor={left ? 'end' : 'start'} className="lb-roof-label">
               {names.length > 1 ? `${names[0]} +${names.length - 1}` : p.label}{' '}
               <tspan className="lb-roof-frac">{Math.round(frac * 100)}%</tspan>
