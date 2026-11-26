@@ -6,7 +6,7 @@
 }
 
 /*
- * One system (tasteskill): palette "green-black-bone", Geist + Geist Mono, radius "soft".
+ * One system (tasteskill): palette "green-black-bone", Geist + Geist Mono, radius "sharp" (0; only dot glyphs are round).
  * The interface stays neutral; colour comes from the scene, module identity dots and data.
  * One accent (sage) for the primary action, focus, active state and side A. Side B is clay.
  */
@@ -30,9 +30,9 @@
   --side-a: #9fc7b8;
   --side-b: #d99a82;
 
-  --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 12px;
+  --r-sm: 0;
+  --r-md: 0;
+  --r-lg: 0;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --m-in: 150ms;
   --m-out: 120ms;
@@ -414,7 +414,7 @@ button:disabled {
   font-size: 11px;
   color: var(--ink-3);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 0;
   padding: 0 4px;
 }
 .lb-side-tag {
@@ -423,7 +423,7 @@ button:disabled {
   font-size: 11px;
   font-weight: 500;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: 0;
   margin-left: 8px;
   vertical-align: middle;
   color: var(--accent-ink);
@@ -543,7 +543,7 @@ button:disabled {
   place-items: center;
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 11px;
   background: var(--surface-2);
@@ -688,19 +688,19 @@ button:disabled {
 }
 .lb-range::-webkit-slider-runnable-track {
   height: 2px;
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(90deg, var(--accent) var(--p), var(--line-2) var(--p));
 }
 .lb-range::-moz-range-track {
   height: 2px;
-  border-radius: 2px;
+  border-radius: 0;
   background: linear-gradient(90deg, var(--accent) var(--p), var(--line-2) var(--p));
 }
 .lb-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 12px;
   height: 12px;
-  border-radius: 50%;
+  border-radius: 0;
   margin-top: -5px;
   background: var(--ink);
   border: 2px solid var(--surface);
@@ -713,13 +713,13 @@ button:disabled {
   width: 12px;
   height: 12px;
   border: 2px solid var(--surface);
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--ink);
 }
 .lb-switch {
   width: 32px;
   height: 18px;
-  border-radius: 999px;
+  border-radius: 0;
   border: 1px solid var(--line-2);
   background: var(--surface-3);
   position: relative;
@@ -732,7 +732,7 @@ button:disabled {
   left: 2px;
   width: 12px;
   height: 12px;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--ink-3);
   transition:
     transform 180ms var(--ease),
@@ -884,7 +884,7 @@ button:disabled {
   display: flex;
   gap: 2px;
   height: 12px;
-  border-radius: 3px;
+  border-radius: 0;
   background: var(--surface-2);
   margin: 8px 0 24px;
 }
@@ -896,10 +896,10 @@ button:disabled {
   min-width: 2px;
 }
 .lb-stack-seg:first-child {
-  border-radius: 3px 0 0 3px;
+  border-radius: 0;
 }
 .lb-stack-seg:last-of-type {
-  border-radius: 0 3px 3px 0;
+  border-radius: 0;
 }
 .lb-stack-seg:hover {
   filter: brightness(1.15);
@@ -952,7 +952,7 @@ button:disabled {
 .lb-legend i {
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 0;
   flex-shrink: 0;
 }
 
@@ -1029,14 +1029,14 @@ button:disabled {
   position: relative;
   height: 6px;
   background: var(--surface-2);
-  border-radius: 3px;
+  border-radius: 0;
 }
 .lb-comm-bar span {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: 3px;
+  border-radius: 0;
 }
 .lb-comm-hidden {
   background: rgba(127, 159, 217, 0.35);
@@ -1055,7 +1055,7 @@ button:disabled {
   display: inline-block;
   width: 10px;
   height: 6px;
-  border-radius: 2px;
+  border-radius: 0;
   margin-right: 6px;
 }
 .lb-empty-state {
@@ -1087,7 +1087,7 @@ button:disabled {
 .lb-play {
   width: 36px;
   height: 36px;
-  border-radius: 50%;
+  border-radius: 0;
   border: 0;
   background: var(--accent);
   color: var(--accent-ink);
@@ -1137,13 +1137,13 @@ button:disabled {
   height: 18px;
   cursor: ew-resize;
   touch-action: none;
-  border-radius: 4px;
+  border-radius: 0;
 }
 .lb-scrub-seg {
   --c: var(--ink);
   flex-basis: 0;
   min-width: 3px;
-  border-radius: 3px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--c) 18%, transparent);
   border: 1px solid color-mix(in srgb, var(--c) 40%, transparent);
   overflow: hidden;
@@ -1165,7 +1165,7 @@ button:disabled {
   width: 2px;
   margin-left: -1px;
   background: var(--ink);
-  border-radius: 1px;
+  border-radius: 0;
   pointer-events: none;
 }
 .lb-scrub-head--b {
@@ -1282,7 +1282,7 @@ button:disabled {
 .lb-heat-legend i {
   width: 10px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 .lb-toasts {
@@ -1436,7 +1436,7 @@ button:disabled {
 .lb-legend-mini span {
   width: 14px;
   height: 2px;
-  border-radius: 1px;
+  border-radius: 0;
   display: inline-block;
 }
 /* Scene labels: a 2px rule in the module's colour, neutral text on a solid plate. */
@@ -1448,7 +1448,7 @@ button:disabled {
   transform: translateY(-50%);
   border: 0;
   border-left: 2px solid var(--c);
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  border-radius: var(--r-sm);
   background: rgba(22, 28, 26, 0.82);
   padding: 3px 10px 4px 8px;
   white-space: nowrap;
@@ -1460,7 +1460,7 @@ button:disabled {
   align-items: flex-end;
   border-left: 0;
   border-right: 2px solid var(--c);
-  border-radius: var(--r-sm) 0 0 var(--r-sm);
+  border-radius: var(--r-sm);
   padding: 3px 8px 4px 10px;
 }
 .lb-scene-label:hover,

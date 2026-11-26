@@ -27,8 +27,8 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       {name === 'play' && <path d="M7 5l12 7-12 7z" fill="currentColor" stroke="none" />}
       {name === 'pause' && (
         <>
-          <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
-          <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none" />
+          <rect x="6" y="5" width="4" height="14" fill="currentColor" stroke="none" />
+          <rect x="14" y="5" width="4" height="14" fill="currentColor" stroke="none" />
         </>
       )}
       {name === 'share' && (
@@ -44,7 +44,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       {name === 'swap' && <path d="M7 7h12l-3-3M17 17H5l3 3" />}
       {name === 'copy' && (
         <>
-          <rect x="8" y="8" width="12" height="12" rx="2" />
+          <rect x="8" y="8" width="12" height="12" />
           <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
         </>
       )}
