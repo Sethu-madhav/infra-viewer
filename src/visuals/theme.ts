@@ -1,0 +1,51 @@
+import type { Theme } from '@/core/types';
+
+/** Obsidian / deep-indigo studio stage with luminous high-contrast accents. */
+export const THEME: Theme = {
+  background: '#07061a',
+  backgroundDeep: '#03020c',
+  floor: '#0d0b2a',
+  fog: '#0a0824',
+  text: '#e8e6ff',
+  accent: {
+    cyan: '#22e5ff',
+    teal: '#19f5c1',
+    magenta: '#ff3dc8',
+    coral: '#ff6f61',
+    amber: '#ffb340',
+    gold: '#ffd75e',
+    emerald: '#2bff9a',
+    cobalt: '#3d7bff',
+    ultraviolet: '#8b5cff',
+    violet: '#c58bff',
+    rose: '#ff8fb8',
+    ice: '#bfefff',
+  },
+  phase: {
+    forward: '#22e5ff',
+    loss: '#ffb340',
+    backward: '#ff3dc8',
+    sync: '#ffd75e',
+  },
+  bottleneck: {
+    compute: '#2bff9a',
+    memory: '#ffb340',
+    interconnect: '#8b5cff',
+    oom: '#ff2e4d',
+    idle: '#4b4a72',
+  },
+  slot: {
+    embedding: '#c58bff',
+    posenc: '#ff8fb8',
+    norm: '#3d7bff',
+    attention: '#22e5ff',
+    kernel: '#bfefff',
+    ffn: '#ff3dc8',
+    precision: '#ffd75e',
+    optimizer: '#ffb340',
+    recompute: '#19f5c1',
+    parallelism: '#8b5cff',
+    hardware: '#2bff9a',
+    fabric: '#3d7bff',
+  },
+};

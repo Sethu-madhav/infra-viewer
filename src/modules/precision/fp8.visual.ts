@@ -1,0 +1,7 @@
+// STUB — replaced by the procedural visual library (Subagent B).
+import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import { placeholderVisual } from '@/visuals/placeholder';
+
+export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
+  return placeholderVisual(theme.slot.precision, 1.5);
+}
