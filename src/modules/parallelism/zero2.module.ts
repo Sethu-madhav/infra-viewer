@@ -13,7 +13,7 @@ export default defineModule({
     tags: ['zero', 'reduce-scatter'],
     description: 'Additionally shards gradients: each rank keeps only the reduce-scattered slice it updates.',
     paperCitation: { label: 'Rajbhandari et al. 2019 — ZeRO (arXiv:1910.02054)', url: 'https://arxiv.org/abs/1910.02054' },
-    color: '#6366f1',
+    color: '#5b8def',
     order: 2,
   },
   schema: PARALLEL_SCHEMA,

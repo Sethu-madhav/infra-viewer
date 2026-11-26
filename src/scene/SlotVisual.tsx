@@ -26,7 +26,7 @@ function warnOnce(key: string, msg: string, err?: unknown) {
 }
 
 /**
- * Ghost (B overlay) rendering: magenta tint via the visual's `uGhost` uniform / HeatFx, then every
+ * Ghost (B overlay) rendering: side-B tint via the visual's `uGhost` uniform / HeatFx, then every
  * material translucent with depthWrite=false so A stays readable through it.
  */
 function ghostify(handle: VisualHandle) {

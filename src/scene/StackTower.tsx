@@ -21,7 +21,7 @@ import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
 
 /** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
-const GHOST_TINT = new Color(1, 0.31, 0.85);
+const GHOST_TINT = new Color('#d99a82'); // side B colour
 
 const STAGE_PALETTE = [
   THEME.accent.cobalt,
@@ -76,7 +76,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
 
   // Slabs
   const slabGeo = track(new BoxGeometry(m.width, m.thickness, m.depth));
-  const slabMat = track(new MeshStandardMaterial({ color: '#ffffff', metalness: 0.55, roughness: 0.28, emissive: '#0c0a2c', emissiveIntensity: 1 }));
+  const slabMat = track(new MeshStandardMaterial({ color: '#ffffff', metalness: 0.55, roughness: 0.28, emissive: '#0d1110', emissiveIntensity: 1 }));
   const slabs = new InstancedMesh(slabGeo, slabMat, m.slabs);
   slabs.instanceMatrix.setUsage(DynamicDrawUsage);
   const baseColors: Color[] = [];
@@ -85,7 +85,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     slabs.setMatrixAt(i, dummy.matrix);
-    const c = new Color(STAGE_PALETTE[slabStage[i]! % STAGE_PALETTE.length]!).lerp(new Color('#0a0820'), 0.55);
+    const c = new Color(STAGE_PALETTE[slabStage[i]! % STAGE_PALETTE.length]!).lerp(new Color('#0c100f'), 0.55);
     baseColors.push(c);
     slabs.setColorAt(i, c);
   }
@@ -140,7 +140,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
 
   // Base plinth (embedding) and LM-head cap
   const capGeo = track(new BoxGeometry(m.width + 1.4, 0.22, m.depth + 1.4));
-  const embMat = track(new MeshStandardMaterial({ color: '#120f33', metalness: 0.7, roughness: 0.25, emissive: new Color(spec.embColor), emissiveIntensity: 0.25 }));
+  const embMat = track(new MeshStandardMaterial({ color: '#141a18', metalness: 0.7, roughness: 0.25, emissive: new Color(spec.embColor), emissiveIntensity: 0.25 }));
   const base = new Mesh(capGeo, embMat);
   base.position.y = -0.2;
   group.add(base);
@@ -237,7 +237,7 @@ export function StackTower() {
           mat.transparent = true;
           mat.opacity = 0.2;
           mat.depthWrite = false;
-          if ((mat as MeshBasicMaterial).color) mat.color.lerp(GHOST_TINT, 0.6); // magenta, as the slot visuals
+          if ((mat as MeshBasicMaterial).color) mat.color.lerp(GHOST_TINT, 0.6); // side-B clay, as the slot visuals
         }
         o.raycast = () => {};
       });

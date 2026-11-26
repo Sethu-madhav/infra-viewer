@@ -13,7 +13,7 @@ export default defineModule({
     tags: ['absolute', 'gpt-3', 'learned'],
     description: 'A trainable vector per position index, added to the token embedding. Cannot extrapolate past L_max.',
     paperCitation: { label: 'Vaswani et al. 2017 / Radford et al. 2019 (GPT-2)', url: 'https://arxiv.org/abs/1706.03762' },
-    color: '#e879f9',
+    color: '#e0a3a6',
     order: 4,
   },
   schema: {

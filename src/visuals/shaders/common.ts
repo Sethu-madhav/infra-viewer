@@ -19,8 +19,8 @@ export const FX_APPLY = /* glsl */ `
 vec3 fxApply(vec3 c) {
   float l = max(max(c.r, c.g), c.b);
   c = mix(c, uHeatColor * max(l, 1.0), uHeat * 0.85);
-  // Ghost (B overlay): magenta tint, keeps the original brightness.
-  c = mix(c, vec3(1.0, 0.31, 0.85) * max(l, 0.8), uGhost * 0.6);
+  // Ghost (B overlay): side-B clay tint, keeps the original brightness.
+  c = mix(c, vec3(0.85, 0.60, 0.51) * max(l, 0.8), uGhost * 0.6);
   return c * uBoost;
 }
 /** Fragment alpha scaled down in ghost mode (ShaderMaterial ignores material.opacity). */

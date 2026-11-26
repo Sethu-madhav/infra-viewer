@@ -22,7 +22,7 @@ export default defineModule({
     tags: ['hopper', 'deepseek-v3', 'e4m3'],
     description: 'Matmuls in 8-bit floating point (2× BF16 tensor throughput) with scaling factors; master weights stay FP32.',
     paperCitation: { label: 'Micikevicius et al. 2022 — FP8 Formats for Deep Learning (arXiv:2209.05433)', url: 'https://arxiv.org/abs/2209.05433' },
-    color: '#6366f1',
+    color: '#5b8def',
     order: 2,
   },
   schema: {

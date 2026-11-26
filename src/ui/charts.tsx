@@ -50,7 +50,7 @@ export function VramBar({ sim }: { sim: SimulationResult }) {
     { key: 'o', label: 'Optimizer', value: m.optimizer, color: THEME.accent.amber, display: fmtBytes(m.optimizer) },
     { key: 'mw', label: 'Master wts', value: m.masterWeights, color: THEME.accent.gold, display: fmtBytes(m.masterWeights) },
     { key: 'a', label: 'Activations', value: m.activations, color: THEME.accent.cyan, display: fmtBytes(m.activations) },
-    { key: 'x', label: 'Overhead', value: m.overhead, color: '#6d6a9c', display: fmtBytes(m.overhead) },
+    { key: 'x', label: 'Overhead', value: m.overhead, color: '#5d6661', display: fmtBytes(m.overhead) },
   ];
   return <StackedBar segments={segs} total={m.total} marker={m.capacity} markerLabel={`${fmtBytes(m.capacity)} HBM`} danger={m.oom} />;
 }
@@ -66,7 +66,7 @@ export function StepBar({ sim }: { sim: SimulationResult }) {
         seg('c', 'Compute', t.computeS, THEME.bottleneck.compute),
         seg('m', 'Memory stall', t.memoryStallS, THEME.bottleneck.memory),
         seg('n', 'Exposed comm', t.commExposedS, THEME.bottleneck.interconnect),
-        seg('b', 'Pipeline bubble', t.bubbleS, '#6d6a9c'),
+        seg('b', 'Pipeline bubble', t.bubbleS, '#5d6661'),
         seg('o', 'Optimizer', t.optimizerS, THEME.accent.rose),
       ]}
     />

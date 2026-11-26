@@ -3,7 +3,7 @@ import { Environment, Grid, Lightformer, MeshReflectorMaterial } from '@react-th
 import { BackSide, Color, ShaderMaterial } from 'three';
 import { THEME } from '@/visuals/theme';
 
-/** Vertical gradient dome (obsidian → deep indigo) with a faint horizon glow. */
+/** Vertical gradient dome (green-black) with a faint, neutral horizon lift. */
 function Backdrop() {
   const mat = useMemo(
     () =>
@@ -13,8 +13,8 @@ function Backdrop() {
         fog: false,
         uniforms: {
           top: { value: new Color(THEME.backgroundDeep) },
-          mid: { value: new Color('#120d3a') },
-          horizon: { value: new Color('#2a1a6e') },
+          mid: { value: new Color('#151b19') },
+          horizon: { value: new Color('#243029') },
         },
         vertexShader: /* glsl */ `
           varying vec3 vPos;
@@ -28,7 +28,7 @@ function Backdrop() {
           void main() {
             float h = vPos.y;
             vec3 c = mix(mid, top, smoothstep(0.0, 0.65, h));
-            c = mix(c, horizon, exp(-abs(h) * 9.0) * 0.55);
+            c = mix(c, horizon, exp(-abs(h) * 9.0) * 0.45);
             c = mix(c, top, smoothstep(0.0, -0.4, h));
             gl_FragColor = vec4(c, 1.0);
           }`,
@@ -43,7 +43,7 @@ function Backdrop() {
   );
 }
 
-/** Studio stage: backdrop, fog, reflective floor + glowing grid, lights and a local environment. */
+/** Studio stage: backdrop, fog, reflective floor + quiet grid, lights and a local environment. */
 export function Stage({ quality }: { quality: 'high' | 'low' }) {
   return (
     <>
@@ -51,17 +51,17 @@ export function Stage({ quality }: { quality: 'high' | 'low' }) {
       <fog attach="fog" args={[THEME.fog, 90, 420]} />
       <Backdrop />
 
-      <ambientLight intensity={0.25} color="#5b4fd6" />
-      <directionalLight position={[30, 50, 30]} intensity={1.6} color="#e9e6ff" />
-      <directionalLight position={[-40, 25, -50]} intensity={1.1} color={THEME.accent.magenta} />
-      <pointLight position={[-22, 14, 16]} intensity={420} distance={120} color={THEME.accent.cyan} />
-      <pointLight position={[24, 10, -14]} intensity={360} distance={120} color={THEME.accent.ultraviolet} />
+      <ambientLight intensity={0.3} color="#cfd6cf" />
+      <directionalLight position={[30, 50, 30]} intensity={1.6} color="#efeee6" />
+      <directionalLight position={[-40, 25, -50]} intensity={0.8} color={THEME.accent.magenta} />
+      <pointLight position={[-22, 14, 16]} intensity={300} distance={120} color={THEME.accent.teal} />
+      <pointLight position={[24, 10, -14]} intensity={220} distance={120} color={THEME.accent.cobalt} />
 
       <Environment resolution={256} frames={1}>
-        <Lightformer form="rect" intensity={2.2} color="#bcb6ff" position={[0, 12, -14]} scale={[22, 6, 1]} />
-        <Lightformer form="rect" intensity={1.6} color={THEME.accent.cyan} position={[-16, 4, 6]} rotation-y={Math.PI / 2} scale={[14, 3, 1]} />
-        <Lightformer form="rect" intensity={1.4} color={THEME.accent.magenta} position={[16, 4, 6]} rotation-y={-Math.PI / 2} scale={[14, 3, 1]} />
-        <Lightformer form="ring" intensity={1.2} color={THEME.accent.ultraviolet} position={[0, 18, 8]} scale={8} />
+        <Lightformer form="rect" intensity={2.2} color="#e3e2da" position={[0, 12, -14]} scale={[22, 6, 1]} />
+        <Lightformer form="rect" intensity={1.2} color={THEME.accent.teal} position={[-16, 4, 6]} rotation-y={Math.PI / 2} scale={[14, 3, 1]} />
+        <Lightformer form="rect" intensity={1.0} color={THEME.accent.magenta} position={[16, 4, 6]} rotation-y={-Math.PI / 2} scale={[14, 3, 1]} />
+        <Lightformer form="ring" intensity={0.9} color={THEME.accent.ice} position={[0, 18, 8]} scale={8} />
       </Environment>
 
       <mesh rotation-x={-Math.PI / 2} position={[0, -0.02, 0]}>
@@ -71,7 +71,7 @@ export function Stage({ quality }: { quality: 'high' | 'low' }) {
             resolution={512}
             blur={[320, 90]}
             mixBlur={1}
-            mixStrength={1.6}
+            mixStrength={1.1}
             mixContrast={1}
             depthScale={0.6}
             minDepthThreshold={0.4}
@@ -91,10 +91,10 @@ export function Stage({ quality }: { quality: 'high' | 'low' }) {
         infiniteGrid
         cellSize={1}
         cellThickness={0.5}
-        cellColor="#241d63"
+        cellColor="#1f2724"
         sectionSize={7}
         sectionThickness={1}
-        sectionColor="#4b3cc4"
+        sectionColor="#34413b"
         fadeDistance={160}
         fadeStrength={2.2}
         followCamera={false}

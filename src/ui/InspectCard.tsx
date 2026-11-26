@@ -35,7 +35,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
   return (
     <div
       className="lb-glass lb-inspect"
-      style={{ ['--c' as string]: mod?.meta.color ?? '#8b5cff' }}
+      style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}
       onPointerDown={stop}
       onPointerUp={stop}
       onClick={stop}
@@ -66,7 +66,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       {mod?.meta.description && <p className="lb-inspect-desc">{mod.meta.description}</p>}
       {microSlot && zoom !== 'micro' && (
         <button type="button" className="lb-btn lb-zoom-micro" onClick={zoomMicro} title="Open the close-up kernel view for this module">
-          Zoom into Micro-Kernel <kbd>4</kbd>
+          Open micro-kernel view <kbd>4</kbd>
         </button>
       )}
       {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}

@@ -71,24 +71,13 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   );
 }
 
-/** LatentBlocks logo glyph: three stacked latent blocks with a luminous core. */
-export function LogoGlyph({ size = 26 }: { size?: number }) {
+/** LatentBlocks mark: three stacked blocks, the top one in the accent. Flat, no gradients. */
+export function LogoGlyph({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-      <defs>
-        <linearGradient id="lb-g1" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#22e5ff" />
-          <stop offset="1" stopColor="#8b5cff" />
-        </linearGradient>
-        <linearGradient id="lb-g2" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#ff3dc8" />
-          <stop offset="1" stopColor="#8b5cff" />
-        </linearGradient>
-      </defs>
-      <path d="M16 3 28 9.5 16 16 4 9.5z" fill="url(#lb-g1)" opacity="0.95" />
-      <path d="M4 14.5 16 21l12-6.5" fill="none" stroke="url(#lb-g2)" strokeWidth="2.2" strokeLinejoin="round" />
-      <path d="M4 20 16 26.5 28 20" fill="none" stroke="url(#lb-g1)" strokeWidth="2.2" strokeLinejoin="round" opacity="0.7" />
-      <circle cx="16" cy="9.5" r="2" fill="#fff" />
+      <path d="M16 4 27 10 16 16 5 10z" fill="var(--accent)" />
+      <path d="M5 15.5 16 21.5l11-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
+      <path d="M5 21 16 27l11-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" opacity="0.55" />
     </svg>
   );
 }

@@ -59,7 +59,7 @@ export function SlotLabel({ slot, position, align = 'left', children }: { slot: 
   const isSelected = useStore((s) => s.selectedSlot === slot && s.activeSide === scene.side);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
-  const color = mod?.meta.color ?? '#9aa0ff';
+  const color = mod?.meta.color ?? '#8e948d';
   return (
     <SceneHtml position={position as unknown as [number, number, number]}>
       <button

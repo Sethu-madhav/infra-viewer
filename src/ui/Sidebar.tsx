@@ -47,7 +47,7 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
     setModel(side, lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
   return (
     <Section
-      title="Model & Training"
+      title="Model & training"
       defaultOpen={false}
       forceOpen={forceOpen}
       right={
@@ -86,20 +86,19 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
 function MiniKpis() {
   const sim = useActiveSim();
   if (!sim) return null;
-  const dtype = sim.context.numerics.computeDtype.toUpperCase();
   const mfuBad = sim.throughput.mfu < (sim.context.numerics.computeDtype === 'fp4' ? 0.12 : 0.2);
   const kpis: { label: string; value: string; tone?: 'good' | 'bad' }[] = [
     { label: 'tok/s', value: fmtCount(sim.throughput.tokensPerSec) },
-    { label: `MFU ${dtype}`, value: fmtPct(sim.throughput.mfu, 0), tone: sim.throughput.mfu >= 0.4 ? 'good' : mfuBad ? 'bad' : undefined },
+    { label: 'MFU', value: fmtPct(sim.throughput.mfu, 0), tone: sim.throughput.mfu >= 0.4 ? 'good' : mfuBad ? 'bad' : undefined },
     { label: 'step', value: fmtSeconds(sim.timing.stepTimeS) },
     { label: 'VRAM', value: sim.memory.oom ? 'OOM' : fmtPct(sim.memory.utilization, 0), tone: sim.memory.oom ? 'bad' : undefined },
-    { label: 'days', value: fmtDays(sim.run.trainingDays) },
+    { label: 'run', value: fmtDays(sim.run.trainingDays) },
   ];
   return (
     <div className="lb-kpis" role="status" aria-label="Key metrics">
       {kpis.map((k) => (
         <div key={k.label} className={`lb-kpi ${k.tone ? `is-${k.tone}` : ''}`}>
-          <span className="lb-kpi-v lb-mono">{k.value}</span>
+          <span className="lb-kpi-v">{k.value}</span>
           <span className="lb-kpi-l">{k.label}</span>
         </div>
       ))}
@@ -114,7 +113,7 @@ function SlotBlock({ def }: { def: SlotDef }) {  const side = useStore((s) => s.
   const sim = useActiveSim();
   const mod = registry.get(moduleId);
   return (
-    <div className={`lb-slot ${selected ? 'is-selected' : ''}`} style={{ ['--c' as string]: mod?.meta.color ?? '#8b5cff' }}>
+    <div className={`lb-slot ${selected ? 'is-selected' : ''}`} style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
       <div className="lb-slot-head">
         <button type="button" className="lb-slot-name" onClick={() => select(selected ? null : def.id)} title="Inspect in scene">
           {def.label}
@@ -180,7 +179,7 @@ function TierSummary({ slots }: { slots: SlotDef[] }) {
   );
 }
 
-/** Left sidebar — Atomic Module Swapper grouped by taxonomy tier. */
+/** Left sidebar: the module swapper, grouped by taxonomy tier. */
 export function Sidebar() {
   const side = useStore((s) => s.activeSide);
   const abMode = useStore((s) => s.abMode);
@@ -199,10 +198,9 @@ export function Sidebar() {
   }
   const showModel = !q || MODEL_TERMS.some((t) => t.includes(q));
   return (
-    <aside className="lb-sidebar lb-glass" aria-label="Atomic module swapper">
+    <aside className="lb-sidebar lb-glass" aria-label="Module swapper">
       <header className="lb-panel-head">
         <div>
-          <div className="lb-kicker">Atomic Module Swapper</div>
           <h2>
             Architecture
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}

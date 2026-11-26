@@ -13,7 +13,7 @@ export default defineModule({
     tags: ['zero', 'fsdp', 'param-sharding'],
     description: 'Shards parameters too: weights are all-gathered layer by layer for forward and backward, then freed (FSDP).',
     paperCitation: { label: 'Rajbhandari et al. 2019 — ZeRO (arXiv:1910.02054); Zhao et al. 2023 — PyTorch FSDP (arXiv:2304.11277)', url: 'https://arxiv.org/abs/1910.02054' },
-    color: '#8b5cf6',
+    color: '#9fb4e0',
     order: 3,
   },
   schema: PARALLEL_SCHEMA,

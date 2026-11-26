@@ -18,7 +18,7 @@ const LOOK: Record<string, { short: string; color: string }> = {
   mi355x: { short: 'MI355X', color: '#ff6f3c' },
   'tpu-v5p': { short: 'v5p', color: '#4285f4' },
   'tpu-v6e': { short: 'v6e', color: '#34a853' },
-  'tpu-v7': { short: 'v7', color: '#7b61ff' },
+  'tpu-v7': { short: 'v7', color: '#1a73e8' },
 };
 
 /** Shared schema — identical keys across all accelerators so gpuCount survives a hot-swap. */

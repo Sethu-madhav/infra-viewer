@@ -21,18 +21,18 @@ const DAIS_X = 12;
  * read the accelerator; parallelism last so it can derive dp from gpuCount).
  */
 export const SLOTS: readonly SlotDef[] = [
-  { id: 'hardware', label: 'Accelerator', tier: 9, tierLabel: 'Hardware Cluster', phase: 'policy', order: 0, views: ['cluster'], layerAnchor: [0, 0, 0], defaultModuleId: 'h100' },
-  { id: 'fabric', label: 'Scale-out Fabric', tier: 9, tierLabel: 'Hardware Cluster', phase: 'policy', order: 1, views: ['cluster'], layerAnchor: [0, 0, 0], defaultModuleId: 'ib-ndr' },
-  { id: 'precision', label: 'Precision', tier: 6, tierLabel: 'Precision & Numerics', phase: 'policy', order: 2, views: ['layer'], layerAnchor: [DAIS_X, -6, 0], defaultModuleId: 'bf16' },
-  { id: 'optimizer', label: 'Optimizer', tier: 7, tierLabel: 'Optimizer & Memory', phase: 'policy', order: 3, views: ['layer'], layerAnchor: [DAIS_X, -2, 0], defaultModuleId: 'adamw' },
-  { id: 'recompute', label: 'Activation Checkpointing', tier: 7, tierLabel: 'Optimizer & Memory', phase: 'policy', order: 4, views: ['layer'], layerAnchor: [DAIS_X, 2, 0], defaultModuleId: 'recompute-selective' },
-  { id: 'kernel', label: 'Attention Kernel', tier: 4, tierLabel: 'Attention Mechanism', phase: 'policy', order: 5, views: ['layer', 'micro'], layerAnchor: [0, A.attentionY, 0], defaultModuleId: 'flash-attention' },
-  { id: 'parallelism', label: 'Parallelism', tier: 8, tierLabel: 'Parallelism Strategy', phase: 'policy', order: 6, views: ['layer'], layerAnchor: [DAIS_X, 6, 0], defaultModuleId: 'zero1' },
-  { id: 'embedding', label: 'Embedding & LM Head', tier: 1, tierLabel: 'Input & Embedding', phase: 'structure', order: 10, views: ['layer'], layerAnchor: [0, A.embeddingY, 0], defaultModuleId: 'embedding' },
-  { id: 'posenc', label: 'Positional Encoding', tier: 2, tierLabel: 'Positional Encoding', phase: 'structure', order: 11, views: ['layer', 'micro'], layerAnchor: [0, A.posencY, 0], defaultModuleId: 'rope' },
+  { id: 'hardware', label: 'Accelerator', tier: 9, tierLabel: 'Hardware cluster', phase: 'policy', order: 0, views: ['cluster'], layerAnchor: [0, 0, 0], defaultModuleId: 'h100' },
+  { id: 'fabric', label: 'Scale-out fabric', tier: 9, tierLabel: 'Hardware cluster', phase: 'policy', order: 1, views: ['cluster'], layerAnchor: [0, 0, 0], defaultModuleId: 'ib-ndr' },
+  { id: 'precision', label: 'Precision', tier: 6, tierLabel: 'Precision & numerics', phase: 'policy', order: 2, views: ['layer'], layerAnchor: [DAIS_X, -6, 0], defaultModuleId: 'bf16' },
+  { id: 'optimizer', label: 'Optimizer', tier: 7, tierLabel: 'Optimizer & memory', phase: 'policy', order: 3, views: ['layer'], layerAnchor: [DAIS_X, -2, 0], defaultModuleId: 'adamw' },
+  { id: 'recompute', label: 'Activation checkpointing', tier: 7, tierLabel: 'Optimizer & memory', phase: 'policy', order: 4, views: ['layer'], layerAnchor: [DAIS_X, 2, 0], defaultModuleId: 'recompute-selective' },
+  { id: 'kernel', label: 'Attention kernel', tier: 4, tierLabel: 'Attention', phase: 'policy', order: 5, views: ['layer', 'micro'], layerAnchor: [0, A.attentionY, 0], defaultModuleId: 'flash-attention' },
+  { id: 'parallelism', label: 'Parallelism', tier: 8, tierLabel: 'Parallelism', phase: 'policy', order: 6, views: ['layer'], layerAnchor: [DAIS_X, 6, 0], defaultModuleId: 'zero1' },
+  { id: 'embedding', label: 'Embedding & LM head', tier: 1, tierLabel: 'Input & embedding', phase: 'structure', order: 10, views: ['layer'], layerAnchor: [0, A.embeddingY, 0], defaultModuleId: 'embedding' },
+  { id: 'posenc', label: 'Positional encoding', tier: 2, tierLabel: 'Positional encoding', phase: 'structure', order: 11, views: ['layer', 'micro'], layerAnchor: [0, A.posencY, 0], defaultModuleId: 'rope' },
   { id: 'norm', label: 'Normalization', tier: 3, tierLabel: 'Normalization', phase: 'structure', order: 12, views: ['layer'], layerAnchor: [0, 0, 0], defaultModuleId: 'rmsnorm' },
-  { id: 'attention', label: 'Attention', tier: 4, tierLabel: 'Attention Mechanism', phase: 'structure', order: 13, views: ['layer', 'micro'], layerAnchor: [0, A.attentionY, 0], defaultModuleId: 'gqa' },
-  { id: 'ffn', label: 'FFN / MLP', tier: 5, tierLabel: 'FFN / MLP Layer', phase: 'structure', order: 14, views: ['layer', 'micro'], layerAnchor: [0, A.ffnY, 0], defaultModuleId: 'swiglu' },
+  { id: 'attention', label: 'Attention', tier: 4, tierLabel: 'Attention', phase: 'structure', order: 13, views: ['layer', 'micro'], layerAnchor: [0, A.attentionY, 0], defaultModuleId: 'gqa' },
+  { id: 'ffn', label: 'FFN / MLP', tier: 5, tierLabel: 'FFN / MLP', phase: 'structure', order: 14, views: ['layer', 'micro'], layerAnchor: [0, A.ffnY, 0], defaultModuleId: 'swiglu' },
 ] as const;
 
 export const SLOT_IDS: readonly SlotId[] = SLOTS.map((s) => s.id);

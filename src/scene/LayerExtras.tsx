@@ -109,7 +109,7 @@ function buildExtras(): Built {
 
   // Control dais: base, glass pylon and four plinths for the policy glyphs
   const daisSlots = SLOTS.filter((s) => s.views.includes('layer') && s.layerAnchor[0] === DAIS_X);
-  const daisMat = track(new MeshStandardMaterial({ color: '#141038', metalness: 0.8, roughness: 0.22, emissive: '#0c0930', emissiveIntensity: 1 }));
+  const daisMat = track(new MeshStandardMaterial({ color: '#1a201e', metalness: 0.8, roughness: 0.22, emissive: '#0d1110', emissiveIntensity: 1 }));
   const rimMat = track(new MeshBasicMaterial({ color: glow(THEME.accent.ultraviolet, 1.4), toneMapped: false }));
   const baseGeo = track(new CylinderGeometry(3.4, 3.8, 0.6, 48));
   const base = new Mesh(baseGeo, daisMat);

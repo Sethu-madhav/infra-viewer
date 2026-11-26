@@ -12,7 +12,7 @@ export default defineModule({
     tags: ['relative', 'rotary', 'llama'],
     description: 'Encodes position by rotating query/key feature pairs; dot products then depend only on relative offset.',
     paperCitation: { label: 'Su et al. 2021 — RoFormer (arXiv:2104.09864)', url: 'https://arxiv.org/abs/2104.09864' },
-    color: '#a78bfa',
+    color: '#7f9fd9',
     order: 0,
   },
   schema: {

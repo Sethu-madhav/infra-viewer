@@ -9,7 +9,7 @@ import { SLOTS } from '@/core/slots';
 import { fmtInt, fmtSeconds } from './format';
 import { Icon } from './icons';
 
-const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model Stack', layer: 'Layer', micro: 'Micro-Kernel' };
+const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model stack', layer: 'Layer', micro: 'Micro-kernel' };
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
 function Scrubber() {

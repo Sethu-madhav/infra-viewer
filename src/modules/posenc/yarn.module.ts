@@ -13,7 +13,7 @@ export default defineModule({
     tags: ['rotary', 'long-context', 'interpolation'],
     description: 'Extends a RoPE model’s context by interpolating low frequencies, keeping high frequencies, and rescaling attention temperature.',
     paperCitation: { label: 'Peng et al. 2023 — YaRN (arXiv:2309.00071)', url: 'https://arxiv.org/abs/2309.00071' },
-    color: '#c084fc',
+    color: '#5fa8d3',
     order: 1,
   },
   schema: {

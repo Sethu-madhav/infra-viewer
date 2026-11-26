@@ -150,9 +150,7 @@ export function TopBar() {
     <header className="lb-topbar lb-glass">
       <div className="lb-brand">
         <LogoGlyph />
-        <span className="lb-wordmark">
-          Latent<b>Blocks</b>
-        </span>
+        <span className="lb-wordmark">LatentBlocks</span>
       </div>
       <div className="lb-topbar-mid">
         <PresetPicker />

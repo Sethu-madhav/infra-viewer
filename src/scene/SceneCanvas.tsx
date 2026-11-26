@@ -1,8 +1,7 @@
-import { useMemo } from 'react';
 import { Canvas } from '@react-three/fiber';
-import { Bloom, ChromaticAberration, EffectComposer, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { Bloom, EffectComposer, ToneMapping, Vignette } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
-import { NoToneMapping, Vector2 } from 'three';
+import { NoToneMapping } from 'three';
 import { useStore, type Side } from '@/state/store';
 import { Stage } from './Stage';
 import { CameraDirector, CameraRig, cam } from './CameraRig';
@@ -10,12 +9,10 @@ import { ArchScene } from './ArchScene';
 import { InspectPopover } from './InspectPopover';
 
 function Effects({ quality }: { quality: 'high' | 'low' }) {
-  const caOffset = useMemo(() => new Vector2(0.00045, 0.0006), []);
   return (
     <EffectComposer multisampling={quality === 'high' ? 4 : 0}>
-      <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.15} intensity={1.15} radius={0.72} />
-      <ChromaticAberration offset={caOffset} radialModulation modulationOffset={0.35} />
-      <Vignette eskil={false} offset={0.28} darkness={0.72} />
+      <Bloom mipmapBlur luminanceThreshold={1.25} luminanceSmoothing={0.25} intensity={0.38} radius={0.55} />
+      <Vignette eskil={false} offset={0.3} darkness={0.5} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
     </EffectComposer>
   );

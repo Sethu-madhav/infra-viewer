@@ -3,7 +3,7 @@ import type { FrameState } from '@/core/types';
 import { clamp01 } from './params';
 
 /** Ghost-mode tint (matches the GLSL constant in shaders/common.ts). */
-const GHOST = new Color(1, 0.31, 0.85);
+const GHOST = new Color('#d99a82') /* side B (clay) */;
 
 interface EmissiveLike extends Material {
   emissive: Color;
@@ -79,7 +79,7 @@ export class HeatFx {
     return mat;
   }
 
-  /** Ghost (A/B overlay) mode: magenta tint on built-in materials and the `uGhost` shader uniform. */
+  /** Ghost (A/B overlay) mode: side-B clay tint on built-in materials and the `uGhost` shader uniform. */
   setGhost(on: boolean): void {
     this.ghost = on;
     this.uniforms.uGhost.value = on ? 1 : 0;

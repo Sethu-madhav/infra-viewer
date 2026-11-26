@@ -24,7 +24,7 @@ export default defineModule({
     tags: ['blackwell', 'fp4', 'micro-scaling'],
     description: '4-bit floating point GEMMs with 16-element micro-block scales, random Hadamard transforms and stochastic rounding — Blackwell only.',
     paperCitation: { label: 'NVIDIA 2025 — Pretraining LLMs with NVFP4 (arXiv:2509.25149)', url: 'https://arxiv.org/abs/2509.25149' },
-    color: '#8b5cf6',
+    color: '#9fc7b8',
     order: 3,
   },
   schema: {
