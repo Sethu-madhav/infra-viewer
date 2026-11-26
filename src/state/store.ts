@@ -4,6 +4,8 @@ import { registry } from '@/core/registry';
 import { carryOverParams, defaultsOf, normalizeParams } from '@/core/defineModule';
 import { AB_DEMO, DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
 import { sanitizeConfig } from './sanitize';
+import { loadUserPresets, saveUserPresets } from './userPresets';
+import type { Preset } from '@/data/presets';
 import { decodeShared, encodeSharedCompact, type SharedState } from './url';
 
 export type Side = 'a' | 'b';
@@ -40,12 +42,18 @@ export interface AppState {
   sidebarOpen: boolean;
   telemetryOpen: boolean;
   toasts: Toast[];
+  /** Presets the user added (e.g. imported from Hugging Face), persisted in localStorage. */
+  userPresets: Preset[];
 
   setModule(side: Side, slot: SlotId, moduleId: string): void;
   setParam(side: Side, slot: SlotId, key: string, value: ParamValue): void;
   setModel(side: Side, patch: Partial<ModelDims>): void;
   setTraining(side: Side, patch: Partial<TrainingConfig>): void;
   loadPreset(side: Side, presetId: string): void;
+  /** Add (or replace by id) a user preset, persist it, and load it into `side`. */
+  addUserPreset(preset: Preset, side: Side): void;
+  /** Delete a user preset; sides showing it keep their config as a custom one. */
+  removeUserPreset(id: string): void;
   /** Reload the preset this side came from, discarding edits (no-op for custom / URL configs). */
   resetPreset(side: Side): void;
   /** Load the spec's A/B demo pair (Classic Baseline vs Frontier Showcase) and enter split mode. */
@@ -134,6 +142,9 @@ function withSlot(cfg: ArchConfig, slot: SlotId, moduleId: string, params: ArchC
 }
 
 export const useStore = create<AppState>()((set, get) => {
+  /** Built-in or user preset by id. */
+  const findPreset = (id: string): Preset | undefined => getPreset(id) ?? get().userPresets.find((p) => p.id === id);
+
   /** Apply an edit to one side; marks it non-pristine. */
   const edit = (side: Side, fn: (c: ArchConfig) => ArchConfig) =>
     set((s) => ({ configs: { ...s.configs, [side]: fn(s.configs[side]) }, pristine: { ...s.pristine, [side]: false } }));
@@ -156,6 +167,7 @@ export const useStore = create<AppState>()((set, get) => {
     sidebarOpen: init.sidebarOpen,
     telemetryOpen: init.telemetryOpen,
     toasts: init.warnings.map((m) => ({ id: toastSeq++, kind: 'warning' as const, message: m })),
+    userPresets: typeof localStorage !== 'undefined' ? loadUserPresets() : [],
 
     setModule(side, slot, moduleId) {
       const mod = registry.get(moduleId);
@@ -189,7 +201,7 @@ export const useStore = create<AppState>()((set, get) => {
     },
 
     loadPreset(side, presetId) {
-      const p = getPreset(presetId);
+      const p = findPreset(presetId);
       if (!p) {
         get().pushToast('error', `Unknown preset "${presetId}"`);
         return;
@@ -210,9 +222,32 @@ export const useStore = create<AppState>()((set, get) => {
     resetPreset(side) {
       const id = get().presetIds[side];
       if (!id) return;
-      const { config } = sanitizeConfig(getPreset(id)!.config);
+      const p = findPreset(id);
+      if (!p) return;
+      const { config } = sanitizeConfig(p.config);
       set((s) => ({ configs: { ...s.configs, [side]: config }, pristine: { ...s.pristine, [side]: true } }));
-      get().pushToast('info', `Reset ${side.toUpperCase()} to "${getPreset(id)!.name}"`);
+      get().pushToast('info', `Reset ${side.toUpperCase()} to "${p.name}"`);
+    },
+
+    addUserPreset(preset, side) {
+      const userPresets = [...get().userPresets.filter((p) => p.id !== preset.id), preset];
+      saveUserPresets(userPresets);
+      set({ userPresets });
+      get().loadPreset(side, preset.id);
+      set((s) => ({ flyNonce: s.flyNonce + 1, selectedSlot: null }));
+    },
+
+    removeUserPreset(id) {
+      const p = get().userPresets.find((u) => u.id === id);
+      if (!p) return;
+      const userPresets = get().userPresets.filter((u) => u.id !== id);
+      saveUserPresets(userPresets);
+      set((s) => ({
+        userPresets,
+        presetIds: { a: s.presetIds.a === id ? null : s.presetIds.a, b: s.presetIds.b === id ? null : s.presetIds.b },
+        pristine: { a: s.presetIds.a === id ? false : s.pristine.a, b: s.presetIds.b === id ? false : s.pristine.b },
+      }));
+      get().pushToast('info', `Removed preset "${p.name}"`);
     },
 
     loadAbDemo() {
