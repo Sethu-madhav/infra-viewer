@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildRotary } from '@/visuals/builders/posenc';
+import { buildRotaryMicro } from '@/visuals/builders/posencMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 1.5);
+/** RoPE: interlocking rainbow phase rings (hue = θ_i·pos), speed from `theta`, wrapped in a double helix. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildRotary(params, theme, ctx, 1);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 2);
+/** Micro: q/k rotation vectors on unit circles per frequency pair (constant relative angle). */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildRotaryMicro(params, theme, ctx, 1);
 }

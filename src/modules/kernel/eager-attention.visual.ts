@@ -1,11 +1,12 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildEager } from '@/visuals/builders/kernel';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.kernel, 1.5);
+/** Eager attention: heavy materialised L×L score slab with HBM read/write traffic. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildEager(params, theme, ctx, false);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.kernel, 2);
+/** Micro: S = QKᵀ and P = softmax(S) both materialised, thick HBM traffic. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildEager(params, theme, ctx, true);
 }

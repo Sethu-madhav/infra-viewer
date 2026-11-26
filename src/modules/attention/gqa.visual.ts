@@ -1,11 +1,14 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildGqa } from '@/visuals/builders/attention';
+import { buildHeadMapping, kvAccent } from '@/visuals/builders/attentionMicro';
+import { num } from '@/visuals/lib/params';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 1.5);
+/** GQA: braided fibre-optic conduits grouping query beams into `numKvHeads` emerald KV cores. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildGqa(params, theme, ctx);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 2);
+/** Micro: query heads → shared KV groups mapping grid. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildHeadMapping(theme, ctx, num(params, 'numKvHeads', 8, 1, 1024), kvAccent(theme, 'gqa'));
 }

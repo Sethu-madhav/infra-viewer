@@ -1,7 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildRecompute } from '@/visuals/builders/glyphs';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.recompute, 1.5);
+/** Activation-checkpointing dais glyph: kept/dropped activation slabs, checkpoint flags, recompute hourglass. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildRecompute(params, theme, ctx, 'full');
 }

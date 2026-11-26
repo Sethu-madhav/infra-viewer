@@ -295,6 +295,16 @@ export interface MetricContribution {
   a2aElemsPerTokenPerLayer?: number;
   /** Fraction of layers this contribution touches (MoE layers / total). Informational. */
   layerFraction?: number;
+  /**
+   * Per-layer (averaged over nLayers) parameters sharded by expert parallelism (routed experts).
+   * Subset of `paramsPerLayer`: sharded over ep·tp·pp, gradients synced over the expert-DP group dp·cp/ep.
+   */
+  expertParamsPerLayer?: number;
+  /**
+   * Activation BYTES per token held outside the layer stack at peak (e.g. FP32 logits for the
+   * cross-entropy loss: vocab × 4 B). Vocab-parallel → sharded by tp; lives on the last PP stage.
+   */
+  globalActivationBytesPerToken?: number;
 
   /* —— policy —— */
   cluster?: ClusterPolicy;

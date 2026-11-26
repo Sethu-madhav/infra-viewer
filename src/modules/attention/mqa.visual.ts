@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildMqa } from '@/visuals/builders/attention';
+import { buildHeadMapping, kvAccent } from '@/visuals/builders/attentionMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 1.5);
+/** MQA: fan-in cone collapsing every query beam into a single golden KV monolith. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildMqa(params, theme, ctx);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 2);
+/** Micro: all query heads → one KV head. */
+export function createMicroVisual(_params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildHeadMapping(theme, ctx, 1, kvAccent(theme, 'mqa'));
 }

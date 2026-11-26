@@ -1,0 +1,111 @@
+import type { InspectInfo, SlotId } from '@/core/types';
+import { registry } from '@/core/registry';
+import { SLOTS } from '@/core/slots';
+import { useStore, type Side } from '@/state/store';
+import { useSim } from '@/state/sim';
+import { ModuleChips, ParamControls, SeverityChip } from './controls';
+
+const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
+
+/** Click-to-inspect card: module identity, tensor I/O, equations, stats, quick-swap & params. */
+export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
+  const sel = useStore((s) => s.configs[side].slots[slot]);
+  const select = useStore((s) => s.select);
+  const abMode = useStore((s) => s.abMode);
+  const sim = useSim(side);
+  const mod = registry.get(sel.moduleId);
+  const def = SLOTS.find((s) => s.id === slot)!;
+
+  let info: InspectInfo | null = null;
+  if (mod?.inspect && sim) {
+    try {
+      info = mod.inspect(sel.params, sim.context, sim);
+    } catch (err) {
+      console.warn(`[LatentBlocks] inspect() failed for ${mod.meta.id}`, err);
+    }
+  }
+
+  return (
+    <div
+      className="lb-glass lb-inspect"
+      style={{ ['--c' as string]: mod?.meta.color ?? '#8b5cff' }}
+      onPointerDown={stop}
+      onPointerUp={stop}
+      onClick={stop}
+      onWheel={stop}
+      onDoubleClick={stop}
+    >
+      <header className="lb-inspect-head">
+        <div>
+          <div className="lb-kicker">
+            {def.tierLabel} · {def.label}
+            {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
+          </div>
+          <h3>{mod?.meta.name ?? sel.moduleId}</h3>
+        </div>
+        <button type="button" className="lb-icon-btn" aria-label="Close" onClick={() => select(null)}>
+          ✕
+        </button>
+      </header>
+
+      <div className="lb-inspect-meta">
+        <SeverityChip b={sim?.bottleneck.bySlot[slot]} />
+        {mod?.meta.paperCitation && (
+          <a href={mod.meta.paperCitation.url} target="_blank" rel="noreferrer" className="lb-cite">
+            ↗ {mod.meta.paperCitation.label}
+          </a>
+        )}
+      </div>
+      {mod?.meta.description && <p className="lb-inspect-desc">{mod.meta.description}</p>}
+      {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}
+
+      {info && info.tensorIO.length > 0 && (
+        <div className="lb-inspect-block">
+          <div className="lb-kicker">Tensor I/O</div>
+          <table className="lb-io">
+            <tbody>
+              {info.tensorIO.map((t, i) => (
+                <tr key={i}>
+                  <td>{t.label}</td>
+                  <td className="lb-mono">{t.shape}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {info && info.equations.length > 0 && (
+        <div className="lb-inspect-block">
+          <div className="lb-kicker">Equations</div>
+          {info.equations.map((eq, i) => (
+            <pre key={i} className="lb-eq">
+              {eq}
+            </pre>
+          ))}
+        </div>
+      )}
+      {info?.stats && info.stats.length > 0 && (
+        <div className="lb-inspect-block lb-stats-grid">
+          {info.stats.map((s, i) => (
+            <div key={i}>
+              <div className="lb-kicker">{s.label}</div>
+              <div className="lb-mono">{s.value}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {info?.notes?.map((n, i) => (
+        <p key={i} className="lb-inspect-note">
+          {n}
+        </p>
+      ))}
+      {!info && <p className="lb-inspect-note lb-muted">{sim ? 'No inspect payload for this module.' : 'Simulator not ready — metrics unavailable.'}</p>}
+
+      <div className="lb-inspect-block">
+        <div className="lb-kicker">Swap module</div>
+        <ModuleChips side={side} slot={slot} />
+      </div>
+      <ParamControls side={side} slot={slot} />
+    </div>
+  );
+}

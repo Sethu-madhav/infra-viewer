@@ -1,0 +1,239 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import type { NumberParamDef, ParamDef, ParamValue, SlotBottleneck, SlotId } from '@/core/types';
+import { registry } from '@/core/registry';
+import { THEME } from '@/visuals/theme';
+import { useStore, type Side } from '@/state/store';
+import { fmtParamValue, fmtPct } from './format';
+
+/* ───────────────────────── Number slider (linear / log / pow2) ───────────────────────── */
+
+const LOG_STEPS = 1000;
+
+function toSlider(def: NumberParamDef, v: number): number {
+  const scale = def.scale ?? 'linear';
+  if (scale === 'pow2') return Math.log2(Math.max(1, v));
+  if (scale === 'log' && def.min > 0) return (Math.log(v / def.min) / Math.log(def.max / def.min)) * LOG_STEPS;
+  return v;
+}
+
+function fromSlider(def: NumberParamDef, s: number): number {
+  const scale = def.scale ?? 'linear';
+  let v: number;
+  if (scale === 'pow2') v = 2 ** Math.round(s);
+  else if (scale === 'log' && def.min > 0) v = def.min * Math.pow(def.max / def.min, s / LOG_STEPS);
+  else v = s;
+  v = Math.min(def.max, Math.max(def.min, v));
+  if (def.type === 'int') v = Math.round(v);
+  else if (scale === 'log') v = Number(v.toPrecision(3));
+  return v;
+}
+
+function sliderBounds(def: NumberParamDef): { min: number; max: number; step: number } {
+  const scale = def.scale ?? 'linear';
+  if (scale === 'pow2') return { min: Math.ceil(Math.log2(Math.max(1, def.min))), max: Math.floor(Math.log2(Math.max(1, def.max))), step: 1 };
+  if (scale === 'log' && def.min > 0) return { min: 0, max: LOG_STEPS, step: 1 };
+  return { min: def.min, max: def.max, step: def.step ?? (def.type === 'int' ? 1 : (def.max - def.min) / 200) };
+}
+
+export function NumberSlider({
+  def,
+  value,
+  onChange,
+  format,
+}: {
+  def: NumberParamDef;
+  value: number;
+  onChange: (v: number) => void;
+  format?: (v: number) => string;
+}) {
+  const b = sliderBounds(def);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => {
+    if (!editing) setDraft(String(value));
+  }, [value, editing]);
+  const commit = () => {
+    setEditing(false);
+    const n = Number(draft);
+    if (Number.isFinite(n)) {
+      let v = Math.min(def.max, Math.max(def.min, n));
+      if (def.type === 'int') v = Math.round(v);
+      onChange(v);
+    }
+  };
+  const pct = ((toSlider(def, value) - b.min) / (b.max - b.min || 1)) * 100;
+  return (
+    <div className="lb-param" title={def.description}>
+      <div className="lb-param-head">
+        <span className="lb-param-label">{def.label}</span>
+        {editing ? (
+          <input
+            className="lb-param-input"
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commit();
+              if (e.key === 'Escape') setEditing(false);
+              e.stopPropagation();
+            }}
+          />
+        ) : (
+          <button type="button" className="lb-param-value" onClick={() => setEditing(true)} title="Click to type a value">
+            {format ? format(value) : fmtParamValue(value, def.unit)}
+          </button>
+        )}
+      </div>
+      <input
+        type="range"
+        className="lb-range"
+        style={{ ['--p' as string]: `${Math.max(0, Math.min(100, pct))}%` }}
+        min={b.min}
+        max={b.max}
+        step={b.step}
+        value={toSlider(def, value)}
+        onChange={(e) => onChange(fromSlider(def, Number(e.target.value)))}
+        aria-label={def.label}
+      />
+    </div>
+  );
+}
+
+/* ───────────────────────── Schema-driven param control ───────────────────────── */
+
+export function ParamControl({ def, value, onChange }: { def: ParamDef; value: ParamValue | undefined; onChange: (v: ParamValue) => void }) {
+  if (def.type === 'bool') {
+    const on = typeof value === 'boolean' ? value : def.default;
+    return (
+      <label className="lb-param lb-param--row" title={def.description}>
+        <span className="lb-param-label">{def.label}</span>
+        <button type="button" role="switch" aria-checked={on} className={`lb-switch ${on ? 'is-on' : ''}`} onClick={() => onChange(!on)}>
+          <span />
+        </button>
+      </label>
+    );
+  }
+  if (def.type === 'enum') {
+    const v = typeof value === 'string' ? value : def.default;
+    if (def.options.length <= 4) {
+      return (
+        <div className="lb-param" title={def.description}>
+          <span className="lb-param-label">{def.label}</span>
+          <div className="lb-seg">
+            {def.options.map((o) => (
+              <button type="button" key={o.value} className={o.value === v ? 'is-on' : ''} onClick={() => onChange(o.value)}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <label className="lb-param" title={def.description}>
+        <span className="lb-param-label">{def.label}</span>
+        <select className="lb-select" value={v} onChange={(e) => onChange(e.target.value)}>
+          {def.options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  return <NumberSlider def={def} value={typeof value === 'number' ? value : def.default} onChange={onChange} />;
+}
+
+/** All params of the module currently selected in `slot` — 100% generated from its schema. */
+export function ParamControls({ side, slot }: { side: Side; slot: SlotId }) {
+  const sel = useStore((s) => s.configs[side].slots[slot]);
+  const setParam = useStore((s) => s.setParam);
+  const mod = registry.get(sel.moduleId);
+  if (!mod) return null;
+  const entries = Object.entries(mod.schema);
+  if (entries.length === 0) return null;
+  const basic = entries.filter(([, d]) => !d.advanced);
+  const advanced = entries.filter(([, d]) => d.advanced);
+  return (
+    <div className="lb-params">
+      {basic.map(([k, d]) => (
+        <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(side, slot, k, v)} />
+      ))}
+      {advanced.length > 0 && (
+        <details className="lb-adv">
+          <summary>Advanced ({advanced.length})</summary>
+          {advanced.map(([k, d]) => (
+            <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(side, slot, k, v)} />
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
+
+/* ───────────────────────── Module chips & severity ───────────────────────── */
+
+export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
+  const current = useStore((s) => s.configs[side].slots[slot].moduleId);
+  const setModule = useStore((s) => s.setModule);
+  const mods = registry.forSlot(slot);
+  if (mods.length === 0) return <div className="lb-empty">No modules registered yet</div>;
+  return (
+    <div className="lb-chips" role="radiogroup">
+      {mods.map((m) => {
+        const on = m.meta.id === current;
+        return (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={on}
+            key={m.meta.id}
+            className={`lb-chip ${on ? 'is-on' : ''}`}
+            style={{ ['--c' as string]: m.meta.color }}
+            title={`${m.meta.name} — ${m.meta.description}`}
+            onClick={() => setModule(side, slot, m.meta.id)}
+          >
+            {m.meta.shortName}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<SlotBottleneck['kind'], string> = {
+  compute: 'compute',
+  memory: 'HBM',
+  interconnect: 'comm',
+  oom: 'OOM',
+  idle: 'ok',
+};
+
+export function SeverityChip({ b, compact = false }: { b: SlotBottleneck | undefined; compact?: boolean }) {
+  if (!b) return null;
+  const color = THEME.bottleneck[b.kind];
+  return (
+    <span className="lb-sev" style={{ ['--c' as string]: color, opacity: b.kind === 'idle' ? 0.6 : 0.5 + 0.5 * b.score }} title={b.note ?? `${KIND_LABEL[b.kind]} bound (${fmtPct(b.score, 0)})`}>
+      <i />
+      {compact ? KIND_LABEL[b.kind] : `${KIND_LABEL[b.kind]} ${b.kind === 'idle' ? '' : fmtPct(b.score, 0)}`}
+    </span>
+  );
+}
+
+export function Section({ title, right, children, defaultOpen = true }: { title: ReactNode; right?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className="lb-section">
+      <div className="lb-section-head">
+        <button type="button" className="lb-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className={`lb-caret ${open ? 'is-open' : ''}`}>▸</span>
+          <span className="lb-section-title">{title}</span>
+        </button>
+        {right && <span className="lb-section-right">{right}</span>}
+      </div>
+      {open && <div className="lb-section-body">{children}</div>}
+    </section>
+  );
+}

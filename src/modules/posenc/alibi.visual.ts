@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildAlibi } from '@/visuals/builders/posenc';
+import { buildAlibiMicro } from '@/visuals/builders/posencMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 1.5);
+/** ALiBi: cascading amber→coral stepped slope fins, one per head (linear distance decay). */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildAlibi(params, theme, ctx);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 2);
+/** Micro: causal bias bar-fields for steep / medium / shallow head slopes. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildAlibiMicro(params, theme, ctx);
 }

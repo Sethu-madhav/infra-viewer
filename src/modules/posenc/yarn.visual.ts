@@ -1,11 +1,16 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildRotary } from '@/visuals/builders/posenc';
+import { buildRotaryMicro } from '@/visuals/builders/posencMicro';
+import { numAny } from '@/visuals/lib/params';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 1.5);
+const scaleOf = (p: Params) => numAny(p, ['factor', 'scale', 'scaleFactor', 'yarnFactor', 'ropeScale'], 8, 1.01, 1024);
+
+/** YaRN: stretched, slowed low-frequency rings + nested multi-frequency spirals. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildRotary(params, theme, ctx, scaleOf(params));
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.posenc, 2);
+/** Micro: interpolated vs original (ghost) rotation vectors per frequency pair. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildRotaryMicro(params, theme, ctx, scaleOf(params));
 }

@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildGatedFfn } from '@/visuals/builders/ffn';
+import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.ffn, 1.5);
+/** GeGLU: twin triangular wave-prisms (amber GELU gate) with ⊙ rungs into a Down crown. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildGatedFfn(params, theme, ctx, 'geglu');
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.ffn, 2);
+/** Micro: Up ⊙ GELU(Gate) elementwise product → Down. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildFfnMicro(params, theme, ctx, 'gelu');
 }

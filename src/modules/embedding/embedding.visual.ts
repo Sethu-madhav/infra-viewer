@@ -1,7 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildEmbedding } from '@/visuals/builders/embedding';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.embedding, 1.5);
+/** Embedding: token-tile lattice gate; tied-weights loop ribbon to the LM head when `tied`. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildEmbedding(params, theme, ctx);
 }

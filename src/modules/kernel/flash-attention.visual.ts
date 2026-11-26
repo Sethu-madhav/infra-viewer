@@ -1,11 +1,12 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildFlash } from '@/visuals/builders/kernel';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.kernel, 1.5);
+/** FlashAttention overlay: SRAM shimmer tile sweeping a translucent causal attention matrix. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildFlash(params, theme, ctx, false);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.kernel, 2);
+/** Micro: tile sweep with SRAM chip vs HBM banks and load/store beams. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildFlash(params, theme, ctx, true);
 }

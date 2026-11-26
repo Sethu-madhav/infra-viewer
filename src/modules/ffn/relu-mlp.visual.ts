@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildReluMlp } from '@/visuals/builders/ffn';
+import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.ffn, 1.5);
+/** ReLU MLP: up / down prism pair joined by a glowing hinge. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildReluMlp(params, theme, ctx);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.ffn, 2);
+/** Micro: Up → ReLU (negatives clipped) → Down. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildFfnMicro(params, theme, ctx, 'relu');
 }

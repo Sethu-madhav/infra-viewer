@@ -1,0 +1,44 @@
+import { Mesh, TorusGeometry } from 'three';
+import { defineModule } from '@/core/defineModule';
+import { createKit, finishKit, glowMat } from '@/visuals/lib';
+import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
+
+/** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
+export default defineModule({
+  meta: {
+    id: 'dyt',
+    name: 'Dynamic Tanh',
+    shortName: 'DyT',
+    slot: 'norm',
+    category: 'Normalization',
+    tags: ['norm-free', 'elementwise', '2025'],
+    description: 'Replaces normalisation with a learnable scaled tanh: no mean/variance reduction, same γ/β as LayerNorm plus one scalar α.',
+    paperCitation: { label: 'Zhu et al. 2025 — Transformers without Normalization (arXiv:2503.10622)', url: 'https://arxiv.org/abs/2503.10622' },
+    color: '#f472b6',
+    order: 2,
+  },
+  schema: NORM_SCHEMA, // same keys as RMSNorm/LayerNorm → placement & QK-Norm carry over on hot-swap
+  computeMetrics: (ctx, p) => normMetrics(ctx, p, 2), // γ and β per channel (α is one scalar)
+  compatibility: (ctx, p) => normIssues(ctx, p),
+  inspect: (p, ctx, r) => normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r),
+  createGeometry: (_p, theme, ctx) => {
+    const kit = createKit(theme, ctx, 'dyt');
+    const A = ctx.anchors;
+    const ys = [A.attentionY, A.ffnY].map((y) => y - A.blockHalfHeight - 0.28);
+    const geo = kit.bag.add(new TorusGeometry(3.4, 0.06, 8, kit.seg(128, 64)));
+    geo.rotateX(Math.PI / 2);
+    const mat = glowMat(kit, theme.accent.magenta, 2.6);
+    const rings = ys.map((y) => {
+      const m = new Mesh(geo, mat);
+      m.position.y = y;
+      kit.root.add(m);
+      return m;
+    });
+    return finishKit(kit, {
+      radius: 3.7,
+      halo: { radius: 3.85, y: ys[0] - 0.05, color: theme.accent.magenta },
+      // Rings squash with a tanh-shaped pulse: saturating, never normalising.
+      update: (a) => rings.forEach((m, i) => m.scale.setScalar(1 + 0.06 * Math.tanh(3 * Math.sin(a.t * 2 + i)))),
+    });
+  },
+});

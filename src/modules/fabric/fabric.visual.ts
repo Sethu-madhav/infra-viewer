@@ -1,8 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { FabricSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildFabric } from '@/visuals/builders/fabric';
 
-/** Fiber highways between the node positions from clusterLayout('@/core/layout'). */
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext, _spec: FabricSpec): VisualHandle {
-  return placeholderVisual(theme.slot.fabric, 0.5);
+/** Fibre highways between the node positions from clusterLayout (spine-leaf or ICI torus). */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext, spec: FabricSpec): VisualHandle {
+  return buildFabric(params, theme, ctx, spec);
 }

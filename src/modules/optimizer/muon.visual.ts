@@ -1,7 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildOptimizer } from '@/visuals/builders/glyphs';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.optimizer, 1.5);
+/** Optimizer dais glyph: parameter orb with orbiting optimizer-state moons. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildOptimizer(params, theme, ctx, 'muon');
 }

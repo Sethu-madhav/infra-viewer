@@ -1,11 +1,13 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildMla } from '@/visuals/builders/attention';
+import { buildMlaMicro } from '@/visuals/builders/attentionMicro';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 1.5);
+/** MLA: vortex funnel compressing into an ultraviolet latent core (∝ kvLoraRank), expanded by up-projection prisms. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildMla(params, theme, ctx);
 }
 
-export function createMicroVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.attention, 2);
+/** Micro: W_DKV → c_KV (cached latent) → W_UK / W_UV, plus the decoupled RoPE key path. */
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildMlaMicro(params, theme, ctx);
 }

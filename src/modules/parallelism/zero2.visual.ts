@@ -1,7 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildParallelism } from '@/visuals/builders/glyphs';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.parallelism, 1.5);
+/** Parallelism dais glyph: TP×PP×DP rank lattice with ZeRO shard slices (stage 2). */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildParallelism(params, theme, ctx, 2);
 }

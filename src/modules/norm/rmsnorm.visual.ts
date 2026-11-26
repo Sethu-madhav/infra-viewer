@@ -1,7 +1,7 @@
-// STUB — replaced by the procedural visual library (Subagent B).
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { placeholderVisual } from '@/visuals/placeholder';
+import { buildNorm } from '@/visuals/builders/norm';
 
-export function createVisual(_params: Params, theme: Theme, _ctx: VisualBuildContext): VisualHandle {
-  return placeholderVisual(theme.slot.norm, 1.5);
+/** RMSNorm: thin cobalt collar rings placed per `placement` (+ QK-norm rings). Anchored at layer origin. */
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildNorm(params, theme, ctx, 'rms');
 }

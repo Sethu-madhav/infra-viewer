@@ -30,7 +30,7 @@ Each module lives in `src/modules/<slot>/`:
   ```
 - `<id>.visual.ts` — **visuals agent**. Exports `createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle`
   and, for slots `posenc`, `attention`, `kernel`, `ffn`, also `createMicroVisual(...)` with the same signature.
-  Stubs already exist for all of them (placeholder icosahedra).
+  Small modules may build their geometry inline instead (see `norm/dyt.module.ts` and `EXTENDING.md`).
 - Hardware: `src/modules/hardware/accelerators.module.ts` default-exports an **array** of modules built from
   `src/data/registries/accelerators.ts`; visual `accelerator.visual.ts` exports
   `createVisual(params, theme, ctx, spec: AcceleratorSpec)`.
@@ -42,7 +42,7 @@ Each module lives in `src/modules/<slot>/`:
 |---|---|
 | embedding | `embedding` (params: `vocabSize`, `tied`) |
 | posenc | `rope`, `yarn`, `alibi`, `nope`, `learned-absolute` |
-| norm | `rmsnorm`, `layernorm` (params: `placement` = `pre`\|`post`\|`sandwich`, `qkNorm`) |
+| norm | `rmsnorm`, `layernorm`, `dyt` (params: `placement` = `pre`\|`post`\|`sandwich`, `qkNorm`) |
 | attention | `mha`, `gqa` (`numKvHeads`), `mqa`, `mla` (`kvLoraRank`, `qLoraRank`, `ropeHeadDim`, `nopeHeadDim`, `vHeadDim`), `swa` (`numKvHeads`, `window`) |
 | kernel | `flash-attention`, `eager-attention` |
 | ffn | `swiglu`, `geglu`, `relu-mlp` (`ffnDim`), `moe` (`numExperts`, `topK`, `numShared`, `expertDim`, `capacityFactor`, `denseLayers`, `denseFfnDim`) |

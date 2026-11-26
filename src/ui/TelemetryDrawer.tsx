@@ -1,0 +1,153 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import type { SimulationResult } from '@/core/types';
+import { THEME } from '@/visuals/theme';
+import { useStore } from '@/state/store';
+import { useActiveSim, getSimError } from '@/state/sim';
+import { clock } from '@/state/clock';
+import { CommBreakdown, Roofline, StepBar, VramBar } from './charts';
+import { Section } from './controls';
+import { fmtBytes, fmtCount, fmtDays, fmtPct, fmtRate, fmtSeconds, fmtTflops, fmtUsd } from './format';
+import { Icon } from './icons';
+
+function Tile({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: 'good' | 'bad' | 'warn' }) {
+  return (
+    <div className={`lb-tile ${tone ? `is-${tone}` : ''}`}>
+      <div className="lb-kicker">{label}</div>
+      <div className="lb-tile-v lb-mono">{value}</div>
+      {sub && <div className="lb-tile-sub">{sub}</div>}
+    </div>
+  );
+}
+
+/** Animated "tokens trained so far" counter driven by the shared clock (ref-updated). */
+function LiveTokens({ sim }: { sim: SimulationResult }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const side = useStore((s) => s.activeSide);
+  const tokensPerStep = sim.context.derived.tokensPerStep;
+  useEffect(() => {
+    let raf = 0;
+    let last = 0;
+    const loop = (t: number) => {
+      if (t - last > 120 && ref.current) {
+        last = t;
+        const c = clock.sides[side];
+        ref.current.textContent = fmtCount((c.stepIndex + c.stepT) * tokensPerStep);
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [side, tokensPerStep]);
+  return <span ref={ref}>0</span>;
+}
+
+function Body({ sim }: { sim: SimulationResult }) {
+  const mem = sim.memory;
+  const kv = sim.kvCache;
+  return (
+    <>
+      <div className="lb-tiles">
+        <Tile label="Throughput" value={fmtRate(sim.throughput.tokensPerSec)} sub={`${fmtRate(sim.throughput.tokensPerSecPerGpu)} / GPU`} />
+        <Tile
+          label="MFU"
+          value={fmtPct(sim.throughput.mfu)}
+          sub={`HFU ${fmtPct(sim.throughput.hfu)} · ${fmtTflops(sim.throughput.achievedTflopsPerGpu)}`}
+          tone={sim.throughput.mfu >= 0.4 ? 'good' : sim.throughput.mfu < 0.2 ? 'bad' : undefined}
+        />
+        <Tile label="Step time" value={fmtSeconds(sim.timing.stepTimeS)} sub={`${fmtCount(sim.context.derived.tokensPerStep)} tokens / step`} />
+        <Tile label="Tokens trained (sim)" value={<LiveTokens sim={sim} />} sub={`of ${fmtCount(sim.context.training.totalTokens)}`} />
+      </div>
+
+      <Section
+        title="VRAM per GPU"
+        right={
+          <span className={`lb-mono ${mem.oom ? 'lb-bad' : 'lb-muted'}`}>
+            {mem.oom ? 'OOM · ' : ''}
+            {fmtBytes(mem.total)} / {fmtBytes(mem.capacity)} ({fmtPct(mem.utilization, 0)})
+          </span>
+        }
+      >
+        <VramBar sim={sim} />
+      </Section>
+
+      <Section title="Step time breakdown" right={<span className="lb-mono lb-muted">{fmtSeconds(sim.timing.stepTimeS)}</span>}>
+        <StepBar sim={sim} />
+      </Section>
+
+      <Section title="Roofline" right={<span className="lb-mono lb-muted">{fmtTflops(sim.roofline.peakTflops)} · {sim.roofline.hbmTBs} TB/s</span>}>
+        <Roofline sim={sim} />
+      </Section>
+
+      <Section title="Communication" right={<span className="lb-mono lb-muted">exposed {fmtSeconds(sim.comm.totalExposedS)}</span>}>
+        <CommBreakdown sim={sim} />
+        <div className="lb-comm-legend">
+          <span>
+            <i className="lb-comm-hidden" /> overlapped
+          </span>
+          <span>
+            <i className="lb-comm-exposed" /> exposed
+          </span>
+        </div>
+      </Section>
+
+      <Section title="KV cache (inference)">
+        <div className="lb-tiles lb-tiles--3">
+          <Tile label="Per token" value={fmtBytes(kv.bytesPerToken)} sub={`${fmtBytes(kv.bytesPerTokenPerLayer)} / layer`} />
+          <Tile label="Per sequence" value={fmtBytes(kv.bytesPerSequence)} sub={`@ ${fmtCount(sim.context.training.seqLen)} ctx`} />
+          <Tile label="vs MHA" value={kv.reductionVsMha > 0.005 ? `−${fmtPct(kv.reductionVsMha, 0)}` : '—'} sub={`MHA ${fmtBytes(kv.mhaBytesPerToken)}/tok`} tone={kv.reductionVsMha > 0.5 ? 'good' : undefined} />
+        </div>
+      </Section>
+
+      <Section title="Training run">
+        <div className="lb-tiles lb-tiles--3">
+          <Tile label="Wall clock" value={fmtDays(sim.run.trainingDays)} sub={`${fmtCount(sim.run.steps)} steps`} />
+          <Tile label="Total cost" value={fmtUsd(sim.run.costUsd)} sub={`${fmtCount(sim.run.gpuHours)} GPU·h`} />
+          <Tile label="Cluster $/hr" value={fmtUsd(sim.run.costPerHourUsd)} sub={`${fmtUsd(sim.context.cluster.pricePerHour)}/GPU·h`} />
+          <Tile label="Power" value={`${sim.run.powerMW.toFixed(sim.run.powerMW < 10 ? 2 : 1)} MW`} sub={`${fmtCount(sim.run.energyMWh)} MWh`} />
+          <Tile label="Params" value={fmtCount(sim.params.total)} sub={`${fmtCount(sim.params.active)} active`} />
+          <Tile label="FLOPs / step" value={fmtCount(sim.flops.modelFlopsPerStep)} sub={`attn ${fmtPct(sim.flops.attentionFraction, 0)}`} />
+        </div>
+      </Section>
+    </>
+  );
+}
+
+/** Right telemetry drawer (mounted only while open). */
+export function TelemetryDrawer() {
+  const sim = useActiveSim();
+  const side = useStore((s) => s.activeSide);
+  const abMode = useStore((s) => s.abMode);
+  const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
+  const dominant = sim?.bottleneck.dominant;
+  return (
+    <aside className="lb-drawer lb-glass" aria-label="Training telemetry">
+      <header className="lb-panel-head">
+        <div>
+          <div className="lb-kicker">Live Telemetry</div>
+          <h2>
+            Training
+            {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
+            {dominant && (
+              <span className="lb-sev" style={{ ['--c' as string]: THEME.bottleneck[dominant] }}>
+                <i /> {dominant}-bound
+              </span>
+            )}
+          </h2>
+        </div>
+        <button type="button" className="lb-icon-btn" onClick={() => setTelemetryOpen(false)} aria-label="Close telemetry">
+          <Icon name="close" />
+        </button>
+      </header>
+      <div className="lb-panel-scroll">
+        {sim ? (
+          <Body sim={sim} />
+        ) : (
+          <div className="lb-empty-state">
+            <p>Simulator not available yet.</p>
+            <p className="lb-muted lb-mono">{getSimError() || 'Waiting for engine…'}</p>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
