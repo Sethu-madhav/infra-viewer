@@ -1,25 +1,22 @@
 @import 'tailwindcss';
 
 @theme {
-  --font-sans: 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  --font-display: 'Cormorant Infant', 'Cormorant', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
 }
 
 /*
- * One system, three voices (after the "storybook field guide" reference):
- *   - display: Cormorant Infant for names and titles (panels, modules, dialogs),
- *   - mono: IBM Plex Mono for kickers, indices, metadata and every number,
- *   - sans: Source Sans 3 for reading text and controls.
- * Kickers are small tracked capitals in mono ("04 · ATTENTION · GQA"), set in the water-teal
- * --kicker colour. Radius stays "sharp" (0; only dot glyphs are round).
- * Panels are frosted glass over the stage: translucent surface, backdrop blur, a hairline edge
- * and a lit top edge. Colour comes from the scene, module identity dots/glows and data.
+ * One typeface: Inter, for titles, labels, numbers (tabular figures) and reading text alike.
+ * Hierarchy comes from size, weight and case: kickers are small tracked capitals ("04 · ATTENTION")
+ * in the --kicker teal, titles are semibold with tight tracking. A system monospace is kept only
+ * for code (equations, tensor shapes). No italics. Radius stays "sharp" (0; only dot glyphs are round).
+ * Panels are frosted glass over the stage: translucent surface, backdrop blur, a hairline edge.
+ * Flat colour only: no glows, halos or light gradients. Colour comes from module identity dots and data.
  * One accent (water-teal) for the primary action, focus, active state and side A. Side B is clay.
  *
  * Themes: dark (default) and light, chosen by <html data-theme> (set before first paint in
- * index.html, toggled in the top bar). The 3D viewport is a dark stage in both themes, since its
- * glows are additive, so overlays drawn inside it (the in-stage selector group below) keep dark tokens.
+ * index.html, toggled in the top bar). The 3D viewport is a dark stage in both themes, so overlays
+ * drawn inside it (the in-stage selector group below) keep dark tokens.
  * Data colours (THEME hexes, module colours) pass through --tone-l / --tone-c: identity in dark,
  * darker and a little richer in light, so the same hue stays readable on a pale surface.
  */
@@ -53,7 +50,6 @@
      wherever --surface changes (light theme, in-stage overlays). */
   --glass: color-mix(in srgb, var(--surface) 80%, transparent);
   --glass-edge: color-mix(in srgb, var(--ink) 12%, transparent);
-  --glass-lit: rgba(255, 255, 255, 0.07);
   --glass-filter: blur(16px) saturate(1.35);
 
   --r-sm: 0;
@@ -103,7 +99,6 @@
   --scrim: rgba(7, 46, 54, 0.34);
   --glass: color-mix(in srgb, var(--surface) 92%, transparent);
   --glass-edge: rgba(255, 255, 255, 0.72);
-  --glass-lit: rgba(255, 255, 255, 0.9);
   --shadow: 0 1px 0 rgba(7, 46, 54, 0.06), 0 18px 48px rgba(4, 40, 46, 0.26);
   --tone-l: 0.68;
   --tone-c: 1.15;
@@ -124,7 +119,6 @@
   --line-2: color-mix(in srgb, var(--ink) 18%, transparent);
   --glass: color-mix(in srgb, var(--surface) 80%, transparent);
   --glass-edge: color-mix(in srgb, var(--ink) 12%, transparent);
-  --glass-lit: rgba(255, 255, 255, 0.07);
   --kicker: #72c4bd;
   --accent: #7fd6cc;
   --side-a: #7fd6cc;
@@ -147,7 +141,6 @@ body,
   font-size: 13.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: 'tnum' 1;
 }
 
 * {
@@ -172,7 +165,7 @@ button:disabled {
 }
 
 .lb-mono {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 .lb-muted {
@@ -183,11 +176,11 @@ button:disabled {
 }
 /* Kicker: the small tracked-capitals label above a title or value ("04 · ATTENTION · GQA"). */
 .lb-kicker {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.4;
-  letter-spacing: 0.13em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--kicker);
 }
@@ -205,14 +198,13 @@ button:disabled {
 }
 /* Display voice for names and titles. */
 .lb-display {
-  font-family: var(--font-display);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  font-feature-settings: 'lnum' 1;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 /* Two-digit index ("01") in front of a title, as in a book's contents list. */
 .lb-index {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.06em;
@@ -268,7 +260,7 @@ button:disabled {
   z-index: 25;
 }
 .lb-viewport-badge b {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 500;
 }
 .lb-viewport-badge--a b {
@@ -310,7 +302,7 @@ button:disabled {
   pointer-events: auto;
 }
 
-/* ───────────── Panel surface (frosted glass: translucent, blurred, hairline, lit top edge) ───────────── */
+/* ───────────── Panel surface (frosted glass: translucent, blurred, hairline edge) ───────────── */
 
 .lb-glass {
   background: var(--glass);
@@ -318,9 +310,7 @@ button:disabled {
   backdrop-filter: var(--glass-filter);
   border: 1px solid var(--glass-edge);
   border-radius: var(--r-lg);
-  box-shadow:
-    inset 0 1px 0 var(--glass-lit),
-    var(--shadow);
+  box-shadow: var(--shadow);
 }
 @media (prefers-reduced-transparency: reduce) {
   .lb-glass {
@@ -351,13 +341,12 @@ button:disabled {
   color: var(--ink);
 }
 .lb-wordmark {
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   font-weight: 600;
-  font-size: 21px;
+  font-size: 16px;
   line-height: 1;
-  letter-spacing: -0.01em;
-  /* Cormorant sits high on its line box; nudge it onto the glyph's optical centre. */
-  transform: translateY(-1px);
+  letter-spacing: -0.02em;
+  transform: none;
 }
 .lb-topbar-mid {
   flex: 1;
@@ -392,7 +381,7 @@ button:disabled {
   flex-shrink: 0;
 }
 .lb-preset-k {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -400,10 +389,10 @@ button:disabled {
   color: var(--kicker);
 }
 .lb-preset .lb-select--bare {
-  font-family: var(--font-display);
-  font-size: 17px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: -0.005em;
+  letter-spacing: -0.01em;
   padding-top: 2px;
   padding-bottom: 2px;
 }
@@ -427,7 +416,7 @@ button:disabled {
   background: color-mix(in srgb, var(--surface-2) 70%, transparent);
   color: var(--ink);
   /* Call-to-action voice: small tracked mono capitals ("SHARE", "A/B DEMO"). */
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.1em;
@@ -443,7 +432,6 @@ button:disabled {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .lb-btn.is-on {
   background: var(--surface-3);
@@ -469,7 +457,6 @@ button:disabled {
   background: color-mix(in srgb, var(--warn) 16%, transparent);
   border-color: color-mix(in srgb, var(--warn) 55%, transparent);
   color: var(--ink);
-  box-shadow: 0 0 18px -4px color-mix(in srgb, var(--warn) 60%, transparent);
 }
 .lb-heat-btn.is-on svg {
   color: var(--warn);
@@ -557,7 +544,7 @@ button:disabled {
 }
 .lb-seg--top button {
   padding: 5px 10px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.1em;
@@ -579,7 +566,7 @@ button:disabled {
 }
 .lb-seg kbd,
 .lb-zoom-micro kbd {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   color: var(--ink-3);
   border: 1px solid var(--line);
@@ -588,7 +575,7 @@ button:disabled {
 }
 .lb-side-tag {
   display: inline-block;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
   padding: 1px 6px;
@@ -639,19 +626,18 @@ button:disabled {
 }
 .lb-panel-head h2 {
   margin: 2px 0 0;
-  font-family: var(--font-display);
-  font-size: 25px;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.015em;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-feature-settings: 'lnum' 1;
 }
 .lb-panel-head h2 :is(.lb-side-tag, .lb-sev) {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   letter-spacing: normal;
   margin-left: 0;
 }
@@ -692,19 +678,18 @@ button:disabled {
   color: var(--ink);
 }
 .lb-section-title {
-  font-family: var(--font-display);
-  font-size: 17px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.005em;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
   color: var(--ink);
   display: flex;
   align-items: baseline;
   gap: 10px;
-  font-feature-settings: 'lnum' 1;
 }
 .lb-section-right {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   color: var(--ink-3);
   flex-shrink: 0;
@@ -724,7 +709,7 @@ button:disabled {
 .lb-tier {
   display: inline-block;
   min-width: 16px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.06em;
@@ -733,25 +718,18 @@ button:disabled {
   transform: translateY(-1px);
 }
 
-/* Slot card: a soft glow in the module's colour rises from its top-left corner. */
+/* Slot card: flat, with the module's colour on its dot and, when selected, its border. */
 .lb-slot {
   padding: 10px 10px 10px;
   margin: 6px 0;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--ct) 9%, transparent), transparent 60%),
-    color-mix(in srgb, var(--bg) 55%, transparent);
-  transition:
-    border-color var(--m-in) var(--ease),
-    box-shadow var(--m-in) var(--ease);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  transition: border-color var(--m-in) var(--ease);
 }
 .lb-slot.is-selected {
   border-color: color-mix(in srgb, var(--ct) 55%, transparent);
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--ct) 18%, transparent), transparent 65%),
-    color-mix(in srgb, var(--bg) 55%, transparent);
-  box-shadow: 0 0 24px -10px var(--ct);
+  background: color-mix(in srgb, var(--ct) 7%, color-mix(in srgb, var(--bg) 55%, transparent));
 }
 .lb-slot-head {
   display: flex;
@@ -766,7 +744,7 @@ button:disabled {
   border: 0;
   background: none;
   padding: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -780,7 +758,6 @@ button:disabled {
   height: 6px;
   border-radius: 50%;
   background: var(--ct);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ct) 16%, transparent);
 }
 .lb-slot-name:hover {
   color: var(--ink);
@@ -824,18 +801,14 @@ button:disabled {
   border-color: var(--line-2);
   transition-duration: var(--m-in);
 }
-/* Selected module: tinted in its own colour, its dot lit with a halo (the "status light"). */
+/* Selected module: tinted in its own colour. */
 .lb-chip.is-on {
   color: var(--ink);
   background: color-mix(in srgb, var(--ct) 14%, var(--surface-2));
   border-color: color-mix(in srgb, var(--ct) 60%, transparent);
-  box-shadow: 0 0 16px -6px color-mix(in srgb, var(--ct) 70%, transparent);
 }
 .lb-chip.is-on::before {
   opacity: 1;
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--ct) 18%, transparent),
-    0 0 8px var(--ct);
 }
 .lb-empty {
   font-size: 12px;
@@ -872,7 +845,7 @@ button:disabled {
   border: 0;
   background: none;
   padding: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -882,7 +855,7 @@ button:disabled {
 }
 .lb-param-input {
   width: 96px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
   background: var(--bg);
   color: var(--ink);
@@ -917,12 +890,8 @@ button:disabled {
   margin-top: -5px;
   background: var(--ink);
   border: 2px solid var(--surface);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 0%, transparent);
-  transition:
-    transform var(--m-in) var(--ease),
-    box-shadow var(--m-in) var(--ease);
+  transition: transform var(--m-in) var(--ease);
 }
-.lb-range:hover::-webkit-slider-thumb,
 .lb-range:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -967,7 +936,7 @@ button:disabled {
   background: var(--accent-ink);
 }
 .lb-adv summary {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -990,7 +959,7 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.1em;
@@ -1008,7 +977,6 @@ button:disabled {
   height: 6px;
   border-radius: 50%;
   background: var(--ct);
-  box-shadow: 0 0 6px var(--ct);
 }
 
 .lb-issues {
@@ -1084,7 +1052,7 @@ button:disabled {
   line-height: 1.35;
 }
 .lb-tile-v {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 18px;
   font-weight: 400;
   letter-spacing: -0.02em;
@@ -1106,18 +1074,14 @@ button:disabled {
   text-overflow: ellipsis;
 }
 .lb-tile.is-good {
-  background:
-    radial-gradient(110% 90% at 100% 0%, color-mix(in srgb, var(--good) 12%, transparent), transparent 60%),
-    color-mix(in srgb, var(--surface-2) 65%, transparent);
+  background: color-mix(in srgb, var(--good) 7%, color-mix(in srgb, var(--surface-2) 65%, transparent));
 }
 .lb-tile.is-good .lb-tile-v {
   color: var(--good);
 }
 .lb-tile.is-bad {
   border-color: color-mix(in srgb, var(--bad) 50%, transparent);
-  background:
-    radial-gradient(110% 90% at 100% 0%, color-mix(in srgb, var(--bad) 14%, transparent), transparent 60%),
-    color-mix(in srgb, var(--surface-2) 65%, transparent);
+  background: color-mix(in srgb, var(--bad) 8%, color-mix(in srgb, var(--surface-2) 65%, transparent));
 }
 .lb-tile.is-bad .lb-tile-v {
   color: var(--bad);
@@ -1163,7 +1127,7 @@ button:disabled {
   font-size: 11px;
   color: var(--ink-2);
   white-space: nowrap;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 .lb-legend {
   list-style: none;
@@ -1188,7 +1152,7 @@ button:disabled {
   text-overflow: ellipsis;
 }
 .lb-legend li b {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 400;
   color: var(--ink);
   font-size: 11px;
@@ -1212,7 +1176,7 @@ button:disabled {
 .lb-roofline .lb-axis {
   fill: var(--ink-3);
   font-size: 10px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 .lb-roofline .lb-roof {
   fill: none;
@@ -1237,7 +1201,7 @@ button:disabled {
 }
 .lb-roofline .lb-roof-frac {
   fill: var(--ink-3);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 .lb-roofline .lb-roof-key {
   color: var(--ink-3);
@@ -1250,7 +1214,7 @@ button:disabled {
 }
 .lb-comm th {
   text-align: left;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 500;
   color: var(--ink-2);
   width: 28px;
@@ -1260,7 +1224,7 @@ button:disabled {
   padding: 4px;
   white-space: nowrap;
   text-align: right;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 .lb-comm tr.is-zero {
@@ -1337,17 +1301,9 @@ button:disabled {
   color: var(--accent-ink);
   display: grid;
   place-items: center;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent);
   transition:
     background var(--m-out) var(--ease),
-    box-shadow 400ms var(--ease-soft),
     transform var(--m-out) var(--ease);
-}
-/* While the step animates, the transport glows like a lit status light. */
-.lb-play.is-playing {
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent),
-    0 0 22px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .lb-play:hover {
   background: var(--accent-hover);
@@ -1374,16 +1330,15 @@ button:disabled {
   overflow: hidden;
 }
 .lb-step {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-weight: 500;
   color: var(--ink);
 }
 .lb-phase-name {
-  font-family: var(--font-display);
-  font-style: italic;
+  font-family: var(--font-sans);
   font-weight: 600;
-  font-size: 15px;
-  line-height: 1;
+  font-size: 13px;
+  line-height: 1.1;
 }
 .lb-scrub {
   position: relative;
@@ -1407,7 +1362,7 @@ button:disabled {
   padding-left: 6px;
 }
 .lb-scrub-seg span {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9.5px;
   font-weight: 500;
   letter-spacing: 0.12em;
@@ -1424,7 +1379,6 @@ button:disabled {
   margin-left: -1px;
   background: var(--ink);
   border-radius: 0;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--ink) 55%, transparent);
   pointer-events: none;
 }
 .lb-scrub-head--b {
@@ -1438,10 +1392,10 @@ button:disabled {
   flex-shrink: 0;
 }
 .lb-speed .lb-select--bare {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 
-/* Zoom levels as a chapter road: dots on a hairline, the current one lit with a halo. */
+/* Zoom levels as a chapter road: dots on a hairline, the current one filled in the accent. */
 .lb-chapters {
   position: relative;
   display: flex;
@@ -1468,7 +1422,7 @@ button:disabled {
   border: 0;
   background: transparent;
   color: var(--ink-3);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.1em;
@@ -1512,9 +1466,6 @@ button:disabled {
 .lb-chapter.is-on i {
   opacity: 1;
   background: var(--accent);
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent),
-    0 0 12px color-mix(in srgb, var(--accent) 80%, transparent);
 }
 .lb-chapter.is-on .lb-chapter-n {
   opacity: 1;
@@ -1532,7 +1483,7 @@ button:disabled {
   align-items: center;
   gap: 10px;
   padding: 4px 10px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -1540,7 +1491,7 @@ button:disabled {
   color: var(--ink);
   white-space: nowrap;
   pointer-events: none;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
   animation: lb-fade 420ms var(--ease-soft);
 }
 .lb-status-dot {
@@ -1550,9 +1501,6 @@ button:disabled {
   height: 6px;
   border-radius: 50%;
   background: var(--ct);
-  box-shadow:
-    0 0 0 5px color-mix(in srgb, var(--ct) 16%, transparent),
-    0 0 16px var(--ct);
 }
 .lb-status-n {
   color: var(--kicker);
@@ -1591,11 +1539,11 @@ button:disabled {
 }
 .lb-guide h3 {
   margin: 4px 0 0;
-  font-family: var(--font-display);
-  font-size: 24px;
-  font-weight: 500;
-  line-height: 1.02;
-  letter-spacing: -0.015em;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 .lb-guide-grid {
   display: grid;
@@ -1605,7 +1553,7 @@ button:disabled {
 }
 .lb-guide-or {
   align-self: center;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9px;
   letter-spacing: 0.13em;
   color: var(--ink-3);
@@ -1629,7 +1577,7 @@ button:disabled {
 }
 .lb-guide-tile b {
   display: block;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.12em;
@@ -1682,7 +1630,7 @@ button:disabled {
   border: 1px solid var(--line-2);
   border-bottom-width: 2px;
   background: var(--surface);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
   color: var(--ink);
@@ -1745,15 +1693,14 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-family: var(--font-display);
-  font-size: 18px;
+  font-family: var(--font-sans);
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1.2;
   max-width: 100%;
 }
 .lb-diff-title .lb-muted {
-  font-style: italic;
-  font-weight: 500;
+  font-weight: 400;
 }
 .lb-diff-title .lb-side-tag {
   margin: 0;
@@ -1779,7 +1726,7 @@ button:disabled {
   white-space: nowrap;
 }
 .lb-delta b {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   color: var(--ink);
   font-weight: 500;
 }
@@ -1830,7 +1777,8 @@ button:disabled {
   border-radius: 0;
 }
 .lb-heat-legend li.is-dominant i {
-  box-shadow: 0 0 10px currentColor;
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
 }
 
 .lb-toasts {
@@ -1890,20 +1838,20 @@ button:disabled {
 }
 .lb-modal h3 {
   margin: 6px 0 0;
-  font-family: var(--font-display);
-  font-size: 32px;
-  font-weight: 500;
-  line-height: 0.98;
+  font-family: var(--font-sans);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.15;
   letter-spacing: -0.02em;
 }
 .lb-modal p {
   font-size: 14px;
-  font-weight: 300;
+  font-weight: 400;
   line-height: 1.5;
 }
 .lb-textarea {
   width: 100%;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
   background: var(--bg);
   color: var(--ink);
@@ -1938,24 +1886,23 @@ button:disabled {
   white-space: nowrap;
 }
 .lb-tooltip .lb-muted {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9.5px;
   font-weight: 500;
   letter-spacing: 0.13em;
   text-transform: uppercase;
 }
 .lb-tooltip b {
-  font-family: var(--font-display);
-  font-size: 16px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
 }
 .lb-tooltip-dot {
   align-self: center;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  box-shadow: 0 0 8px currentColor;
 }
 .lb-caption {
   text-align: center;
@@ -1971,7 +1918,7 @@ button:disabled {
 }
 /* First line of a caption reads as a kicker; the module name as a display title. */
 .lb-caption > div:first-child {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9.5px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -1979,10 +1926,10 @@ button:disabled {
   color: var(--kicker);
 }
 .lb-caption > div:nth-child(2):not(.lb-mono):not(.lb-muted) {
-  font-family: var(--font-display);
-  font-size: 19px;
+  font-family: var(--font-sans);
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.15;
+  line-height: 1.25;
 }
 .lb-caption--lg {
   font-size: 13.5px;
@@ -2006,7 +1953,7 @@ button:disabled {
 }
 .lb-stage-label {
   transform: translate(-100%, -50%);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   white-space: nowrap;
   color: var(--ink-2);
@@ -2028,9 +1975,8 @@ button:disabled {
   border-radius: 0;
   display: inline-block;
 }
-/* Scene labels: a 2px rule in the module's colour, neutral text on a solid plate. */
-/* Scene labels: a kicker over a display name on a dark plate, edged by a 2px rule in the module's
-   colour that casts a faint glow (no backdrop blur: they move every frame). */
+/* Scene labels: a kicker over a name on a flat dark plate, edged by a 2px rule in the module's
+   colour (no backdrop blur: they move every frame). */
 .lb-scene-label {
   --c: var(--ink-3);
   display: flex;
@@ -2041,14 +1987,11 @@ button:disabled {
   border: 0;
   border-left: 2px solid var(--ct);
   border-radius: var(--r-sm);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ct) 12%, color-mix(in srgb, var(--bg) 84%, transparent)), color-mix(in srgb, var(--bg) 78%, transparent));
-  box-shadow: -8px 0 18px -12px var(--ct);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
   padding: 4px 11px 5px 9px;
   white-space: nowrap;
   text-align: left;
-  transition:
-    background var(--m-out) var(--ease),
-    box-shadow var(--m-out) var(--ease);
+  transition: background var(--m-out) var(--ease);
 }
 .lb-scene-label--right {
   transform: translate(-100%, -50%);
@@ -2056,18 +1999,15 @@ button:disabled {
   border-left: 0;
   border-right: 2px solid var(--ct);
   border-radius: var(--r-sm);
-  background: linear-gradient(270deg, color-mix(in srgb, var(--ct) 12%, color-mix(in srgb, var(--bg) 84%, transparent)), color-mix(in srgb, var(--bg) 78%, transparent));
-  box-shadow: 8px 0 18px -12px var(--ct);
   padding: 4px 9px 5px 11px;
 }
 .lb-scene-label:hover,
 .lb-scene-label.is-selected {
   background: color-mix(in srgb, var(--ct) 16%, var(--surface-3));
-  box-shadow: 0 0 22px -8px var(--ct);
   transition-duration: var(--m-in);
 }
 .lb-scene-label-k {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9px;
   font-weight: 500;
   letter-spacing: 0.13em;
@@ -2075,18 +2015,17 @@ button:disabled {
   color: var(--ink-3);
 }
 .lb-scene-label-v {
-  font-family: var(--font-display);
-  font-size: 17px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.05;
-  letter-spacing: -0.005em;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
   color: var(--ink);
-  font-feature-settings: 'lnum' 1;
 }
 
 /* Inspect popover */
-/* Inspect card, after the reference's detail panel: kicker, a large display name, an italic
-   byline, mono metadata, then light reading text, over a glow in the module's own colour. */
+/* Inspect card, after the reference's detail panel: kicker, a large name, a byline, metadata,
+   then reading text. The module's colour shows only on the top rule. */
 .lb-inspect {
   --c: var(--ink-3);
   width: 368px;
@@ -2095,10 +2034,7 @@ button:disabled {
   padding: 16px 18px 18px;
   font-size: 13.5px;
   border-top: 2px solid var(--ct);
-  background:
-    radial-gradient(90% 55% at 100% 0%, color-mix(in srgb, var(--ct) 24%, transparent), transparent 70%),
-    radial-gradient(70% 40% at 0% 0%, color-mix(in srgb, var(--ct) 10%, transparent), transparent 70%),
-    var(--glass);
+  background: var(--glass);
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
   cursor: auto;
@@ -2124,21 +2060,19 @@ button:disabled {
 }
 .lb-inspect-head h3 {
   margin: 8px 0 0;
-  font-family: var(--font-display);
-  font-size: 34px;
-  font-weight: 500;
-  line-height: 0.98;
-  letter-spacing: -0.02em;
+  font-family: var(--font-sans);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
   color: var(--ink);
-  font-feature-settings: 'lnum' 1;
 }
 .lb-inspect-byline {
   margin-top: 6px;
-  font-family: var(--font-display);
-  font-style: italic;
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 1.15;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.3;
   color: var(--ink-3);
 }
 .lb-inspect-meta {
@@ -2150,7 +2084,7 @@ button:disabled {
 }
 .lb-cite {
   color: var(--ink-2);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10.5px;
   letter-spacing: 0.02em;
   text-decoration: underline;
@@ -2166,7 +2100,7 @@ button:disabled {
 .lb-inspect-desc {
   color: var(--ink-2);
   font-size: 14px;
-  font-weight: 300;
+  font-weight: 400;
   line-height: 1.55;
   margin: 4px 0 12px;
 }
@@ -2202,16 +2136,19 @@ button:disabled {
   white-space: nowrap;
 }
 .lb-io td.lb-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   color: var(--ink);
 }
 .lb-eq {
+  font-family: var(--font-mono);
   margin: 4px 0;
   padding: 8px 10px;
   border-radius: var(--r-sm);
   background: color-mix(in srgb, var(--bg) 70%, transparent);
   border: 1px solid var(--line);
   border-left: 2px solid color-mix(in srgb, var(--ct) 60%, transparent);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
   white-space: pre-wrap;
   color: var(--ink);
@@ -2346,8 +2283,8 @@ button:disabled {
   background: color-mix(in srgb, var(--surface-2) 88%, transparent);
 }
 .lb-kpi-v {
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -2357,7 +2294,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 .lb-kpi-l {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9px;
   font-weight: 500;
   letter-spacing: 0.12em;
@@ -2413,7 +2350,7 @@ button:disabled {
 .lb-section-summary {
   display: block;
   max-width: 150px;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   color: var(--ink-3);
   white-space: nowrap;
@@ -2448,7 +2385,7 @@ button:disabled {
   gap: 4px;
 }
 .lb-chip-vendor {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 9.5px;
   font-weight: 500;
   letter-spacing: 0.13em;

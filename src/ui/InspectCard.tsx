@@ -23,7 +23,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
   const sim = useSim(side);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
-  // Italic byline under the name: the paper's authors and year ("Ainslie et al. 2023"), else the short name.
+  // Byline under the name: the paper's authors and year ("Ainslie et al. 2023"), else the short name.
   const byline = mod?.meta.paperCitation?.label.split(' — ')[0] ?? mod?.meta.shortName;
 
   let info: InspectInfo | null = null;
