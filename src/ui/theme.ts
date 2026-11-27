@@ -16,7 +16,7 @@ function read(): ThemeMode {
 export function setThemeMode(mode: ThemeMode): void {
   document.documentElement.dataset.theme = mode;
   // Browser chrome (mobile address bar) follows the HUD background.
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'light' ? '#edf1ee' : '#161c1a');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'light' ? '#eaf4f0' : '#0f191b');
   try {
     localStorage.setItem(KEY, mode);
   } catch {

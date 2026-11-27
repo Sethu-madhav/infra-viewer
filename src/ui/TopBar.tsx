@@ -6,6 +6,7 @@ import { downloadJson, parseImported } from '@/state/url';
 import { fetchHfConfig, hfConfigToArch, hfPreset, parseHfRepoId } from '@/data/huggingface';
 import { Icon, LogoGlyph } from './icons';
 import { setThemeMode, useThemeMode } from './theme';
+import { toggleGuide } from './guide';
 
 const ADD_HF = '__add-hf__';
 
@@ -224,7 +225,10 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     <div className="lb-modal-backdrop" onClick={onClose}>
       <div className="lb-glass lb-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Import configuration">
         <header className="lb-inspect-head">
-          <h3>Import configuration</h3>
+          <div>
+            <div className="lb-kicker">Configuration</div>
+            <h3>Import a setup</h3>
+          </div>
           <button type="button" className="lb-icon-btn" onClick={onClose} aria-label="Close">
             <Icon name="close" />
           </button>
@@ -304,6 +308,9 @@ export function TopBar() {
         </button>
         <button type="button" className="lb-icon-btn" onClick={() => setThemeMode(nextTheme)} title={`Switch to ${nextTheme} theme`} aria-label={`Switch to ${nextTheme} theme`}>
           <Icon name={themeMode === 'dark' ? 'sun' : 'moon'} />
+        </button>
+        <button type="button" className="lb-icon-btn" onClick={toggleGuide} title="Field guide (?)" aria-label="Field guide">
+          <Icon name="help" />
         </button>
         <span className="lb-divider" />
         <button type="button" className={`lb-icon-btn ${sidebarOpen ? 'is-on' : ''}`} onClick={() => setSidebarOpen(!sidebarOpen)} title="Module swapper">
