@@ -12,7 +12,7 @@ function isTyping(t: EventTarget | null): boolean {
 
 /**
  * Global shortcuts: 1–4 zoom (leaving the module library), L module library, Space play/pause,
- * H heatmap, ? field guide, Esc deselect / reframe / close guide.
+ * H heatmap, C compact labels, ? field guide, Esc deselect / reframe / close guide.
  */
 export function useKeyboard(): void {
   useEffect(() => {
@@ -34,6 +34,8 @@ export function useKeyboard(): void {
         e.preventDefault();
       } else if (e.key === 'h' || e.key === 'H') {
         if (!lib.open) st.toggleHeatmap();
+      } else if (e.key === 'c' || e.key === 'C') {
+        if (!lib.open) st.toggleLabelsCompact();
       } else if (e.key === '?') {
         toggleGuide();
       } else if (e.key === 'Escape') {

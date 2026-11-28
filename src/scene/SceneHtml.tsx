@@ -43,6 +43,7 @@ export function SceneHtml({ position, center = false, zIndex = 20, pointerEvents
     const target = gl.domElement.parentElement;
     if (!target) return;
     const el = document.createElement('div');
+    el.className = 'lb-scene-html';
     el.style.cssText = `position:absolute;top:0;left:0;z-index:${zIndex};pointer-events:none;will-change:transform;transform:translate3d(-9999px,-9999px,0)`;
     target.appendChild(el);
     const root = createRoot(el);

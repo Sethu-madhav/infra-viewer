@@ -225,10 +225,14 @@ export const LAYER_EYE: Vec3 = [LAYER_VIEW_TARGET[0] + LAYER_VIEW_OFFSET[0], LAY
 /** Left-hand column for the highway callouts (cards hang to the left of it). */
 const LEFT_X = SPINE_X - 0.75;
 /** Right-hand column for the structure cards: clear of the frame's service post and its lanes. */
-const RIGHT_X = LAYER_FRAME.x1 + LAYER_FRAME.serviceW / 2 + 0.9;
+const RIGHT_X = LAYER_FRAME.x1 + LAYER_FRAME.serviceW / 2 + 2.4;
+/** Norm card: well out to the left of the highway, past the scaffold tags' column. */
+const NORM_X = SPINE_X - 2.4;
 
 /** Column for the two left bench cards: just off the bench's left end. */
-const BENCH_COL_X = BENCH_X.x0 - 0.3;
+const BENCH_COL_X = BENCH_X.x0 - 0.9;
+/** Column for the two right bench cards: just off the bench's right end. */
+const BENCH_COL_R = BENCH_X.x1 + 1.4;
 
 /**
  * Aim for the norm callout: the collar nearest the first ⊕, whatever the placement. A block collar
@@ -252,24 +256,24 @@ export function layerLabelSpots(posencId: string, normParams: Params = {}): Labe
   const d = posencDock(posencId);
   const [ax, ay, az] = d.anchor;
   const posencCard: Vec3 =
-    d.kind === 'embedding' ? [RIGHT_X, ay + 0.9, 0.6] : d.kind === 'score-board' ? [ax + d.halfW + 0.3, ay - 0.7, az] : [ax + d.halfW + 0.3, ay - 0.1, az];
+    d.kind === 'embedding' ? [RIGHT_X, ay + 1.7, 0.6] : d.kind === 'score-board' ? [Math.max(RIGHT_X, ax + d.halfW + 1.4), ay - 0.7, az] : [Math.max(RIGHT_X, ax + d.halfW + 1.4), ay - 0.1, az];
   const st = B.stations;
   const gy = BENCH_GLYPH_Y;
   const sz = B.stationZ;
   const bench = (s: BenchSlot): Vec3 => [st[s], gy + 0.1, sz];
   return [
-    { slot: 'embedding', card: [RIGHT_X, A.embeddingY + 0.2, 1.2], aim: [1.2, A.embeddingY + 0.1, 0.6], align: 'left' },
+    { slot: 'embedding', card: [RIGHT_X, A.embeddingY + 0.8, 1.2], aim: [1.2, A.embeddingY + 0.1, 0.6], align: 'left' },
     { slot: 'posenc', card: posencCard, aim: [ax + d.halfW * 0.45, ay + 0.2, az], align: 'left' },
     { slot: 'attention', card: [RIGHT_X, A.attentionY + 1.3, 1.2], aim: [1.3, A.attentionY - 1.0, 1.3], align: 'left' },
     { slot: 'kernel', card: [RIGHT_X, A.attentionY + 3.4, -1.6], aim: [1.6, A.attentionY + 1.6, -3.6], align: 'left' },
     { slot: 'ffn', card: [RIGHT_X, A.ffnY + 0.4, 1.0], aim: [1.2, A.ffnY - 0.4, 0.6], align: 'left' },
-    { slot: 'norm', card: [LEFT_X, A.residual1Y + 1.3, 0], aim: normAim(normParams), align: 'right' },
-    // Precision and recompute share one column off the bench's left end, recompute on top, so the
-    // long "Activation checkpointing" card never lands on the precision glyph or the input tag.
+    { slot: 'norm', card: [NORM_X, A.residual1Y + 1.3, 0], aim: normAim(normParams), align: 'right' },
+    // The bench cards stand in two columns off the bench's ends (left pair, right pair), clear of
+    // the glyphs, the input tag and the timeline.
     { slot: 'precision', card: [BENCH_COL_X, gy + 0.1, sz], aim: bench('precision'), align: 'right' },
     { slot: 'recompute', card: [BENCH_COL_X, gy + 3.0, sz], aim: bench('recompute'), align: 'right' },
-    { slot: 'optimizer', card: [st.optimizer + 0.3, gy + 1.1, sz], aim: bench('optimizer'), align: 'left' },
-    { slot: 'parallelism', card: [st.parallelism + B.padR + 0.3, gy + 1.0, sz], aim: bench('parallelism'), align: 'left' },
+    { slot: 'optimizer', card: [BENCH_COL_R, gy + 2.6, sz], aim: bench('optimizer'), align: 'left' },
+    { slot: 'parallelism', card: [BENCH_COL_R, gy + 0.2, sz], aim: bench('parallelism'), align: 'left' },
   ];
 }
 
