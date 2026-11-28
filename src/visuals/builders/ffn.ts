@@ -1,19 +1,18 @@
-import { Color, Shape, type InstancedMesh } from 'three';
+import { Color, Shape, TorusGeometry, TubeGeometry, Vector3, type InstancedMesh, type Mesh } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { clayMat } from '../lib/materials';
-import { num } from '../lib/params';
+import { FnCurve } from '../lib/geo';
+import { bool, clamp, clamp01, num, str } from '../lib/params';
 import { pickK } from '../lib/rng';
 import { CLAY } from '../theme';
 import {
   CLAY_IDLE,
-  archShape,
   ballGeo,
   beanGeo,
   gaussBump,
   clayMesh,
-  halfDiscShape,
   instanceClay,
   phaseClay,
   plinth,
@@ -26,46 +25,51 @@ import {
 /** Bottom of every FFN diorama (the selection ring sits here). */
 const FLOOR_Y = -2.5;
 const PLINTH_H = 0.42;
+const PLINTH_TOP = FLOOR_Y + PLINTH_H;
+
+/** Activation functions, shared with the micro view. */
+export const ACT = {
+  silu: (x: number) => x / (1 + Math.exp(-x)),
+  gelu: (x: number) => 0.5 * x * (1 + Math.tanh(0.7978845608 * (x + 0.044715 * x * x * x))),
+  relu: (x: number) => Math.max(0, x),
+} as const;
+export type Act = keyof typeof ACT;
 
 /** Expansion d_ff / d_model as a slab count: two slabs per d_model of width, 2–10 slabs. */
-function slabCount(ffnDim: number, dModel: number): number {
+export function slabCount(ffnDim: number, dModel: number): number {
   return Math.max(2, Math.min(10, Math.round((2 * ffnDim) / dModel)));
 }
 
-interface PillowStack {
+interface SlabStack {
   slabs: InstancedMesh;
   n: number;
   /** y of the top face of the top slab at rest. */
   top: number;
-  update(flow: number, activity: number, tint: Color): number;
+  /** Re-lays the stack with the phase band at `w` (0..1 up the stack); returns the accumulated lift. */
+  update(w: number, activity: number, tint: Color | null): number;
 }
 
 /**
- * The FFN "pillow": a stack of chunky coral slabs on a bone plinth, one slab per half d_model of
- * hidden width. A phase-coloured band travels through the stack (up on forward, down on backward
- * because it follows `flow`) and the slabs above it lift a touch, like an accordion opening.
+ * A stack of chunky clay slabs, one per half d_model of hidden width. A phase-coloured band travels
+ * through it (up on forward, down on backward, because `w` follows `flow`) and the slabs above it
+ * lift a touch, like an accordion opening.
  */
-function pillowStack(kit: Kit, n: number, color: string): PillowStack {
-  const W = 3.0, D = 2.4, H = 0.26, PITCH = 0.31;
-  const base = plinth(kit, 5.0, PLINTH_H, 3.8, FLOOR_Y, CLAY.bone, 0.18, 'ffn-plinth');
-  kit.root.add(base);
-  const y0 = FLOOR_Y + PLINTH_H;
-  const slabs = instanced(kit, roundedBoxGeo(kit, W, H, D, 0.11), instanceClay(kit, { roughness: 0.75 }), n, 'ffn-width-slabs');
-  const coral = new Color(color);
+function slabStack(kit: Kit, n: number, color: string, o: { x: number; y0: number; W: number; D: number; name: string }): SlabStack {
+  const H = 0.26, PITCH = 0.31;
+  const slabs = instanced(kit, roundedBoxGeo(kit, o.W, H, o.D, 0.11), instanceClay(kit, { roughness: 0.75 }), n, o.name);
+  const base = new Color(color);
   const tmp = new Color();
-  const band = new Float32Array(n);
-  const place = (flow: number, activity: number, tint: Color | null) => {
-    const w = wrap01(flow * 0.35);
+  const place = (w: number, activity: number, tint: Color | null) => {
     let lift = 0;
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) / n;
       // Shortest distance on the loop so the band wraps cleanly from top back to bottom.
       const d = Math.min(Math.abs(t - w), 1 - Math.abs(t - w));
-      band[i] = tint ? gaussBump(d, 60) * (0.3 + 0.7 * activity) : 0;
-      lift += band[i] * 0.07;
-      setTRS(slabs, i, 0, y0 + PITCH * (i + 0.5) + lift, 0);
-      tmp.copy(coral);
-      if (tint) tmp.lerp(tint, band[i] * 0.75);
+      const b = tint ? gaussBump(d, 60) * (0.3 + 0.7 * activity) : 0;
+      lift += b * 0.07;
+      setTRS(slabs, i, o.x, o.y0 + PITCH * (i + 0.5) + lift, 0);
+      tmp.copy(base);
+      if (tint) tmp.lerp(tint, b * 0.75);
       setColor(slabs, i, tmp);
     }
     commit(slabs, true);
@@ -73,45 +77,90 @@ function pillowStack(kit: Kit, n: number, color: string): PillowStack {
   };
   place(0, 0, null);
   kit.root.add(slabs);
-  return {
-    slabs,
-    n,
-    top: y0 + PITCH * n - (PITCH - H) / 2,
-    update: (flow, activity, tint) => place(flow, activity, tint),
-  };
+  return { slabs, n, top: o.y0 + PITCH * n - (PITCH - H) / 2, update: place };
+}
+
+interface ActPlot {
+  /** Moves the cream ball along the curve: `u` 0..1 sweeps x across the plotted domain. */
+  ride(u: number): void;
 }
 
 /**
- * Dense gated FFN (SwiGLU / GeGLU): a coral pillow of stacked slabs (count = expansion d_ff/d_model)
- * with the gate standing on top. SwiGLU's gate is a solid gold half disc (SiLU's smooth curve);
- * GeGLU's is a teal arch. A cream ball rolls over the gate as tokens pass through it.
+ * The true activation curve as a clay tube on a low bone backing along the front of the plinth,
+ * with an ink axis and a cream token ball riding the curve.
+ */
+function actPlot(kit: Kit, act: Act, color: string, z: number, name: string): ActPlot {
+  const f = ACT[act];
+  const X0 = -4, X1 = 2.5, SX = 2.6 / (X1 - X0), SY = 0.3;
+  const BH = 1.05, base = PLINTH_TOP + 0.25;
+  const board = clayMesh(kit, roundedBoxGeo(kit, 3.0, BH, 0.1, 0.05), CLAY.boneLight, { roughness: 0.85 }, 'act-board');
+  board.position.set(0, PLINTH_TOP + BH / 2, z - 0.09);
+  board.rotation.x = -0.12;
+  kit.root.add(board);
+  const px = (x: number) => (x - (X0 + X1) / 2) * SX;
+  const curve = new FnCurve((t, out) => {
+    const x = X0 + (X1 - X0) * t;
+    return out.set(px(x), base + f(x) * SY, z);
+  });
+  kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(curve, kit.seg(72, 36), 0.045, kit.seg(8, 5), false)), color, { roughness: 0.65 }, name));
+  const axis = clayMesh(kit, roundedBoxGeo(kit, 2.7, 0.03, 0.03, 0.012), CLAY.ink, { roughness: 0.8 }, 'act-axis');
+  axis.position.set(0, base, z - 0.03);
+  kit.root.add(axis);
+  const ball = clayMesh(kit, ballGeo(kit, 0.1), CLAY.cream, { roughness: 0.6 }, 'token');
+  kit.root.add(ball);
+  const ride = (u: number) => {
+    const x = X0 + (X1 - X0) * u;
+    ball.position.set(px(x), base + f(x) * SY + 0.12, z + 0.02);
+  };
+  ride(0);
+  return { ride };
+}
+
+/** Ping-pong 0..1..0 from a flow value (the token rides back and forth along the curve). */
+const pingPong = (x: number) => 0.5 - 0.5 * Math.cos(wrap01(x) * Math.PI * 2);
+
+/**
+ * Dense gated FFN (SwiGLU / GeGLU): twin towers on one bone plinth, `w-up` (coral) on the left and
+ * `w-gate` on the right (gold for SwiGLU, teal for GeGLU), each with one slab per half d_model of
+ * hidden width, joined across the top by the rounded ⊙ bridge cap `w-down` (the elementwise product
+ * feeding the down projection). Twin phase waves run up both towers in parallel (down on backward)
+ * and the bridge pinches as each wave reaches it. The true activation (SiLU with its dip near
+ * x ≈ −1.28, or GELU) is plotted on a low backing along the front, with a cream token riding it.
  */
 export function buildGatedFfn(params: Params, theme: Theme, ctx: VisualBuildContext, variant: 'swiglu' | 'geglu'): VisualHandle {
   const kit = createKit(theme, ctx, variant);
   const dModel = Math.max(64, ctx.config.model.dModel || 4096);
   const ffnDim = num(params, 'ffnDim', dModel * 2.67, 16, 1e6);
-  const stack = pillowStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn);
-  const R = 0.85, T = 0.42;
+  const n = slabCount(ffnDim, dModel);
   const gateColor = variant === 'swiglu' ? theme.accent.gold : theme.accent.teal;
-  const shape = variant === 'swiglu' ? halfDiscShape(R, 0.06) : archShape(R, 0.42, 0.06);
-  const gate = clayMesh(kit, slabFromShape(kit, shape, T, 0.06), gateColor, { roughness: 0.7 }, 'gate');
-  gate.position.set(0, stack.top, 0.1);
-  kit.root.add(gate);
-  const rb = 0.15;
-  const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
-  gate.add(ball);
+  kit.root.add(plinth(kit, 5.0, PLINTH_H, 3.8, FLOOR_Y, CLAY.bone, 0.18, 'ffn-plinth'));
+  const TX = 0.95, TW = 1.5, TD = 2.0;
+  const up = slabStack(kit, n, theme.slot.ffn, { x: -TX, y0: PLINTH_TOP, W: TW, D: TD, name: 'w-up' });
+  const gate = slabStack(kit, n, gateColor, { x: TX, y0: PLINTH_TOP, W: TW, D: TD, name: 'w-gate' });
+  // The ⊙ bridge: a rounded violet cap spanning both towers with a cream ⊙ inlaid on its front.
+  const CH = 0.42;
+  const down = clayMesh(kit, roundedBoxGeo(kit, 2 * TX + TW + 0.2, CH, TD + 0.1, 0.17), theme.accent.violet, { roughness: 0.7 }, 'w-down');
+  const odot = clayMesh(kit, kit.bag.add(new TorusGeometry(0.16, 0.045, kit.seg(10, 6), kit.seg(28, 14))), CLAY.cream, { roughness: 0.6 }, 'w-down-odot');
+  const dot = clayMesh(kit, ballGeo(kit, 0.055), CLAY.cream, { roughness: 0.6 }, 'w-down-dot');
+  odot.position.set(0, 0, (TD + 0.1) / 2 + 0.01);
+  dot.position.set(0, 0, (TD + 0.1) / 2 + 0.02);
+  down.add(odot, dot);
+  down.position.set(0, up.top + 0.04 + CH / 2, 0);
+  kit.root.add(down);
+  const plot = actPlot(kit, variant === 'swiglu' ? 'silu' : 'gelu', gateColor, 1.6, 'act-curve');
   const tint = new Color();
   return finishKit(kit, {
     radius: 3.0,
     halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: gateColor },
     update(a) {
-      const lift = stack.update(a.flow, a.activity, phaseClay(a, tint));
-      gate.position.y = stack.top + lift;
-      // The gate rocks open a little while tokens flow; the ball rolls over its rim.
-      gate.rotation.x = -0.12 * Math.sin(a.t * 1.6) * (0.3 + 0.7 * a.activity);
-      const u = wrap01(a.flow * 0.4);
-      const ang = Math.PI * (1 - u);
-      ball.position.set(Math.cos(ang) * (R + rb * 0.9), Math.sin(ang) * (R + rb * 0.9), 0);
+      const w = wrap01(a.flow * 0.35);
+      const c = phaseClay(a, tint);
+      const lift = Math.max(up.update(w, a.activity, c), gate.update(w, a.activity, c));
+      // The bridge pinches as the twin waves reach the top of the towers.
+      const pulse = gaussBump(Math.min(1 - w, w), 40) * (0.3 + 0.7 * a.activity);
+      down.scale.set(1 + 0.04 * pulse, 1 - 0.18 * pulse, 1 + 0.03 * pulse);
+      down.position.y = up.top + lift + 0.04 + (CH / 2) * (1 - 0.18 * pulse);
+      plot.ride(pingPong(a.flow * 0.3));
     },
   });
 }
@@ -130,42 +179,78 @@ function reluShape(): Shape {
 }
 
 /**
- * ReLU / GeLU MLP: the same coral pillow (slab count = expansion, default 4×) with no gate. A navy
- * hockey-stick (the ReLU kink) stands on top and a cream ball rides it: flat while x < 0, climbing after.
+ * Plain MLP (ReLU or GELU): one wide central coral stack (slab count = expansion, default 4×) with
+ * no gate. ReLU mounts a navy hockey-stick (the kink) on top; GELU mounts a teal tube tracing the
+ * true GELU curve. A cream ball rides it. With biases on, a gold collar sits under the stack.
  */
 export function buildReluMlp(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'relu-mlp');
   const dModel = Math.max(64, ctx.config.model.dModel || 4096);
   const ffnDim = num(params, 'ffnDim', dModel * 4, 16, 1e6);
-  const stack = pillowStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn);
-  const kink = clayMesh(kit, slabFromShape(kit, reluShape(), 0.4, 0.05), CLAY.navy, { roughness: 0.7 }, 'relu-kink');
-  kink.position.set(0, stack.top, 0.1);
-  kit.root.add(kink);
+  const act = str(params, 'activation', 'relu') === 'gelu' ? 'gelu' : 'relu';
+  const bias = bool(params, 'bias', true);
+  kit.root.add(plinth(kit, 5.0, PLINTH_H, 3.8, FLOOR_Y, CLAY.bone, 0.18, 'ffn-plinth'));
+  let y0 = PLINTH_TOP;
+  if (bias) {
+    const collar = clayMesh(kit, roundedBoxGeo(kit, 3.4, 0.14, 2.8, 0.06), theme.accent.gold, { roughness: 0.7 }, 'ffn-bias');
+    collar.position.set(0, y0 + 0.07, 0);
+    kit.root.add(collar);
+    y0 += 0.14;
+  }
+  const stack = slabStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn, { x: 0, y0, W: 3.0, D: 2.4, name: 'ffn-width-slabs' });
   const rb = 0.15;
+  let topper: Mesh;
+  if (act === 'relu') {
+    topper = clayMesh(kit, slabFromShape(kit, reluShape(), 0.4, 0.05), CLAY.navy, { roughness: 0.7 }, 'relu-kink');
+  } else {
+    const curve = new FnCurve((t, out) => {
+      const x = -3 + 6 * t;
+      return out.set(x * 0.31, 0.12 + ACT.gelu(x) * 0.27, 0.2);
+    });
+    topper = clayMesh(kit, kit.bag.add(new TubeGeometry(curve, kit.seg(64, 32), 0.09, kit.seg(10, 6), false)), theme.accent.teal, { roughness: 0.65 }, 'gelu-curve');
+  }
+  topper.position.set(0, stack.top, 0.1);
+  kit.root.add(topper);
   const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
-  kink.add(ball);
+  topper.add(ball);
   const tint = new Color();
   return finishKit(kit, {
     radius: 2.9,
     halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
-      const lift = stack.update(a.flow, a.activity, phaseClay(a, tint));
-      kink.position.y = stack.top + lift;
-      // Ride the top edge of the kink: y = max(0, x) with the ball's radius pushed out along the normal.
-      const x = -0.85 + 1.65 * (0.5 - 0.5 * Math.cos(wrap01(a.flow * 0.35) * Math.PI * 2));
-      const ramp = Math.max(0, x + 0.04) * 0.906;
-      const k = Math.min(1, Math.max(0, (x + 0.1) * 5));
-      ball.position.set(x, 0.2 + ramp + rb * (1 + 0.35 * k), 0);
+      const lift = stack.update(wrap01(a.flow * 0.35), a.activity, phaseClay(a, tint));
+      topper.position.y = stack.top + lift;
+      const u = pingPong(a.flow * 0.35);
+      if (act === 'relu') {
+        // Ride the top edge of the kink: y = max(0, x) with the ball's radius pushed out along the normal.
+        const x = -0.85 + 1.65 * u;
+        const ramp = Math.max(0, x + 0.04) * 0.906;
+        const k = Math.min(1, Math.max(0, (x + 0.1) * 5));
+        ball.position.set(x, 0.2 + ramp + rb * (1 + 0.35 * k), 0);
+      } else {
+        const x = -2.8 + 5.4 * u;
+        ball.position.set(x * 0.31, 0.12 + ACT.gelu(x) * 0.27 + 0.09 + rb, 0.2);
+      }
     },
   });
 }
 
+/** Point on the quadratic Bézier a → c → b at t. */
+function bezier(out: Vector3, a: Vector3, c: Vector3, b: Vector3, t: number): Vector3 {
+  const s = 1 - t;
+  return out.set(s * s * a.x + 2 * s * t * c.x + t * t * b.x, s * s * a.y + 2 * s * t * c.y + t * t * b.y, s * s * a.z + 2 * s * t * c.z + t * t * b.z);
+}
+
 /**
- * MoE: a terraced bone tray of experts as beans. Routed experts are idle bone beans; the top-k
- * picked for the current micro-batch lift, stretch and turn gold (re-picked each forward third, so
- * routing visibly changes). Each bean stands for E / beans experts when E is larger than the tray
- * (64 beans, 32 at low quality), and top-k scales with it. Shared experts are tall coral beans on
- * the front ledge either side of the navy router puck, always on.
+ * MoE: a terraced bone tray of experts as beans (bean size ∝ √expert width). Routed experts are idle
+ * bone beans; the top-k picked for the current micro-batch lift, stretch and turn gold, re-picked
+ * each forward third. In each third, K cream dispatch beads arc from the navy router to the picked
+ * experts, then from those experts into the gold combine puck (reversed on backward). Each bean
+ * stands for E / beans experts when E is larger than the tray (64 beans, 32 at low quality), and
+ * top-k scales with it. With expert parallelism or node-limited routing the tray splits into islands
+ * (ranks / nodes) and a token only reaches `nodeLimit` of them. Shared experts are coral beans in one
+ * or two rows on the front ledge that pulse on every forward; a small coral stack front-left counts
+ * the leading dense layers.
  */
 export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'moe');
@@ -173,11 +258,14 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
   const Ktrue = Math.max(1, Math.min(Math.round(num(params, 'topK', 8, 1, 64)), Etrue));
   const E = Math.min(Etrue, kit.low ? 32 : 64);
   const K = Etrue > E ? Math.max(1, Math.round((Ktrue * E) / Etrue)) : Ktrue;
-  const S = Math.max(0, Math.min(Math.round(num(params, 'numShared', 1, 0, 16)), 4));
+  const S = Math.max(0, Math.min(Math.round(num(params, 'numShared', 1, 0, 16)), 8));
+  const fs = clamp(Math.sqrt(num(params, 'expertDim', 1408, 64, 65536) / 1408), 0.72, 1.32);
+  const denseLayers = Math.max(0, Math.round(num(params, 'denseLayers', 1, 0, 64)));
+  const nodeLimit = Math.max(0, Math.round(num(params, 'nodeLimit', 0, 0, 64)));
+  const ep = Math.max(1, Math.round(ctx.sim?.context.parallel?.ep ?? num(ctx.config.slots.parallelism?.params, 'ep', 1, 1, 4096)));
 
   const PW = 5.8, PD = 3.8;
-  const base = plinth(kit, PW, 0.5, PD, FLOOR_Y, CLAY.bone, 0.2, 'moe-plinth');
-  kit.root.add(base);
+  kit.root.add(plinth(kit, PW, 0.5, PD, FLOOR_Y, CLAY.bone, 0.2, 'moe-plinth'));
   const y0 = FLOOR_Y + 0.5;
   // Terraces: rows step up towards the back so every row stays visible from a low camera.
   const rows = Math.max(1, Math.min(4, Math.round(Math.sqrt(E / 4))));
@@ -186,8 +274,7 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
   const rowD = (zFront - zBack) / rows;
   const STEP = 0.24;
   const terraceH = (r: number) => 0.18 + r * STEP;
-  const terraceMat = instanceClay(kit, { roughness: 0.85 });
-  const terraces = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.12), terraceMat, rows, 'terraces');
+  const terraces = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.12), instanceClay(kit, { roughness: 0.85 }), rows, 'terraces');
   for (let r = 0; r < rows; r++) {
     const h = terraceH(r);
     setTRS(terraces, r, 0, y0 + h / 2, zFront - (r + 0.5) * rowD, 0, 0, 0, TW, h, rowD * 0.98);
@@ -196,47 +283,102 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
   commit(terraces, true);
   kit.root.add(terraces);
 
-  const pitch = Math.min(0.62, TW / cols);
-  const br = Math.min(0.2, pitch * 0.34, rowD * 0.3);
+  // Islands: EP ranks (or nodes for node-limited routing) as vertical strips of columns with gaps.
+  const G = ep > 1 || nodeLimit > 0 ? Math.max(1, Math.min(8, cols, ep > 1 ? ep : nodeLimit * 2)) : 1;
+  const GAP = G > 1 ? 0.2 : 0;
+  const pitch = Math.min(0.62, (TW - 0.2 - (G - 1) * GAP) / cols);
+  const br = Math.min(0.2, pitch * 0.34, rowD * 0.3) * fs;
   const bh = br * 2.6;
   const pods = instanced(kit, beanGeo(kit, br, bh), instanceClay(kit, { roughness: 0.7 }), E, 'expert-pods');
   const px = new Float32Array(E), py = new Float32Array(E), pz = new Float32Array(E);
+  const island = new Int32Array(E);
+  const colIsland = (c: number) => Math.min(G - 1, Math.floor((c * G) / cols));
   for (let i = 0; i < E; i++) {
     const r = Math.floor(i / cols), c = i % cols;
-    const inRow = r === rows - 1 ? E - r * cols : cols;
-    px[i] = (c - (inRow - 1) / 2) * pitch;
+    island[i] = colIsland(c);
+    px[i] = (c - (cols - 1) / 2) * pitch + (island[i] - (G - 1) / 2) * GAP;
     py[i] = y0 + terraceH(r);
     pz[i] = zFront - (r + 0.5) * rowD;
     setTRS(pods, i, px[i], py[i], pz[i]);
   }
   commit(pods);
   kit.root.add(pods);
+  if (G > 1) {
+    // A darker bone tile under each island strip on every terrace.
+    const tiles = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.1), clayMat(kit, CLAY.bone, { roughness: 0.85 }), G * rows, 'expert-islands');
+    const per = cols / G;
+    for (let g = 0; g < G; g++) {
+      const c0 = Math.ceil(g * per - 1e-9), c1 = Math.ceil((g + 1) * per - 1e-9) - 1;
+      const x0 = (c0 - (cols - 1) / 2) * pitch + (g - (G - 1) / 2) * GAP, x1 = (c1 - (cols - 1) / 2) * pitch + (g - (G - 1) / 2) * GAP;
+      for (let r = 0; r < rows; r++)
+        setTRS(tiles, g * rows + r, (x0 + x1) / 2, y0 + terraceH(r) + 0.012, zFront - (r + 0.5) * rowD, 0, 0, 0, Math.max(pitch * 0.8, x1 - x0 + pitch * 0.9), 0.03, rowD * 0.86);
+    }
+    commit(tiles);
+    kit.root.add(tiles);
+  }
 
-  // Router puck with a token ball on the front ledge; shared experts flank it.
-  const router = clayMesh(kit, puckGeo(kit, 0.42, 0.22), CLAY.navy, { roughness: 0.7 }, 'router');
-  router.position.set(0, y0 + 0.11, 1.15);
-  const token = clayMesh(kit, ballGeo(kit, 0.17), CLAY.cream, { roughness: 0.6 }, 'router-token');
-  kit.root.add(router, token);
+  // Router (navy) and combine (gold) pucks on the front ledge; shared experts flank them.
+  const ZL = 1.15;
+  const router = clayMesh(kit, puckGeo(kit, 0.36, 0.22), CLAY.navy, { roughness: 0.7 }, 'router');
+  router.position.set(-0.45, y0 + 0.11, ZL);
+  const combine = clayMesh(kit, puckGeo(kit, 0.36, 0.22), theme.accent.gold, { roughness: 0.7 }, 'combine-puck');
+  combine.position.set(0.45, y0 + 0.11, ZL);
+  const token = clayMesh(kit, ballGeo(kit, 0.15), CLAY.cream, { roughness: 0.6 }, 'router-token');
+  kit.root.add(router, combine, token);
+  let shared: InstancedMesh | null = null;
+  const sx = new Float32Array(S), sz = new Float32Array(S);
   if (S > 0) {
-    const shared = instanced(kit, beanGeo(kit, 0.24, 0.95), clayMat(kit, theme.slot.ffn, { roughness: 0.7 }), S, 'shared-experts');
+    shared = instanced(kit, beanGeo(kit, 0.22, 0.85), clayMat(kit, theme.slot.ffn, { roughness: 0.7 }), S, 'shared-experts');
     for (let s = 0; s < S; s++) {
-      const side = s % 2 === 0 ? 1 : -1;
-      setTRS(shared, s, side * (0.95 + Math.floor(s / 2) * 0.6), y0, 1.15);
+      const row = Math.floor(s / 4), j = s % 4;
+      const side = j % 2 === 0 ? 1 : -1;
+      sx[s] = side * (1.25 + Math.floor(j / 2) * 0.58);
+      sz[s] = row === 0 ? ZL : ZL + 0.5;
+      setTRS(shared, s, sx[s], y0, sz[s]);
     }
     commit(shared);
     kit.root.add(shared);
   }
+  if (denseLayers > 0) {
+    // Leading dense layers: a mini coral slab stack (one slab per layer, up to 4) front-left.
+    const nd = Math.min(4, denseLayers);
+    const badge = instanced(kit, roundedBoxGeo(kit, 0.5, 0.12, 0.42, 0.05), clayMat(kit, theme.slot.ffn, { roughness: 0.75 }), nd, 'dense-layers-badge');
+    for (let i = 0; i < nd; i++) setTRS(badge, i, -2.45, y0 + 0.07 + i * 0.15, 1.55);
+    commit(badge);
+    kit.root.add(badge);
+  }
+
+  // Dispatch beads: one per routed slot.
+  const beads = instanced(kit, ballGeo(kit, 0.075), clayMat(kit, CLAY.cream, { roughness: 0.55 }), K, 'dispatch-beads');
+  kit.root.add(beads);
+  const R0 = new Vector3(router.position.x, y0 + 0.3, ZL), C0 = new Vector3(combine.position.x, y0 + 0.3, ZL);
+  const ctl = new Vector3(), pod = new Vector3(), p = new Vector3();
 
   const idle = new Color(CLAY_IDLE), on = new Color(theme.accent.gold), tmp = new Color();
   const target = new Float32Array(E);
   const level = new Float32Array(E);
   const scratch = new Int32Array(E);
-  const picked = new Int32Array(K);
+  const picked = new Int32Array(Math.max(K, E));
+  const gScratch = new Int32Array(G), gPicked = new Int32Array(G);
+  const allowed = new Uint8Array(G);
+  const cand = new Int32Array(E);
+  let nPicked = 0;
   let tick = -1;
+  const L = nodeLimit > 0 ? Math.min(nodeLimit, G) : G;
   const repick = (seed: number) => {
     target.fill(0);
-    const n = pickK(E, K, seed, scratch, picked);
-    for (let i = 0; i < n; i++) target[picked[i]] = 1;
+    allowed.fill(L >= G ? 1 : 0);
+    if (L < G) {
+      const ng = pickK(G, L, seed ^ 0x9e37, gScratch, gPicked);
+      for (let i = 0; i < ng; i++) allowed[gPicked[i]] = 1;
+    }
+    let nc = 0;
+    for (let e = 0; e < E; e++) if (allowed[island[e]]) cand[nc++] = e;
+    nPicked = pickK(nc, K, seed, scratch, picked);
+    for (let i = 0; i < nPicked; i++) {
+      picked[i] = cand[picked[i]];
+      target[picked[i]] = 1;
+    }
   };
   const paint = () => {
     for (let i = 0; i < E; i++) {
@@ -253,18 +395,50 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
     radius: 3.2,
     halo: { radius: 3.4, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
-      const sub = a.phase === 'forward' ? Math.min(2, Math.floor(a.phaseT * 3)) : -1;
+      const fwd = a.phase === 'forward', bwd = a.phase === 'backward';
+      const sub = fwd ? Math.min(2, Math.floor(a.phaseT * 3)) : -1;
       const nt = a.stepIndex * 4 + (sub < 0 ? 3 : sub);
-      if ((a.phase === 'forward' && nt !== tick) || a.stepChanged) {
+      if ((fwd && nt !== tick) || a.stepChanged) {
         tick = nt;
-        if (a.phase === 'forward' || tick < 0) repick(nt * 2654435761);
+        if (fwd || tick < 0) repick(nt * 2654435761);
       }
       const k = Math.min(1, a.dt * 6);
       for (let i = 0; i < E; i++) level[i] += (target[i] - level[i]) * k;
       paint();
+      // Beads: within each third of forward, router → experts in the first half, experts → combine in
+      // the second; backward runs the same path in reverse (combine → experts → router).
+      const u = fwd || bwd ? (a.phaseT * 3) % 1 : 0;
+      const live = fwd || bwd;
+      const first = u < 0.5;
+      const hu = first ? u * 2 : (u - 0.5) * 2;
+      for (let i = 0; i < K; i++) {
+        if (!live || i >= nPicked) {
+          setTRS(beads, i, R0.x, R0.y - 0.2, R0.z, 0, 0, 0, 0.001);
+          continue;
+        }
+        const e = picked[i];
+        pod.set(px[e], py[e] + bh * 1.45 + 0.35, pz[e]);
+        const t = clamp01(hu * 1.2 - (i / Math.max(1, K)) * 0.2);
+        // Forward: R0 → pod, then pod → C0. Backward: C0 → pod, then pod → R0.
+        const from = fwd ? (first ? R0 : pod) : first ? C0 : pod;
+        const to = fwd ? (first ? pod : C0) : first ? pod : R0;
+        ctl.copy(from).add(to).multiplyScalar(0.5);
+        ctl.y += 0.8 + from.distanceTo(to) * 0.25;
+        bezier(p, from, ctl, to, t);
+        setTRS(beads, i, p.x, p.y, p.z);
+      }
+      commit(beads);
+      // The combine puck swells as the beads land in it; shared experts pulse on every forward.
+      const land = fwd && !first ? gaussBump(1 - hu, 20) : 0;
+      combine.scale.set(1 + 0.12 * land, 1 + 0.3 * land, 1 + 0.12 * land);
+      if (shared) {
+        const pulse = fwd ? Math.sin(Math.PI * ((a.phaseT * 3) % 1)) * (0.3 + 0.7 * a.activity) : 0;
+        for (let s = 0; s < S; s++) setTRS(shared, s, sx[s], y0, sz[s], 0, 0, 0, 1 + 0.06 * pulse, 1 + 0.22 * pulse, 1 + 0.06 * pulse);
+        commit(shared);
+      }
       // The routed token bobs on the router; it hops on each re-pick.
-      const hop = a.phase === 'forward' ? Math.abs(Math.sin(a.phaseT * Math.PI * 3)) : 0.15 * Math.abs(Math.sin(a.t * 2));
-      token.position.set(0, y0 + 0.22 + 0.17 + hop * 0.35 * (0.3 + 0.7 * a.activity), 1.15);
+      const hop = fwd ? Math.abs(Math.sin(a.phaseT * Math.PI * 3)) : 0.15 * Math.abs(Math.sin(a.t * 2));
+      token.position.set(router.position.x, y0 + 0.22 + 0.15 + hop * 0.35 * (0.3 + 0.7 * a.activity), ZL);
     },
   });
 }

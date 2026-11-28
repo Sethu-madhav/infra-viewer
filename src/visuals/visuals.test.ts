@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Box3, BufferGeometry, Color, InstancedMesh, Material, Mesh, MeshBasicMaterial, Object3D, Points, ShaderMaterial, LineSegments } from 'three';
+import { Box3, BufferGeometry, Color, InstancedMesh, Material, Matrix4, Mesh, MeshBasicMaterial, Object3D, Points, ShaderMaterial, LineSegments, Vector3 } from 'three';
 import type {
   AcceleratorSpec,
   ArchConfig,
@@ -21,6 +21,8 @@ import { createKit, finishKit, type Anim } from './lib/kit';
 import { clayMat } from './lib/materials';
 import { instanceClay } from './lib/clay';
 import { GHOST_COLOR } from './lib/heat';
+import { NORM_SPINE_X } from './lib/normSites';
+import { SPINE_X } from '@/scene/views';
 
 type Factory = (params: Params, theme: Theme, ctx: VisualBuildContext, spec?: unknown) => VisualHandle;
 type VisualModule = Record<string, unknown>;
@@ -232,14 +234,16 @@ describe('procedural visuals', () => {
       h.dispose();
       return { rings, qk };
     };
-    expect(count({ placement: 'pre', qkNorm: false })).toEqual({ rings: 2, qk: false });
-    expect(count({ placement: 'sandwich', qkNorm: true })).toEqual({ rings: 4, qk: true });
+    // Pre and sandwich add the final norm before the LM head; post hugs the spine with no final norm.
+    expect(count({ placement: 'pre', qkNorm: false })).toEqual({ rings: 3, qk: false });
+    expect(count({ placement: 'sandwich', qkNorm: true })).toEqual({ rings: 5, qk: true });
+    expect(count({ placement: 'post', qkNorm: false })).toEqual({ rings: 2, qk: false });
   });
 
-  it('micro visuals exist for posenc / attention / kernel / ffn', () => {
+  it('micro visuals exist for embedding / posenc / norm / attention / kernel / ffn', () => {
     for (const [path, mod] of entries) {
       const slot = path.split('/')[2];
-      if (['posenc', 'attention', 'kernel', 'ffn'].includes(slot)) expect(typeof mod.createMicroVisual, path).toBe('function');
+      if (['embedding', 'posenc', 'norm', 'attention', 'kernel', 'ffn'].includes(slot)) expect(typeof mod.createMicroVisual, path).toBe('function');
     }
   });
 
@@ -421,25 +425,28 @@ describe('shared animation clock', () => {
   });
 });
 
+/* ───────────────────────── Behaviour probes ───────────────────────── */
+
+const fn = (part: string, name: 'createVisual' | 'createMicroVisual') => entries.find(([p]) => p.includes(part))![1][name] as Factory;
+/** Builds, reads what `read` wants, then runs the full finite / dispose check. */
+function probe<T>(f: Factory, p: Params, ctx: VisualBuildContext, label: string, read: (h: VisualHandle) => T): T {
+  const h = f(p, THEME, ctx);
+  const out = read(h);
+  if (ctx.view === 'micro') {
+    h.object.updateMatrixWorld(true);
+    expect(new Box3().setFromObject(h.object).min.y, `${label}: micro floor`).toBeGreaterThanOrEqual(-5.0 - 1e-3);
+  }
+  check(h, label);
+  return out;
+}
+const has = (name: string) => (h: VisualHandle) => !!h.object.getObjectByName(name);
+const colorOf = (h: VisualHandle, name: string) => ((h.object.getObjectByName(name) as Mesh).material as MeshBasicMaterial).color.clone();
+const matrices = (name: string) => (h: VisualHandle) => Array.from((h.object.getObjectByName(name) as InstancedMesh).instanceMatrix.array);
+const countOf = (name: string) => (h: VisualHandle) => (h.object.getObjectByName(name) as InstancedMesh).count;
+
 /* ───────────────────────── Behaviour: attention, posenc and attention kernels ───────────────────────── */
 
 describe('attention / posenc / kernel behaviour', () => {
-  const fn = (part: string, name: 'createVisual' | 'createMicroVisual') => entries.find(([p]) => p.includes(part))![1][name] as Factory;
-  /** Builds, reads what `read` wants, then runs the full finite / dispose check. */
-  function probe<T>(f: Factory, p: Params, ctx: VisualBuildContext, label: string, read: (h: VisualHandle) => T): T {
-    const h = f(p, THEME, ctx);
-    const out = read(h);
-    if (ctx.view === 'micro') {
-      h.object.updateMatrixWorld(true);
-      expect(new Box3().setFromObject(h.object).min.y, `${label}: micro floor`).toBeGreaterThanOrEqual(-5.0 - 1e-3);
-    }
-    check(h, label);
-    return out;
-  }
-  const has = (name: string) => (h: VisualHandle) => !!h.object.getObjectByName(name);
-  const colorOf = (h: VisualHandle, name: string) => ((h.object.getObjectByName(name) as Mesh).material as MeshBasicMaterial).color.clone();
-  const matrices = (name: string) => (h: VisualHandle) => Array.from((h.object.getObjectByName(name) as InstancedMesh).instanceMatrix.array);
-  const countOf = (name: string) => (h: VisualHandle) => (h.object.getObjectByName(name) as InstancedMesh).count;
   /** An FP8-capable Blackwell part running an FP8 (or BF16) precision recipe. */
   const B200_FP8: AcceleratorSpec = { ...ACCELS[1], peakTflops: { bf16: 2250, fp8: 4500 } };
   const simDtype = (acc: AcceleratorSpec, dtype: 'fp8' | 'bf16') => {
@@ -545,5 +552,227 @@ describe('attention / posenc / kernel behaviour', () => {
       expect(near(over, new Color(THEME.accent.coral))).toBe(true);
       expect(near(fits, new Color(CLAY.navy))).toBe(true);
     }
+  });
+});
+
+/* ───────────────────────── Behaviour: FFN / MoE, embedding and normalisation ───────────────────────── */
+
+describe('ffn / embedding / norm behaviour', () => {
+  /** Steps a handle `n` frames in `phase` (playing) and returns it for reading. */
+  const run = (h: VisualHandle, phase: TrainingPhase, n: number, from = 0) => {
+    const f = frame();
+    for (let i = 0; i < n; i++) {
+      f.time += f.dt;
+      f.phase = phase;
+      f.phaseT = Math.min(1, (from + i) / Math.max(1, n));
+      h.update?.(f);
+    }
+    return h;
+  };
+  /** Instance `i`'s world-axis scale (column lengths) of a named InstancedMesh. */
+  const scaleAt = (h: VisualHandle, name: string, i: number) => {
+    const im = h.object.getObjectByName(name) as InstancedMesh;
+    const m = new Matrix4();
+    im.getMatrixAt(i, m);
+    return new Vector3(new Vector3().setFromMatrixColumn(m, 0).length(), new Vector3().setFromMatrixColumn(m, 1).length(), new Vector3().setFromMatrixColumn(m, 2).length());
+  };
+  const posAt = (h: VisualHandle, name: string, i: number) => {
+    const im = h.object.getObjectByName(name) as InstancedMesh;
+    const m = new Matrix4();
+    im.getMatrixAt(i, m);
+    return new Vector3().setFromMatrixPosition(m);
+  };
+  const ffnCtx = (view: ZoomLevel) => ctxFor('ffn', view, 'high');
+
+  it('gated FFNs stand as w-up / w-gate towers under a w-down bridge; slab count follows ffnDim', () => {
+    for (const id of ['swiglu', 'geglu']) {
+      const f = fn(`ffn/${id}.visual`, 'createVisual');
+      for (const name of ['w-up', 'w-gate', 'w-down', 'act-curve', 'token']) expect(probe(f, {}, ffnCtx('layer'), `${id} ${name}`, has(name)), `${id} ${name}`).toBe(true);
+      const narrow = probe(f, { ffnDim: 4096 }, ffnCtx('layer'), `${id} narrow`, countOf('w-up'));
+      const wide = probe(f, { ffnDim: 40960 }, ffnCtx('layer'), `${id} wide`, countOf('w-gate'));
+      expect(narrow).toBe(2);
+      expect(wide).toBe(10);
+      expect(probe(f, {}, ffnCtx('layer'), `${id} no single stack`, has('ffn-width-slabs'))).toBe(false);
+    }
+  });
+
+  it('plain MLP: one stack, ReLU kink or GELU curve, gold bias collar and bias bars toggle', () => {
+    const f = fn('ffn/relu-mlp.visual', 'createVisual');
+    const micro = fn('ffn/relu-mlp.visual', 'createMicroVisual');
+    expect(probe(f, {}, ffnCtx('layer'), 'mlp stack', has('ffn-width-slabs'))).toBe(true);
+    expect(probe(f, {}, ffnCtx('layer'), 'mlp no gate', has('w-gate'))).toBe(false);
+    expect(probe(f, { activation: 'relu' }, ffnCtx('layer'), 'mlp relu', has('relu-kink'))).toBe(true);
+    expect(probe(f, { activation: 'gelu' }, ffnCtx('layer'), 'mlp gelu', has('gelu-curve'))).toBe(true);
+    expect(probe(f, { activation: 'gelu' }, ffnCtx('layer'), 'mlp gelu no kink', has('relu-kink'))).toBe(false);
+    for (const [view, g] of [['layer', f], ['micro', micro]] as const) {
+      expect(probe(g, { bias: true }, ffnCtx(view), `mlp ${view} bias`, has('ffn-bias'))).toBe(true);
+      expect(probe(g, { bias: false }, ffnCtx(view), `mlp ${view} no bias`, has('ffn-bias'))).toBe(false);
+    }
+    expect(probe(micro, {}, ffnCtx('micro'), 'mlp micro single up shelf', has('gate'))).toBe(false);
+  });
+
+  it('FFN micro: hidden shelves widen with ffnDim; gated micros send two balls per unit', () => {
+    const swiglu = fn('ffn/swiglu.visual', 'createMicroVisual');
+    const narrow = probe(swiglu, { ffnDim: 4096 }, ffnCtx('micro'), 'swiglu micro narrow', countOf('up'));
+    const wide = probe(swiglu, { ffnDim: 16384 }, ffnCtx('micro'), 'swiglu micro wide', countOf('up'));
+    expect(wide).toBeGreaterThan(narrow);
+    expect(probe(swiglu, { ffnDim: 16384 }, ffnCtx('micro'), 'swiglu balls', countOf('product-balls'))).toBe(2 * wide);
+    expect(probe(swiglu, {}, ffnCtx('micro'), 'swiglu gate row', has('gate'))).toBe(true);
+  });
+
+  it('MoE: dispatch beads and combine puck, up to 8 shared experts, islands and the dense badge', () => {
+    const f = fn('ffn/moe.visual', 'createVisual');
+    expect(probe(f, { numExperts: 64, topK: 6 }, ffnCtx('layer'), 'moe beads', countOf('dispatch-beads'))).toBe(6);
+    expect(probe(f, {}, ffnCtx('layer'), 'moe combine', has('combine-puck'))).toBe(true);
+    expect(probe(f, { numShared: 8 }, ffnCtx('layer'), 'moe shared 8', countOf('shared-experts'))).toBe(8);
+    expect(probe(f, { numShared: 0 }, ffnCtx('layer'), 'moe shared 0', has('shared-experts'))).toBe(false);
+    expect(probe(f, { nodeLimit: 2 }, ffnCtx('layer'), 'moe islands', has('expert-islands'))).toBe(true);
+    expect(probe(f, {}, ffnCtx('layer'), 'moe no islands', has('expert-islands'))).toBe(false);
+    expect(probe(f, { denseLayers: 3 }, ffnCtx('layer'), 'moe dense badge', has('dense-layers-badge'))).toBe(true);
+    expect(probe(f, { denseLayers: 0 }, ffnCtx('layer'), 'moe no dense badge', has('dense-layers-badge'))).toBe(false);
+    // Beads leave the router in the first half of a forward third and are mid-arc (raised) by its middle.
+    const mid = probe(f, { numExperts: 64, topK: 4 }, ffnCtx('layer'), 'moe beads move', (h) => {
+      const f0 = { ...frame(), phase: 'forward' as const, phaseT: 0.08 };
+      h.update?.(f0);
+      return posAt(h, 'dispatch-beads', 0).y;
+    });
+    expect(mid).toBeGreaterThan(-2.5 + 0.5 + 0.3);
+    // Bigger experts → bigger beans.
+    const bean = (expertDim: number) => probe(f, { expertDim }, ffnCtx('layer'), `moe f_e ${expertDim}`, (h) => {
+      const g = (h.object.getObjectByName('expert-pods') as InstancedMesh).geometry;
+      g.computeBoundingBox();
+      return g.boundingBox!.max.y;
+    });
+    expect(bean(4096)).toBeGreaterThan(bean(512));
+  });
+
+  it('MoE micro: K scales with E, shared columns pop, hot experts overflow a tight capacity', () => {
+    const f = fn('ffn/moe.visual', 'createMicroVisual');
+    // 256 experts squeezed onto 24 columns: top-8 scales to round(8·24/256) = 1 slot per token.
+    expect(probe(f, { numExperts: 256, topK: 8 }, ffnCtx('micro'), 'moe micro E256', (h) => (h.object.getObjectByName('expert-load') as InstancedMesh).instanceMatrix.count)).toBe(12);
+    expect(probe(f, { numShared: 2 }, ffnCtx('micro'), 'moe micro shared', countOf('shared-columns'))).toBe(24);
+    expect(probe(f, { numShared: 0 }, ffnCtx('micro'), 'moe micro no shared', has('shared-columns'))).toBe(false);
+    const coral = new Color(THEME.accent.coral);
+    const overflow = (capacityFactor: number) =>
+      probe(f, { numExperts: 24, topK: 4, capacityFactor }, ffnCtx('micro'), `moe micro C=${capacityFactor}`, (h) => {
+        const im = h.object.getObjectByName('routing-matrix') as InstancedMesh;
+        const c = new Color();
+        let n = 0;
+        for (let i = 0; i < im.count; i++) {
+          im.getColorAt(i, c);
+          if (near(c, coral)) n++;
+        }
+        return n;
+      });
+    expect(overflow(1.0)).toBeGreaterThan(0);
+    expect(overflow(8)).toBe(0);
+  });
+
+  it('embedding: logit bars spike at the loss, the tie rod runs behind the layer, sheets follow vocab', () => {
+    const f = fn('embedding/embedding.visual', 'createVisual');
+    const ctx = () => ctxFor('embedding', 'layer', 'high');
+    const heights = (phase: TrainingPhase) =>
+      probe(f, {}, ctx(), `logits ${phase}`, (h) => {
+        run(h, phase, 90);
+        return Array.from({ length: 12 }, (_, i) => scaleAt(h, 'logit-bars', i).y);
+      });
+    const loss = heights('loss').sort((a, b) => b - a);
+    expect(loss[0]).toBeGreaterThan(0.8);
+    expect(loss[1]).toBeLessThan(0.2);
+    expect(Math.max(...heights('forward'))).toBeLessThan(0.5);
+    // Everything stays under the top of the layer (layerTopY − embeddingY in local space).
+    const top = probe(f, {}, ctx(), 'logits under top', (h) => {
+      run(h, 'loss', 90);
+      h.object.updateMatrixWorld(true);
+      return new Box3().setFromObject(h.object.getObjectByName('logit-bars')!).max.y;
+    });
+    expect(top).toBeLessThanOrEqual(LAYER_ANCHORS.layerTopY - LAYER_ANCHORS.embeddingY);
+    const rodZ = probe(f, { tied: true }, ctx(), 'tied rod', (h) => {
+      h.object.updateMatrixWorld(true);
+      return new Box3().setFromObject(h.object.getObjectByName('tied-rod')!).max.z;
+    });
+    expect(rodZ).toBeLessThan(-0.8);
+    expect(probe(f, { tied: false }, ctx(), 'untied', has('tied-rod'))).toBe(false);
+    expect(probe(f, { vocabSize: 1024 }, ctx(), 'vocab 1k', countOf('vocab-sheets'))).toBe(2);
+    expect(probe(f, { vocabSize: 1_000_000 }, ctx(), 'vocab 1M', countOf('vocab-sheets'))).toBe(5);
+    // Biggest vocab: the LM-head fan tops out where it did before this pass (~21.54 local; layerTopY − embeddingY = 21).
+    const topAt1M = probe(f, { vocabSize: 1_000_000, tied: true }, ctx(), 'vocab 1M top', (h) => {
+      h.object.updateMatrixWorld(true);
+      const b = new Box3();
+      h.object.traverse((o) => { if ((o as { isMesh?: boolean }).isMesh && o.name !== 'selection-halo') b.expandByObject(o, true); });
+      return b.max.y;
+    });
+    expect(topAt1M).toBeLessThan(21.6);
+  });
+
+  it('embedding micro: lookup and LM-head tables, tied bridge only when tied', () => {
+    const f = fn('embedding/embedding.visual', 'createMicroVisual');
+    const ctx = () => ctxFor('embedding', 'micro', 'high');
+    for (const name of ['embed-table', 'lm-table', 'softmax-bars', 'embed-vector', 'token-ids']) expect(probe(f, {}, ctx(), `embed micro ${name}`, has(name)), name).toBe(true);
+    expect(probe(f, { tied: true }, ctx(), 'embed micro tied', has('tied-bridge'))).toBe(true);
+    expect(probe(f, { tied: false }, ctx(), 'embed micro untied', has('tied-bridge'))).toBe(false);
+    expect(probe(f, { vocabSize: 1_000_000 }, ctx(), 'embed micro big vocab', countOf('softmax-bars'))).toBeGreaterThan(probe(f, { vocabSize: 2048 }, ctx(), 'embed micro small vocab', countOf('softmax-bars')));
+  });
+
+  it('norm sites: post collars hug the residual spine, final norm only with pre / sandwich', () => {
+    expect(NORM_SPINE_X).toBe(SPINE_X);
+    for (const id of ['rmsnorm', 'layernorm']) {
+      const f = fn(`norm/${id}.visual`, 'createVisual');
+      const ctx = () => ctxFor('norm', 'layer', 'high');
+      const xs = probe(f, { placement: 'post' }, ctx(), `${id} post`, (h) => [0, 1].map((i) => posAt(h, 'norm-rings', i)));
+      for (const p of xs) expect(p.x).toBeCloseTo(SPINE_X, 5);
+      [LAYER_ANCHORS.residual1Y, LAYER_ANCHORS.residual2Y].forEach((y, i) => expect(Math.abs(xs[i].y - (y + 0.52))).toBeLessThan(0.05));
+      expect(probe(f, { placement: 'post' }, ctx(), `${id} post no final`, has('final-norm'))).toBe(false);
+      expect(probe(f, { placement: 'pre' }, ctx(), `${id} pre final`, has('final-norm'))).toBe(true);
+      expect(probe(f, { placement: 'sandwich' }, ctx(), `${id} sandwich final`, has('final-norm'))).toBe(true);
+      expect(probe(f, { placement: 'sandwich' }, ctx(), `${id} sandwich collars`, countOf('norm-rings'))).toBe(4);
+    }
+    const dyt = fn('norm/dyt.visual', 'createVisual');
+    expect(probe(dyt, { placement: 'post' }, ctxFor('norm', 'layer', 'high'), 'dyt post', has('final-norm'))).toBe(false);
+    expect(probe(dyt, { placement: 'pre' }, ctxFor('norm', 'layer', 'high'), 'dyt pre', has('final-norm'))).toBe(true);
+  });
+
+  it('QK-norm rings follow the norm: one ball (RMS), stepped pair (Layer), no ball (DyT)', () => {
+    const ctx = () => ctxFor('norm', 'layer', 'high');
+    const p = { qkNorm: true };
+    expect(probe(fn('norm/rmsnorm.visual', 'createVisual'), p, ctx(), 'qk rms', countOf('qk-norm-balls'))).toBe(2);
+    expect(probe(fn('norm/layernorm.visual', 'createVisual'), p, ctx(), 'qk layer', countOf('qk-norm-balls'))).toBe(4);
+    expect(probe(fn('norm/layernorm.visual', 'createVisual'), p, ctx(), 'qk layer inner', has('qk-norm-inner'))).toBe(true);
+    expect(probe(fn('norm/dyt.visual', 'createVisual'), p, ctx(), 'qk dyt', has('qk-norm-balls'))).toBe(false);
+  });
+
+  it('DyT responds to α (squash saturates sooner) and each norm has its own micro instrument', () => {
+    const dyt = fn('norm/dyt.visual', 'createVisual');
+    const squash = (alpha: number) =>
+      probe(dyt, { alpha }, ctxFor('norm', 'layer', 'high'), `dyt α=${alpha}`, (h) => {
+        run(h, 'forward', 3);
+        return 1 - (h.object.getObjectByName('dyt-collar') as Mesh).scale.y;
+      });
+    expect(Math.abs(squash(4))).toBeGreaterThan(Math.abs(squash(0.1)) * 3);
+    const micro = (id: string) => fn(`norm/${id}.visual`, 'createMicroVisual');
+    const ctx = () => ctxFor('norm', 'micro', 'high');
+    expect(probe(micro('rmsnorm'), {}, ctx(), 'rms micro caliper', has('rms-caliper'))).toBe(true);
+    expect(probe(micro('rmsnorm'), {}, ctx(), 'rms micro no mean', has('mean-bar'))).toBe(false);
+    expect(probe(micro('layernorm'), {}, ctx(), 'ln micro mean', has('mean-bar'))).toBe(true);
+    expect(probe(micro('layernorm'), {}, ctx(), 'ln micro var', has('var-caliper'))).toBe(true);
+    expect(probe(micro('dyt'), {}, ctx(), 'dyt micro plates', has('tanh-plates'))).toBe(true);
+    expect(probe(micro('dyt'), {}, ctx(), 'dyt micro no mean', has('mean-bar'))).toBe(false);
+    for (const id of ['rmsnorm', 'layernorm', 'dyt']) {
+      expect(probe(micro(id), {}, ctx(), `${id} raw`, countOf('raw-x'))).toBe(16);
+      expect(probe(micro(id), {}, ctx(), `${id} out`, has('norm-y'))).toBe(true);
+    }
+    const curve = (alpha: number) =>
+      probe(micro('dyt'), { alpha }, ctx(), `dyt micro α=${alpha}`, (h) => {
+        const g = (h.object.getObjectByName('tanh-curve') as Mesh).geometry;
+        g.computeBoundingBox();
+        return g.boundingBox!.max.y - g.boundingBox!.min.y;
+      });
+    expect(curve(4)).toBeGreaterThan(curve(0.1));
+  });
+
+  it('new micros build at every quality and param variant within the micro floor', () => {
+    for (const part of ['embedding/embedding', 'norm/rmsnorm', 'norm/layernorm', 'norm/dyt', 'ffn/relu-mlp', 'ffn/moe'])
+      for (const quality of ['high', 'low'] as const)
+        PARAM_VARIANTS.forEach((p, i) => probe(fn(`${part}.visual`, 'createMicroVisual'), p, ctxFor(part.split('/')[0] as SlotId, 'micro', quality), `${part} micro [${i},${quality}]`, () => 0));
   });
 });

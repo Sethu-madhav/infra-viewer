@@ -33,10 +33,11 @@ export default defineModule({
   compatibility: (ctx, p) => denseFfnIssues(ctx, p.ffnDim),
   inspect: (p, ctx, r) => {
     const d = ctx.model.dModel;
+    const tp = ctx.parallel.tp;
     return {
       tensorIO: [
-        { label: 'Up', shape: `[B, L, ${d}] → [B, L, ${p.ffnDim}]` },
-        { label: 'Down', shape: `[B, L, ${p.ffnDim}] → [B, L, ${d}]` },
+        { label: 'Up', shape: `[B, L, ${d}] → [B, L, ${p.ffnDim / tp}]${tp > 1 ? ` (TP ${tp})` : ''}` },
+        { label: 'Down', shape: `[B, L, ${p.ffnDim / tp}] → [B, L, ${d}]` },
       ],
       equations: [p.activation === 'gelu' ? 'FFN(x) = GELU(x·W₁ + b₁)·W₂ + b₂' : 'FFN(x) = max(0, x·W₁ + b₁)·W₂ + b₂', `params = 2·d·d_ff${p.bias ? ' + d_ff + d' : ''}`],
       notes: ['Activations saved: input, pre-activation and post-activation (d + 2·d_ff per token).'],

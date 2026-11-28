@@ -11,18 +11,17 @@ src/modules/<slot>/<id>.module.ts   ← drop a file here, run `pnpm dev`, it app
 `src/core/registry.ts` globs `src/modules/**/*.module.ts`. The default export may be one module or
 an array of modules; the hardware and fabric slots use arrays built from data registries.
 
-## A complete module in 47 lines
+## A complete module in two small files
 
 [`src/modules/norm/dyt.module.ts`](src/modules/norm/dyt.module.ts) ships in the app as a worked
 example. It adds **Dynamic Tanh** (Zhu et al. 2025, *Transformers without Normalization*) to the
-Normalization slot: engine metrics, compatibility warnings, the inspect card, a cited paper and a
-custom animated 3D visual.
+Normalization slot: engine metrics, compatibility warnings, the inspect card, a cited paper, its own
+`α` parameter, and animated Layer and Micro-Kernel visuals.
 
 ```ts
-import { Mesh, TorusGeometry } from 'three';
 import { defineModule } from '@/core/defineModule';
-import { clayMat, createKit, finishKit, normSiteYs, qkNormRings } from '@/visuals/lib';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
+import { createMicroVisual, createVisual } from './dyt.visual';
 
 /** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
 export default defineModule({
@@ -38,35 +37,38 @@ export default defineModule({
     color: '#f472b6',                // must be unique within the slot (tested)
     order: 2,                        // position among siblings
   },
-  schema: NORM_SCHEMA, // same keys as RMSNorm/LayerNorm → placement & QK-Norm carry over on hot-swap
+  // Same keys as RMSNorm/LayerNorm → placement & QK-Norm carry over on hot-swap; α is DyT's own.
+  schema: {
+    ...NORM_SCHEMA,
+    alpha: { type: 'float', label: 'Init α (slope)', default: 0.5, min: 0.1, max: 4.0, step: 0.1 },
+  },
   computeMetrics: (ctx, p) => normMetrics(ctx, p, 2), // γ and β per channel (α is one scalar)
   compatibility: (ctx, p) => normIssues(ctx, p),
-  inspect: (p, ctx, r) => normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r),
-  createGeometry: (p, theme, ctx) => {
-    const kit = createKit(theme, ctx, 'dyt');
-    const ys = normSiteYs(p, ctx.anchors); // pre / post / sandwich, same sites as RMSNorm
-    const geo = kit.bag.add(new TorusGeometry(3.4, 0.06, 8, kit.seg(128, 64)));
-    geo.rotateX(Math.PI / 2);
-    const mat = clayMat(kit, theme.accent.magenta, { roughness: 0.7 });
-    const rings = ys.map((y) => {
-      const m = new Mesh(geo, mat);
-      m.position.y = y;
-      kit.root.add(m);
-      return m;
-    });
-    const qk = qkNormRings(kit, p, ctx.anchors, theme.accent.magenta); // only when qkNorm is on
-    return finishKit(kit, {
-      radius: 3.7,
-      halo: { radius: 3.85, y: ys[0] - 0.05, color: theme.accent.magenta },
-      // Rings squash with a tanh-shaped pulse: saturating, never normalising.
-      update: (a) => {
-        rings.forEach((m, i) => m.scale.setScalar(1 + 0.06 * Math.tanh(3 * Math.sin(a.t * 2 + i))));
-        qk?.update(a.t);
-      },
-    });
+  inspect: (p, ctx, r) => {
+    const info = normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r);
+    return { ...info, equations: [...info.equations, `α = ${p.alpha.toFixed(1)}   (init; one learnable scalar per layer)`] };
   },
+  createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
+  createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx), // optional close-up
 });
 ```
+
+The three.js code lives in the sibling [`dyt.visual.ts`](src/modules/norm/dyt.visual.ts), which
+delegates to `buildDyt` and `buildNormMicro` in
+[`src/visuals/builders/norm.ts`](src/visuals/builders/norm.ts):
+
+```ts
+export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildDyt(params, theme, ctx); // rose donuts at every normSites() collar, squashing along tanh(α·…)
+}
+export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return buildNormMicro(params, theme, ctx, 'dyt'); // raw channels → ±1 tanh plates → γ·tanh(α·x) + β
+}
+```
+
+`buildDyt` is about forty lines: `createKit`, one `TorusGeometry` per collar size from
+`normSites(params, ctx.anchors)`, `qkNormRings(…, 'dyt', alpha)`, and a `finishKit` whose
+`update(anim)` squashes each donut by `tanh(α·4·sin(anim.flow·2.2 + i))`.
 
 Save the file and Vite hot-reloads. DyT appears as a third pill next to RMS / LN in the sidebar and
 inspect card, the telemetry updates, A/B diff and share links work, and `pnpm test` adds it to the
@@ -80,7 +82,7 @@ inspect card, the telemetry updates, A/B diff and share links work, and `pnpm te
 | `schema` | ✓ | Typed params. `int`/`float` (with `min`/`max`/`step`, optional `scale: 'log'`, `unit`, `advanced`), `bool`, `enum`. The UI generates the controls, and `normalizeParams` clamps values from URLs and imports. |
 | `computeMetrics(ctx, params)` | ✓ | Returns a `MetricContribution`: what this module adds to the model. It must be pure and fast (< 0.1 ms). |
 | `createGeometry(params, theme, ctx)` | ✓ | Returns a `VisualHandle {object, update(frame), dispose(), radius}` for the Layer/Cluster views. |
-| `createMicroGeometry` | | Close-up kernel visual for the Micro-Kernel view (posenc / attention / kernel / ffn slots). |
+| `createMicroGeometry` | | Close-up kernel visual for the Micro-Kernel view (embedding / posenc / norm / attention / kernel / ffn slots). |
 | `compatibility(ctx, params)` | | `Issue[]` (`error` / `warning` / `info`). Shown in the sidebar and in `sim.issues`. |
 | `inspect(params, ctx, result)` | | Click-to-inspect card: tensor I/O shapes, equations, notes, stats. |
 
@@ -119,7 +121,7 @@ and the raw `config` for cross-slot checks.
 - Clay primitives (`src/visuals/lib/clay.ts`): `puckGeo`, `washerGeo`, `sectorGeo`, `roundedBoxGeo`, `beanGeo`, `ballGeo`, `slabFromShape`, `clayMesh`, `clayPipe`, `plinth`, `diorama`, plus animation helpers (`gaussBump`, `cosBump`, `wrap01`, `stepEase`, `phaseClay`).
 - `ClockIntegrator` (`lib/kit.ts`) applies the shared clock rules (playback speed × step rate while playing, flow held while paused) for animated parts built outside `finishKit`.
 - `instanced(kit, geo, mat, count, name)`, `setTRS`, `commit` draw repeated parts in one call.
-- `normSiteYs(params, anchors)` and `qkNormRings(kit, params, anchors, color)` place norm collars from the shared `placement` / `qkNorm` params, so every Normalization module follows the user's choice after a hot-swap.
+- `normSites(params, anchors)` returns the norm collar sites `{ x, y, rIn, rOutScale, name? }` from the shared `placement` param (pre: under each sub-block plus a `final-norm` before the LM head; sandwich: both sides plus the final norm; post: small collars on the residual spine above each ⊕, no final norm). `normSiteYs` is the y-only shorthand. `qkNormRings(kit, params, anchors, color, kind, alpha)` adds the Q/K rings when `qkNorm` is on, in the RMS / Layer / DyT style. Every Normalization module uses them, so the collars follow the user's choice after a hot-swap.
 - `ctx.anchors` (`LAYER_ANCHORS`) gives the y positions of the layer block (embedding −8, posenc −3.6, attention 0, FFN 7.4, …). `ctx.sim` holds the live `SimulationResult` if the geometry should reflect numbers.
 
 Larger modules split their visuals into a sibling `<id>.visual.ts` that delegates to

@@ -2,12 +2,12 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { buildGatedFfn } from '@/visuals/builders/ffn';
 import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 
-/** GeGLU: twin triangular wave-prisms (amber GELU gate) with ⊙ rungs into a Down crown. */
+/** GeGLU: coral W_up and teal W_gate slab towers under a ⊙ W_down bridge, with the true GELU curve plotted in front. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildGatedFfn(params, theme, ctx, 'geglu');
 }
 
 /** Micro: Up ⊙ GELU(Gate) elementwise product → Down. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return buildFfnMicro(params, theme, ctx, 'gelu');
+  return buildFfnMicro(params, theme, ctx, 'gelu', true);
 }
