@@ -6,30 +6,65 @@
 }
 
 /*
- * One system (tasteskill): palette "green-black-bone", Geist + Geist Mono, radius "sharp" (0; only dot glyphs are round).
- * The interface stays neutral; colour comes from the scene, module identity dots and data.
- * One accent (sage) for the primary action, focus, active state and side A. Side B is clay.
+ * Soft 3D. The 3D viewport is a flat stage of matte clay dioramas; the HUD around it is a plain
+ * grotesk UI (Geist + Geist Mono, weights 400–600) that stays out of the way:
+ * - Square corners everywhere (radius tokens are 0); only spheres are round.
+ * - Panels are docked to the window edges and tiled: a pale ground (#f0f0ee) with white cards,
+ *   one hairline (#d3d3ce) between tiles, ink #10181c. No heavy shadows; only cards that float
+ *   over the stage get a soft lift.
+ * - Headline figures are large (40px, tight tracking) with the unit small beside them.
+ * - Selection is ink: the selected chip, callout or segment turns into an ink card with white text.
+ *   The one solid ink button is Run. The green accent is for focus, sliders and side A; side B is clay.
+ * - Identity colour (modules, phases, bottlenecks) shows as small clay spheres (.lb-dot and the
+ *   sphere rule below): the raw clay colour, lit from the upper left like the scene.
  *
- * Themes: dark (default) and light, chosen by <html data-theme> (set before first paint in
- * index.html, toggled in the top bar). The 3D viewport is a dark stage in both themes, since its
- * glows are additive, so overlays drawn inside it (the in-stage selector group below) keep dark tokens.
- * Data colours (THEME hexes, module colours) pass through --tone-l / --tone-c: identity in dark,
- * darker and a little richer in light, so the same hue stays readable on a pale surface.
+ * Themes: light and dark, chosen by <html data-theme> (set before first paint in index.html,
+ * toggled in the timeline). Both share one layout and type; dark swaps in dark panels.
+ * The stage colour is a separate choice (src/ui/stage.ts). Overlays drawn inside the viewport
+ * (callouts, captions, tooltips, badges) follow the stage, not the HUD: Viewports sets
+ * `data-stage="light|dark"` and those overlays take the light or dark token set from it, so they
+ * are white callout cards on a pale stage and dark cards on the night stage in either HUD theme.
+ * Data colours drawn as marks (bars, swatches, roofline points) pass through --tone-l / --tone-c:
+ * identity in dark, a little darker and richer in light, so the hue holds on a pale surface.
  */
 :root {
+  --r-sm: 0;
+  --r-md: 0;
+  --r-lg: 0;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
+
+  --gap: 12px;
+  --top-h: 60px;
+  --tl-h: 68px;
+  --side-w: 316px;
+  --drawer-w: 344px;
+  /* Callout stems (scene labels, tooltips) and the inspect leader. */
+  --stem: 22px;
+}
+
+/*
+ * Colour tokens. Each set is declared on the root for the HUD theme and again on the in-viewport
+ * overlays for the stage tone, so one definition serves both. --line is derived from --ink in dark,
+ * which is why the whole set is re-declared (not inherited) where --ink changes.
+ */
+:root,
+.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
   --bg: #161c1a;
   --bg-deep: #0f1312;
-  --surface: #1a211f;
-  --surface-2: #212927;
-  --surface-3: #2a3431;
-  --ink: #e3e2da;
-  --ink-2: #b9bcb3;
+  --surface: #161c1a;
+  --surface-2: #1e2624;
+  --surface-3: #29322f;
+  --ink: #e9eeec;
+  --ink-2: #a6b0ad;
   --ink-3: #8e948d;
-  --line: color-mix(in srgb, var(--ink) 10%, transparent);
-  --line-2: color-mix(in srgb, var(--ink) 18%, transparent);
+  --line: color-mix(in srgb, var(--ink) 11%, transparent);
+  --line-2: color-mix(in srgb, var(--ink) 40%, transparent);
   --accent: #79cdb1;
   --accent-hover: #97d8c0;
-  --accent-ink: #161c1a;
+  --accent-ink: #10181c;
   --good: #71cc89;
   --bad: #e0675e;
   --warn: #dfac48;
@@ -38,76 +73,55 @@
   --side-b: #ef8860;
   --comm: #6799f8;
   --scrim: rgba(10, 13, 12, 0.6);
+  --shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.7);
+  --lift: 0 8px 20px -10px rgba(0, 0, 0, 0.7);
   --tone-l: 1;
   --tone-c: 1;
-
-  --r-sm: 0;
-  --r-md: 0;
-  --r-lg: 0;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --m-in: 150ms;
-  --m-out: 120ms;
-  --m-press: 90ms;
-  --shadow: 0 1px 0 rgba(0, 0, 0, 0.25), 0 10px 30px rgba(0, 0, 0, 0.35);
-
-  --gap: 12px;
-  --top-h: 52px;
-  --tl-h: 60px;
-  --side-w: 316px;
-  --drawer-w: 344px;
   color-scheme: dark;
+}
+
+:root[data-theme='light'],
+.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
+  --bg: #f0f0ee;
+  --bg-deep: #e6e6e2;
+  --surface: #f0f0ee;
+  --surface-2: #ffffff;
+  --surface-3: #e5e5e0;
+  --ink: #10181c;
+  /* 7.6:1 on the ground, 8.9:1 on white. */
+  --ink-2: #3f4f55;
+  /* 4.8:1 on the ground, 5.5:1 on white: the floor for small muted text. */
+  --ink-3: #5f6b70;
+  --line: #d3d3ce;
+  /* Boundaries of inputs and outlined buttons: 3:1 against the ground and white. */
+  --line-2: #878b87;
+  /* Sage deep enough for text and focus rings (5:1 on the ground). */
+  --accent: #0f745b;
+  --accent-hover: #0a5f4a;
+  --accent-ink: #ffffff;
+  --good: #187d3f;
+  --bad: #c53634;
+  --warn: #8a5c00;
+  --info: #047781;
+  --side-a: #0f745b;
+  /* Clay, darkened until it reads as text (5:1) and carries white text in a tag. */
+  --side-b: #a84a24;
+  --comm: #3263c3;
+  --scrim: rgba(16, 24, 28, 0.28);
+  --shadow: 0 16px 40px -18px rgba(16, 24, 28, 0.38);
+  --lift: 0 8px 20px -10px rgba(16, 24, 28, 0.42);
+  --tone-l: 0.82;
+  --tone-c: 1.12;
+  color-scheme: light;
+}
+
+.lb-viewports :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini) {
+  color: var(--ink);
 }
 
 /* Inline `--c` (module and data colours) → `--ct`, adjusted for the current theme. */
 [style*='--c:'] {
   --ct: oklch(from var(--c) calc(l * var(--tone-l)) calc(c * var(--tone-c)) h);
-}
-
-:root[data-theme='light'] {
-  --bg: #edf1ee;
-  --bg-deep: #e3e8e3;
-  --surface: #fafcfb;
-  --surface-2: #f1f5f1;
-  --surface-3: #e4e9e5;
-  --ink: #161c19;
-  --ink-2: #414a46;
-  --ink-3: #626c67;
-  --accent: #0f745b;
-  --accent-hover: #00624b;
-  --accent-ink: #fafcfb;
-  --good: #187d3f;
-  --bad: #c53634;
-  --warn: #9a6700;
-  --info: #047781;
-  --side-a: #0f745b;
-  --side-b: #b9562c;
-  --comm: #3263c3;
-  --scrim: rgba(22, 28, 25, 0.32);
-  --shadow: 0 1px 0 rgba(22, 28, 25, 0.06), 0 10px 30px rgba(22, 28, 25, 0.12);
-  --tone-l: 0.68;
-  --tone-c: 1.15;
-  color-scheme: light;
-}
-
-/* Overlays drawn inside the 3D viewport sit on the dark stage: keep dark tokens in both themes. */
-:root[data-theme='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-side-tag) {
-  --bg: #161c1a;
-  --surface: #1a211f;
-  --surface-2: #212927;
-  --surface-3: #2a3431;
-  --ink: #e3e2da;
-  --ink-2: #b9bcb3;
-  --ink-3: #8e948d;
-  /* --line is derived from --ink, so it must be re-derived here, where --ink changes. */
-  --line: color-mix(in srgb, var(--ink) 10%, transparent);
-  --line-2: color-mix(in srgb, var(--ink) 18%, transparent);
-  --accent: #79cdb1;
-  --side-a: #79cdb1;
-  --side-b: #ef8860;
-  --tone-l: 1;
-  --tone-c: 1;
-  color: var(--ink);
-  color-scheme: dark;
 }
 
 html,
@@ -161,6 +175,50 @@ button:disabled {
   font-weight: 500;
   color: var(--ink-3);
 }
+/* Two-digit mono index ("04") that pairs a callout or card with its tier in the sidebar. */
+.lb-index,
+.lb-callout-n {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ───────────── Clay spheres ───────────── */
+
+/*
+ * A small sphere in a data colour, lit from the upper left: lighter tint, the colour at 48%,
+ * a darker shade at the rim. The colour comes from --c (set inline on the element or an ancestor).
+ * Pseudo-elements can't go in :is(), hence the plain list.
+ */
+.lb-dot,
+.lb-chip::before,
+.lb-sev i,
+.lb-traffic-legend span::before,
+.lb-stage-label::before,
+.lb-side-btn::before,
+.lb-swatch::before,
+.lb-ghost-note::before,
+.lb-inspect-head h3::before {
+  --s: var(--c, var(--ink-3));
+  content: '';
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, color-mix(in srgb, var(--s), #fff 62%) 0, var(--s) 48%, color-mix(in srgb, var(--s), #181c34 34%) 100%);
+}
+.lb-dot {
+  width: 8px;
+  height: 8px;
+}
+.lb-logo {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, #d9f2e9 0, #79cdb1 50%, #4b8f7a 100%);
+}
 
 /* ───────────── Layout ───────────── */
 
@@ -190,46 +248,6 @@ button:disabled {
   pointer-events: none;
   box-shadow: inset 0 0 0 1px var(--line-2);
 }
-.lb-viewport-badge {
-  position: absolute;
-  left: 50%;
-  bottom: calc(var(--tl-h) + var(--gap) * 2 + 4px);
-  transform: translateX(-50%);
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 4px 12px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  font-size: 12px;
-  color: var(--ink-2);
-  white-space: nowrap;
-  z-index: 25;
-}
-.lb-viewport-badge b {
-  font-family: var(--font-mono);
-  font-weight: 500;
-}
-.lb-viewport-badge--a b {
-  color: var(--side-a);
-}
-.lb-viewport-badge--b b {
-  color: var(--side-b);
-}
-.lb-viewport-badge.is-active {
-  border-color: var(--line-2);
-  color: var(--ink);
-}
-.lb-ghost-note {
-  position: absolute;
-  right: 50%;
-  transform: translateX(50%);
-  top: calc(var(--top-h) + var(--gap) * 2 + 64px);
-  font-size: 12px;
-  color: var(--side-b);
-  pointer-events: none;
-}
 @media (max-width: 800px) {
   .lb-viewports.is-split {
     flex-direction: column;
@@ -250,40 +268,99 @@ button:disabled {
   pointer-events: auto;
 }
 
-/* ───────────── Panel surface (opaque, one hairline, no blur) ───────────── */
+/* ───────────── Surfaces ───────────── */
 
+/* A card that floats over the stage (diff banner, legends, toasts, dialogs, inspect card). */
 .lb-glass {
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow);
+  box-shadow: var(--lift);
+}
+/* Docked panels: the pale ground, flush to the window edge, one hairline toward the stage. */
+.lb-topbar.lb-glass,
+.lb-sidebar.lb-glass,
+.lb-drawer.lb-glass,
+.lb-timeline.lb-glass {
+  background: var(--surface);
+  border: 0;
+  box-shadow: none;
 }
 
 /* ───────────── Top bar ───────────── */
 
 .lb-topbar {
   position: absolute;
-  top: var(--gap);
-  left: var(--gap);
-  right: var(--gap);
+  top: 0;
+  left: 0;
+  right: 0;
   height: var(--top-h);
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 0 8px 0 14px;
+  gap: 24px;
+  padding: 0 12px 0 20px;
+}
+.lb-topbar.lb-glass {
+  border-bottom: 1px solid var(--line);
 }
 .lb-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
   color: var(--ink);
 }
 .lb-wordmark {
   font-weight: 500;
-  font-size: 15px;
-  letter-spacing: -0.015em;
+  font-size: 18px;
+  letter-spacing: -0.02em;
 }
+
+/* Zoom levels as text links with superscript counts; the current one is underlined. */
+.lb-zoomnav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-shrink: 0;
+}
+.lb-zoomnav button {
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  color: var(--ink-2);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 6px;
+  text-decoration-thickness: 1.5px;
+  transition:
+    color var(--m-out) var(--ease),
+    text-decoration-color var(--m-out) var(--ease);
+}
+.lb-zoomnav button:hover {
+  color: var(--ink);
+  text-decoration-color: var(--line-2);
+  transition-duration: var(--m-in);
+}
+.lb-zoomnav button[aria-current] {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+.lb-zoomnav sup {
+  font-size: 10.5px;
+  margin-left: 2px;
+  vertical-align: top;
+  position: relative;
+  top: -2px;
+  color: var(--ink-3);
+  letter-spacing: 0;
+}
+.lb-zoomnav button[aria-current] sup {
+  color: var(--ink-2);
+}
+
 .lb-topbar-mid {
   flex: 1;
   display: flex;
@@ -299,17 +376,21 @@ button:disabled {
   gap: 4px;
   flex-shrink: 0;
 }
+.lb-run {
+  margin-right: 6px;
+}
 .lb-divider {
   width: 1px;
   height: 20px;
   background: var(--line);
   margin: 0 6px;
+  flex-shrink: 0;
 }
 .lb-preset {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 34px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -329,52 +410,57 @@ button:disabled {
 
 /* ───────────── Buttons & inputs ───────────── */
 
+/* Outlined by default; the primary button is solid ink. */
 .lb-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: var(--r-md);
   border: 1px solid var(--line-2);
-  background: var(--surface-2);
+  background: transparent;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background var(--m-out) var(--ease),
     border-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease),
     transform var(--m-out) var(--ease);
 }
 .lb-btn--primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface-2);
+}
+.lb-btn--quiet {
+  border-color: transparent;
 }
 .lb-btn.is-on {
-  background: var(--surface-3);
-  border-color: color-mix(in srgb, var(--ink) 35%, transparent);
+  background: var(--surface-2);
+  border-color: var(--ink);
 }
 @media (hover: hover) and (pointer: fine) {
   .lb-btn:hover:not(:disabled) {
-    background: var(--surface-3);
-    border-color: color-mix(in srgb, var(--ink) 30%, transparent);
-    transform: translateY(-1px);
+    background: var(--surface-2);
+    border-color: var(--ink);
     transition-duration: var(--m-in);
   }
   .lb-btn--primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
+    background: color-mix(in srgb, var(--ink) 84%, var(--surface-2));
+    border-color: transparent;
   }
 }
 .lb-btn:active:not(:disabled) {
-  transform: translateY(1px) scale(0.985);
+  transform: scale(0.985);
   transition-duration: var(--m-press);
 }
 .lb-heat-btn.is-on {
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface-2));
+  border-color: var(--warn);
   color: var(--ink);
 }
 .lb-icon-btn {
@@ -392,7 +478,7 @@ button:disabled {
   flex-shrink: 0;
 }
 .lb-icon-btn:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--surface-3);
   color: var(--ink);
   transition-duration: var(--m-in);
 }
@@ -403,15 +489,17 @@ button:disabled {
   width: 22px;
   height: 22px;
 }
+/* Toggled on: a white tile with an ink underline, like the current zoom link. */
 .lb-icon-btn.is-on {
   color: var(--ink);
-  background: var(--surface-3);
+  background: var(--surface-2);
   border-color: var(--line);
+  box-shadow: inset 0 -1.5px 0 var(--ink);
 }
 
 .lb-select {
   background: var(--surface-2);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-2);
   border-radius: var(--r-sm);
   color: var(--ink);
   font: inherit;
@@ -430,12 +518,13 @@ button:disabled {
   background: var(--surface-2);
 }
 
+/* Segmented control: hairline frame, the chosen segment is an ink card. */
 .lb-seg {
   display: inline-flex;
   padding: 2px;
   gap: 2px;
   border-radius: var(--r-md);
-  background: var(--bg);
+  background: var(--surface-2);
   border: 1px solid var(--line);
   flex-wrap: wrap;
 }
@@ -445,7 +534,7 @@ button:disabled {
   border-radius: var(--r-sm);
   padding: 4px 10px;
   font-size: 13px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -456,24 +545,39 @@ button:disabled {
 }
 .lb-seg button:hover:not(:disabled) {
   color: var(--ink);
+  background: var(--surface-3);
   transition-duration: var(--m-in);
 }
 .lb-seg button.is-on {
-  color: var(--ink);
-  background: var(--surface-3);
+  color: var(--surface-2);
+  background: var(--ink);
+}
+/* In the top bar the ink is reserved for Run, so the chosen mode is underlined instead. */
+.lb-seg--top {
+  height: 34px;
+  align-items: stretch;
 }
 .lb-seg--top button {
-  padding: 5px 10px;
+  padding: 0 10px;
+}
+.lb-seg--top button.is-on {
+  color: var(--ink);
+  background: var(--surface-3);
+  box-shadow: inset 0 -1.5px 0 var(--ink);
 }
 .lb-seg--sm button {
   padding: 3px 8px;
   font-size: 12px;
 }
-.lb-side-btn--a.is-on {
-  box-shadow: inset 0 -2px 0 var(--side-a);
+.lb-side-btn::before {
+  width: 9px;
+  height: 9px;
 }
-.lb-side-btn--b.is-on {
-  box-shadow: inset 0 -2px 0 var(--side-b);
+.lb-side-btn--a {
+  --c: var(--side-a);
+}
+.lb-side-btn--b {
+  --c: var(--side-b);
 }
 .lb-seg kbd,
 .lb-zoom-micro kbd {
@@ -489,7 +593,8 @@ button:disabled {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
-  padding: 1px 6px;
+  line-height: 1.5;
+  padding: 0 6px;
   border-radius: 0;
   margin-left: 8px;
   vertical-align: middle;
@@ -507,20 +612,26 @@ button:disabled {
 .lb-sidebar,
 .lb-drawer {
   position: absolute;
-  top: calc(var(--top-h) + var(--gap) * 2);
-  bottom: calc(var(--tl-h) + var(--gap) * 2);
+  top: var(--top-h);
+  bottom: var(--tl-h);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   animation: lb-in 200ms var(--ease);
 }
 .lb-sidebar {
-  left: var(--gap);
+  left: 0;
   width: var(--side-w);
 }
+.lb-sidebar.lb-glass {
+  border-right: 1px solid var(--line);
+}
 .lb-drawer {
-  right: var(--gap);
+  right: 0;
   width: var(--drawer-w);
+}
+.lb-drawer.lb-glass {
+  border-left: 1px solid var(--line);
 }
 @keyframes lb-in {
   from {
@@ -532,22 +643,27 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 8px 10px 16px;
+  min-height: 60px;
+  padding: 12px 10px 12px 20px;
   border-bottom: 1px solid var(--line);
 }
 .lb-panel-head h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-size: 22px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
+.lb-panel-head h2 .lb-side-tag {
+  margin-left: 0;
+}
 .lb-panel-scroll {
   overflow-y: auto;
-  padding: 4px 12px 16px;
+  padding: 0 16px 20px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
   flex: 1;
@@ -555,7 +671,6 @@ button:disabled {
 
 .lb-section {
   border-bottom: 1px solid var(--line);
-  padding: 2px 0;
 }
 .lb-section:last-child {
   border-bottom: 0;
@@ -564,7 +679,7 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
+  min-height: 44px;
 }
 .lb-section-toggle {
   display: flex;
@@ -573,16 +688,13 @@ button:disabled {
   flex: 1;
   border: 0;
   background: transparent;
-  padding: 8px 2px;
+  padding: 10px 0;
   text-align: left;
   min-width: 0;
   color: var(--ink);
 }
-.lb-section-toggle:hover:not(:disabled) .lb-section-title {
-  color: var(--ink);
-}
 .lb-section-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--ink);
   display: flex;
@@ -595,7 +707,7 @@ button:disabled {
   flex-shrink: 0;
 }
 .lb-section-body {
-  padding: 2px 0 12px;
+  padding: 2px 0 16px;
 }
 .lb-caret {
   font-size: 10px;
@@ -608,49 +720,55 @@ button:disabled {
 .lb-tier {
   display: inline-grid;
   place-items: center;
-  width: 18px;
+  min-width: 24px;
   height: 18px;
+  padding: 0 3px;
   border-radius: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   background: var(--surface-2);
-  color: var(--ink-3);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
 }
 
+/* Slot blocks: white tiles stacked on one hairline; the selected one gets an ink edge. */
 .lb-slot {
-  padding: 10px 10px 8px;
-  margin: 6px 0;
-  border-radius: var(--r-md);
+  padding: 12px 12px 10px;
+  background: var(--surface-2);
   border: 1px solid var(--line);
-  background: var(--bg);
-  transition: border-color var(--m-in) var(--ease);
+  border-radius: var(--r-md);
+  transition: box-shadow var(--m-in) var(--ease);
+}
+.lb-slot + .lb-slot {
+  border-top: 0;
 }
 .lb-slot.is-selected {
-  border-color: color-mix(in srgb, var(--ct) 55%, transparent);
+  box-shadow: inset 3px 0 0 var(--ink);
 }
 .lb-slot-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .lb-slot-name {
   border: 0;
   background: none;
   padding: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--ink-2);
-}
-.lb-slot-name:hover {
   color: var(--ink);
 }
+.lb-slot-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 
-/* Module chips: neutral pills; the module's colour shows only as a small identity dot. */
+/* Module chips: square white chips with a clay sphere; the chosen one is an ink card. */
 .lb-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 .lb-chip {
   --c: var(--ink-3);
@@ -661,7 +779,7 @@ button:disabled {
   background: var(--surface-2);
   color: var(--ink-2);
   border-radius: var(--r-sm);
-  padding: 3px 9px 3px 8px;
+  padding: 4px 10px 4px 7px;
   font-size: 12px;
   font-weight: 500;
   transition:
@@ -670,26 +788,18 @@ button:disabled {
     color var(--m-out) var(--ease);
 }
 .lb-chip::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ct);
-  opacity: 0.55;
-  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
 }
 .lb-chip:hover {
   color: var(--ink);
-  border-color: var(--line-2);
+  border-color: var(--ink);
   transition-duration: var(--m-in);
 }
 .lb-chip.is-on {
-  color: var(--ink);
-  background: var(--surface-3);
-  border-color: color-mix(in srgb, var(--ink) 40%, transparent);
-}
-.lb-chip.is-on::before {
-  opacity: 1;
+  color: var(--surface-2);
+  background: var(--ink);
+  border-color: var(--ink);
 }
 .lb-empty {
   font-size: 12px;
@@ -699,8 +809,8 @@ button:disabled {
 .lb-params {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 12px;
+  margin-top: 12px;
 }
 .lb-param {
   display: flex;
@@ -738,7 +848,7 @@ button:disabled {
   width: 96px;
   font-family: var(--font-mono);
   font-size: 12px;
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--ink);
   border: 1px solid var(--line-2);
   border-radius: var(--r-sm);
@@ -756,12 +866,12 @@ button:disabled {
 .lb-range::-webkit-slider-runnable-track {
   height: 2px;
   border-radius: 0;
-  background: linear-gradient(90deg, var(--accent) var(--p), var(--line-2) var(--p));
+  background: linear-gradient(90deg, var(--accent) var(--p), var(--line) var(--p));
 }
 .lb-range::-moz-range-track {
   height: 2px;
   border-radius: 0;
-  background: linear-gradient(90deg, var(--accent) var(--p), var(--line-2) var(--p));
+  background: linear-gradient(90deg, var(--accent) var(--p), var(--line) var(--p));
 }
 .lb-range::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -770,7 +880,7 @@ button:disabled {
   border-radius: 0;
   margin-top: -5px;
   background: var(--ink);
-  border: 2px solid var(--surface);
+  border: 2px solid var(--surface-2);
   transition: transform var(--m-in) var(--ease);
 }
 .lb-range:active::-webkit-slider-thumb {
@@ -779,7 +889,7 @@ button:disabled {
 .lb-range::-moz-range-thumb {
   width: 12px;
   height: 12px;
-  border: 2px solid var(--surface);
+  border: 2px solid var(--surface-2);
   border-radius: 0;
   background: var(--ink);
 }
@@ -825,7 +935,7 @@ button:disabled {
 .lb-adv[open] {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .lb-sev {
@@ -835,25 +945,23 @@ button:disabled {
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  padding: 1px 8px 1px 7px;
+  padding: 1px 8px 1px 6px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--ink-2);
   white-space: nowrap;
+  letter-spacing: 0;
 }
 .lb-sev i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ct);
+  width: 7px;
+  height: 7px;
 }
 
 .lb-issues {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 8px 0;
+  margin: 12px 0;
 }
 .lb-issue {
   display: flex;
@@ -863,24 +971,27 @@ button:disabled {
   font-size: 12px;
   line-height: 1.4;
   color: var(--ink-2);
-  padding: 8px 10px;
+  padding: 9px 10px;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: var(--surface-2);
+}
+.lb-issue + .lb-issue {
+  border-top: 0;
 }
 .lb-issue svg {
   flex-shrink: 0;
   margin-top: 1px;
 }
 .lb-issue--error {
-  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  box-shadow: inset 3px 0 0 var(--bad);
   color: var(--ink);
 }
 .lb-issue--error svg {
   color: var(--bad);
 }
 .lb-issue--warning {
-  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  box-shadow: inset 3px 0 0 var(--warn);
   color: var(--ink);
 }
 .lb-issue--warning svg {
@@ -896,42 +1007,100 @@ button:disabled {
 
 /* ───────────── Telemetry ───────────── */
 
+/* Headline rows: label on top, a 40px figure with its unit small beside it, caption at the right. */
+.lb-kpi-rows {
+  margin: 0 -16px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.lb-kpi-row {
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+.lb-kpi-row + .lb-kpi-row {
+  border-top: 1px solid var(--line);
+}
+.lb-kpi-row-l {
+  font-size: 14px;
+  color: var(--ink);
+}
+.lb-kpi-row-b {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+}
+.lb-kpi-row-v {
+  font-size: 40px;
+  font-weight: 400;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.lb-kpi-row-u {
+  font-size: 14px;
+  letter-spacing: 0;
+  margin-left: 5px;
+  color: var(--ink-2);
+}
+.lb-kpi-row-sub {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-2);
+  text-align: right;
+  flex-shrink: 0;
+}
+.lb-kpi-row.is-good .lb-kpi-row-v {
+  color: var(--good);
+}
+.lb-kpi-row.is-bad .lb-kpi-row-v {
+  color: var(--bad);
+}
+
+/* Small figures: white tiles on a hairline grid. */
 .lb-tiles {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 1px;
   margin: 8px 0;
+  background: var(--line);
+  border: 1px solid var(--line);
 }
 .lb-tiles--3 {
   grid-template-columns: repeat(3, 1fr);
 }
 .lb-tile {
-  padding: 8px 10px;
-  border-radius: var(--r-md);
+  padding: 10px 10px 11px;
   background: var(--surface-2);
   min-width: 0;
 }
 .lb-tile .lb-kicker {
   font-size: 12px;
+  font-weight: 400;
 }
 .lb-tile-v {
-  font-family: var(--font-mono);
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  margin-top: 2px;
+  font-size: 19px;
+  font-weight: 400;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  margin-top: 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
-.lb-tiles--3 .lb-tile-v {
-  font-size: 14px;
+.lb-tile-unit {
+  font-size: 11px;
+  letter-spacing: 0;
+  margin-left: 3px;
+  color: var(--ink-2);
 }
 .lb-tile-sub {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-3);
-  margin-top: 2px;
+  margin-top: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -940,7 +1109,7 @@ button:disabled {
   color: var(--good);
 }
 .lb-tile.is-bad {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 50%, transparent);
+  box-shadow: inset 0 0 0 1px var(--bad);
 }
 .lb-tile.is-bad .lb-tile-v {
   color: var(--bad);
@@ -952,8 +1121,8 @@ button:disabled {
   gap: 2px;
   height: 12px;
   border-radius: 0;
-  background: var(--surface-2);
-  margin: 8px 0 24px;
+  background: var(--surface-3);
+  margin: 8px 0 26px;
 }
 .lb-stack-bar.is-danger {
   box-shadow: 0 0 0 1px var(--bad);
@@ -962,14 +1131,8 @@ button:disabled {
   height: 100%;
   min-width: 2px;
 }
-.lb-stack-seg:first-child {
-  border-radius: 0;
-}
-.lb-stack-seg:last-of-type {
-  border-radius: 0;
-}
 .lb-stack-seg:hover {
-  filter: brightness(1.15);
+  filter: brightness(1.12);
 }
 .lb-stack-marker {
   position: absolute;
@@ -1016,10 +1179,11 @@ button:disabled {
   color: var(--ink);
   font-size: 11px;
 }
+/* Flat round keys in the bar's own (toned) colours, so key and segment match exactly. */
 .lb-legend i {
   width: 8px;
   height: 8px;
-  border-radius: 0;
+  border-radius: 50%;
   flex-shrink: 0;
 }
 
@@ -1077,14 +1241,17 @@ button:disabled {
   font-weight: 500;
   color: var(--ink-2);
   width: 28px;
-  padding: 4px 0;
+  padding: 5px 0;
 }
 .lb-comm td {
-  padding: 4px;
+  padding: 5px 4px;
   white-space: nowrap;
   text-align: right;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+.lb-comm tr + tr :is(th, td) {
+  border-top: 1px solid var(--line);
 }
 .lb-comm tr.is-zero {
   opacity: 0.4;
@@ -1094,8 +1261,8 @@ button:disabled {
 }
 .lb-comm-bar div {
   position: relative;
-  height: 6px;
-  background: var(--surface-2);
+  height: 8px;
+  background: var(--surface-3);
   border-radius: 0;
 }
 .lb-comm-bar span {
@@ -1121,7 +1288,7 @@ button:disabled {
 .lb-comm-legend i {
   display: inline-block;
   width: 10px;
-  height: 6px;
+  height: 8px;
   border-radius: 0;
   margin-right: 6px;
 }
@@ -1136,108 +1303,109 @@ button:disabled {
 
 .lb-timeline {
   position: absolute;
-  left: var(--gap);
-  right: var(--gap);
-  bottom: var(--gap);
-  min-height: var(--tl-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--tl-h);
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 8px 12px;
+  gap: 20px;
+  padding: 0 14px 0 12px;
+}
+.lb-timeline.lb-glass {
+  border-top: 1px solid var(--line);
 }
 .lb-transport {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
-}
-.lb-play {
-  width: 36px;
-  height: 36px;
-  border-radius: 0;
-  border: 0;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: grid;
-  place-items: center;
-  transition:
-    background var(--m-out) var(--ease),
-    transform var(--m-out) var(--ease);
-}
-.lb-play:hover {
-  background: var(--accent-hover);
-  transition-duration: var(--m-in);
-}
-.lb-play:active {
-  transform: scale(0.95);
-  transition-duration: var(--m-press);
 }
 .lb-scrub-wrap {
   flex: 1;
-  min-width: 140px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.lb-scrub-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--ink-2);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.lb-step {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  color: var(--ink);
-}
-.lb-phase-name {
-  font-weight: 500;
-  font-size: 12px;
-}
-.lb-scrub {
-  position: relative;
-  display: flex;
-  gap: 2px;
-  height: 18px;
-  cursor: ew-resize;
-  touch-action: none;
-  border-radius: 0;
-}
-.lb-scrub-seg {
-  --c: var(--ink);
-  flex-basis: 0;
-  min-width: 3px;
-  border-radius: 0;
-  background: color-mix(in srgb, var(--ct) 18%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ct) 40%, transparent);
-  overflow: hidden;
+  min-width: 160px;
   display: flex;
   align-items: center;
-  padding-left: 6px;
+  gap: 20px;
 }
-.lb-scrub-seg span {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ink);
-  white-space: nowrap;
+/* The scrubber: a thick bar in the phase colours, each phase named under its segment. */
+.lb-scrub {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.lb-scrub-bar {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+}
+.lb-scrub-seg {
+  flex-basis: 0;
+  min-width: 3px;
+}
+.lb-scrub-labels {
+  display: flex;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--ink-2);
   pointer-events: none;
+}
+.lb-scrub-labels span {
+  flex-basis: 0;
+  min-width: 3px;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .lb-scrub-head {
   position: absolute;
   top: -3px;
-  bottom: -3px;
+  height: 20px;
   width: 2px;
   margin-left: -1px;
   background: var(--ink);
-  border-radius: 0;
+  box-shadow: 0 0 0 1.5px var(--surface);
   pointer-events: none;
 }
 .lb-scrub-head--b {
   background: var(--side-b);
-  top: 50%;
+  top: 8px;
+  height: 12px;
+}
+.lb-scrub-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.lb-scrub-step {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.lb-step {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.lb-scrub-phase {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.lb-phase-name {
+  font-weight: 500;
+  color: var(--ink);
 }
 .lb-timeline-right {
   display: flex;
@@ -1249,37 +1417,79 @@ button:disabled {
   font-family: var(--font-mono);
 }
 
+/* Theme toggle and the stage swatches (clay spheres in the stage colours). */
+.lb-appearance {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.lb-swatches {
+  display: flex;
+  gap: 2px;
+}
+.lb-swatch {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.lb-swatch::before {
+  width: 16px;
+  height: 16px;
+  box-shadow: inset 0 0 0 1px rgba(16, 24, 28, 0.14);
+  transition: box-shadow var(--m-out) var(--ease);
+}
+.lb-swatch--auto::before {
+  background:
+    radial-gradient(circle at 36% 30%, rgba(255, 255, 255, 0.6) 0, rgba(255, 255, 255, 0) 46%, rgba(24, 28, 52, 0.34) 100%),
+    linear-gradient(135deg, var(--c) 50%, var(--c2) 50%);
+}
+.lb-swatch:hover::before {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3px var(--line-2);
+}
+.lb-swatch.is-on::before {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3.5px var(--ink);
+}
+
 /* ───────────── Diff banner / legends / toasts ───────────── */
 
+/* Floating cards over the stage, centred between whichever docked panels are open. */
 .lb-diff {
   position: absolute;
-  top: calc(var(--top-h) + var(--gap) * 2);
+  top: calc(var(--top-h) + var(--gap));
   left: 50%;
   transform: translateX(-50%);
   max-width: min(780px, calc(100vw - 2 * var(--gap)));
-  padding: 8px 12px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   align-items: center;
 }
 .lb-app.has-sidebar .lb-diff {
-  left: calc(50% + (var(--side-w) + var(--gap)) / 2);
-  max-width: calc(100vw - var(--side-w) - 4 * var(--gap));
+  left: calc(50% + var(--side-w) / 2);
+  max-width: calc(100vw - var(--side-w) - 2 * var(--gap));
 }
 .lb-app.has-drawer .lb-diff {
-  left: calc(50% - (var(--drawer-w) + var(--gap)) / 2);
-  max-width: calc(100vw - var(--drawer-w) - 4 * var(--gap));
+  left: calc(50% - var(--drawer-w) / 2);
+  max-width: calc(100vw - var(--drawer-w) - 2 * var(--gap));
 }
 .lb-app.has-sidebar.has-drawer .lb-diff {
   left: calc(50% + (var(--side-w) - var(--drawer-w)) / 2);
-  max-width: calc(100vw - var(--side-w) - var(--drawer-w) - 5 * var(--gap));
+  max-width: calc(100vw - var(--side-w) - var(--drawer-w) - 2 * var(--gap));
 }
 .lb-diff-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   max-width: 100%;
 }
@@ -1294,7 +1504,7 @@ button:disabled {
 .lb-diff-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   justify-content: center;
 }
 .lb-delta {
@@ -1302,7 +1512,7 @@ button:disabled {
   padding: 2px 8px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--ink-2);
   white-space: nowrap;
 }
@@ -1321,11 +1531,11 @@ button:disabled {
 .lb-heat-legend {
   position: absolute;
   right: var(--gap);
-  bottom: calc(var(--tl-h) + var(--gap) * 2);
-  padding: 10px 12px;
+  bottom: calc(var(--tl-h) + var(--gap));
+  padding: 10px 14px 12px;
 }
 .lb-app.has-drawer .lb-heat-legend {
-  right: calc(var(--drawer-w) + var(--gap) * 2);
+  right: calc(var(--drawer-w) + var(--gap));
 }
 .lb-heat-legend ul {
   list-style: none;
@@ -1333,7 +1543,7 @@ button:disabled {
   margin: 8px 0 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .lb-heat-legend li {
   display: flex;
@@ -1344,19 +1554,18 @@ button:disabled {
 }
 .lb-heat-legend li.is-dominant {
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
-.lb-heat-legend i {
-  width: 10px;
-  height: 10px;
-  border-radius: 0;
+.lb-heat-legend .lb-dot {
+  width: 11px;
+  height: 11px;
 }
 
 .lb-toasts {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(var(--tl-h) + var(--gap) * 2 + 40px);
+  bottom: calc(var(--tl-h) + var(--gap) + 44px);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1399,12 +1608,14 @@ button:disabled {
 }
 .lb-modal {
   width: min(560px, 100%);
-  padding: 16px;
+  padding: 20px;
+  box-shadow: var(--shadow);
 }
 .lb-modal h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 22px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
 }
 .lb-modal p {
   font-size: 13px;
@@ -1413,7 +1624,7 @@ button:disabled {
   width: 100%;
   font-family: var(--font-mono);
   font-size: 12px;
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--ink);
   border: 1px solid var(--line-2);
   border-radius: var(--r-md);
@@ -1429,7 +1640,7 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 16px;
 }
 .lb-btn--ghost-left {
   margin-right: auto;
@@ -1441,7 +1652,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-top: 12px;
+  margin-top: 14px;
   font-size: 12px;
   color: var(--ink-2);
 }
@@ -1450,10 +1661,10 @@ button:disabled {
 }
 .lb-input {
   width: 100%;
-  height: 34px;
+  height: 36px;
   font-family: var(--font-mono);
   font-size: 13px;
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--ink);
   border: 1px solid var(--line-2);
   border-radius: var(--r-md);
@@ -1489,146 +1700,340 @@ button:disabled {
   font-size: 12px;
 }
 
-/* ───────────── In-scene Html overlays ───────────── */
+/* ───────────── In-viewport overlays: callout cards on the stage ───────────── */
 
-.lb-tooltip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
+/*
+ * White cards (dark on the night stage) with ink text and a soft lift, tied to the object by a
+ * thin leader. Tokens come from the stage set above, not from the HUD theme.
+ */
+.lb-scene-label,
+.lb-caption,
+.lb-tooltip,
+.lb-stage-label,
+.lb-legend-mini,
+.lb-viewport-badge,
+.lb-ghost-note {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  background: var(--surface);
-  border: 1px solid var(--line-2);
+  box-shadow: var(--lift);
+  user-select: none;
+}
+
+/* Hover tag above an object, on a short stem down to it. */
+.lb-tooltip {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 9px;
   font-size: 12px;
+  line-height: 1.2;
   white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 16px));
 }
-.lb-tooltip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.lb-tooltip::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: 16px;
+  background: color-mix(in srgb, var(--ink) 60%, transparent);
 }
+.lb-tooltip .lb-dot {
+  align-self: center;
+  width: 7px;
+  height: 7px;
+}
+.lb-tooltip .lb-callout-n {
+  margin-right: 0;
+}
+.lb-tooltip b {
+  font-weight: 600;
+}
+
 .lb-caption {
   text-align: center;
   font-size: 12px;
-  color: var(--ink-2);
+  color: var(--ink);
   white-space: nowrap;
-  padding: 6px 12px;
-  border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  border: 1px solid var(--line);
-  line-height: 1.5;
-  user-select: none;
+  padding: 8px 14px 9px;
+  line-height: 1.55;
+}
+.lb-caption b {
+  font-weight: 600;
+}
+.lb-caption .lb-muted {
+  color: var(--ink-2);
 }
 .lb-caption--lg {
   font-size: 13px;
 }
+.lb-caption-v {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
 .lb-traffic-legend {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   justify-content: center;
   margin-top: 4px;
   font-size: 12px;
   color: var(--ink-2);
 }
 .lb-traffic-legend span::before {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
   margin-right: 6px;
-  background: var(--ct);
+  vertical-align: -0.5px;
 }
+
+/* Pipeline stage tag left of the tower, on a stem to the tower's edge. */
 .lb-stage-label {
-  transform: translate(-100%, -50%);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transform: translate(calc(-100% - 14px), -50%);
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: nowrap;
-  color: var(--ink-2);
-  padding-right: 6px;
-  border-right: 2px solid var(--ct);
-  user-select: none;
+  color: var(--ink);
+  padding: 3px 8px 3px 7px;
+}
+.lb-stage-label::before {
+  width: 8px;
+  height: 8px;
+}
+.lb-stage-label::after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  width: 14px;
+  height: 1px;
+  background: color-mix(in srgb, var(--ink) 60%, transparent);
 }
 .lb-legend-mini {
   display: flex;
   gap: 6px;
   align-items: center;
+  padding: 3px 8px;
   font-size: 11px;
   color: var(--ink-2);
   white-space: nowrap;
 }
 .lb-legend-mini span {
-  width: 14px;
-  height: 2px;
-  border-radius: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   display: inline-block;
 }
-/* Scene labels: a 2px rule in the module's colour, neutral text on a solid plate. */
+
+/*
+ * Slot callouts: an anchor dot, a thin leader, then the card (index · slot name, module in bold).
+ * The anchor is the card's start edge (left, or right for --right), so the card sits a stem away.
+ */
 .lb-scene-label {
   --c: var(--ink-3);
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  transform: translateY(-50%);
-  border: 0;
-  border-left: 2px solid var(--ct);
-  border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  padding: 3px 10px 4px 8px;
+  gap: 1px;
+  transform: translate(var(--stem), -50%);
+  padding: 6px 11px 7px 10px;
   white-space: nowrap;
   text-align: left;
-  transition: background var(--m-out) var(--ease);
+  color: var(--ink);
+  transition:
+    background var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
+}
+.lb-scene-label::before,
+.lb-scene-label::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  pointer-events: none;
+}
+.lb-scene-label::before {
+  right: 100%;
+  width: var(--stem);
+  height: 1px;
+  margin-right: 1px;
+  background: color-mix(in srgb, var(--ink) 60%, transparent);
+}
+.lb-scene-label::after {
+  right: calc(100% + var(--stem) - 4px);
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--surface-2);
 }
 .lb-scene-label--right {
-  transform: translate(-100%, -50%);
+  transform: translate(calc(-100% - var(--stem)), -50%);
   align-items: flex-end;
-  border-left: 0;
-  border-right: 2px solid var(--ct);
-  border-radius: var(--r-sm);
-  padding: 3px 8px 4px 10px;
+  text-align: right;
 }
-.lb-scene-label:hover,
-.lb-scene-label.is-selected {
-  background: var(--surface-3);
+.lb-scene-label--right::before {
+  right: auto;
+  left: 100%;
+  margin: 0 0 0 1px;
+}
+.lb-scene-label--right::after {
+  right: auto;
+  left: calc(100% + var(--stem) - 4px);
+}
+.lb-scene-label:hover {
+  border-color: var(--ink);
   transition-duration: var(--m-in);
 }
+/* The selected callout is the ink card. */
+.lb-scene-label.is-selected {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface-2);
+}
+.lb-scene-label.is-selected :is(.lb-scene-label-k, .lb-scene-label-v, .lb-callout-n) {
+  color: inherit;
+}
+.lb-scene-label.is-selected .lb-scene-label-k {
+  opacity: 0.78;
+}
 .lb-scene-label-k {
-  font-size: 11px;
-  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  gap: 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.lb-scene-label-k .lb-dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
 }
 .lb-scene-label-v {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 
-/* Inspect popover */
+.lb-viewport-badge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--tl-h) + var(--gap) + 4px);
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 12px 4px 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  z-index: 25;
+}
+.lb-viewport-badge .lb-side-tag {
+  margin: 0;
+}
+.lb-viewport-badge--a .lb-side-tag {
+  background: var(--side-a);
+}
+.lb-viewport-badge--b .lb-side-tag {
+  background: var(--side-b);
+}
+.lb-viewport-badge.is-active {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.lb-ghost-note {
+  position: absolute;
+  right: 50%;
+  transform: translateX(50%);
+  top: calc(var(--top-h) + var(--gap) * 2 + 76px);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  pointer-events: none;
+}
+.lb-ghost-note::before {
+  --c: var(--side-b);
+  width: 8px;
+  height: 8px;
+}
+
+/* Inspect card: a HUD card (HUD theme), tied to its object by a leader drawn in the stage's ink. */
 .lb-inspect {
   --c: var(--ink-3);
-  width: 352px;
+  width: 360px;
   max-height: min(70vh, 560px);
   overflow-y: auto;
-  padding: 14px 16px 16px;
+  padding: 16px 18px 18px;
   font-size: 13px;
-  border-top: 2px solid var(--ct);
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
   cursor: auto;
   user-select: text;
+}
+.lb-leader {
+  position: absolute;
+  height: 1px;
+  transform-origin: 0 0;
+  background: color-mix(in srgb, var(--ink) 70%, transparent);
+  pointer-events: none;
+}
+.lb-leader::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--surface-2);
 }
 .lb-inspect-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .lb-inspect-head h3 {
-  margin: 2px 0 0;
-  font-size: 17px;
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--ink);
+}
+/* Module sphere before the name (the dialogs share this header but set no --c, so no sphere). */
+.lb-inspect .lb-inspect-head h3::before {
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.lb-modal .lb-inspect-head h3::before {
+  content: none;
+}
+.lb-inspect-head .lb-kicker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .lb-inspect-meta {
   display: flex;
@@ -1643,7 +2048,9 @@ button:disabled {
   text-decoration: underline;
   text-decoration-color: var(--line-2);
   text-underline-offset: 3px;
-  transition: text-decoration-color var(--m-out) var(--ease), color var(--m-out) var(--ease);
+  transition:
+    text-decoration-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
 }
 .lb-cite:hover {
   color: var(--ink);
@@ -1653,7 +2060,7 @@ button:disabled {
 .lb-inspect-desc {
   color: var(--ink-2);
   line-height: 1.55;
-  margin: 4px 0 10px;
+  margin: 4px 0 12px;
 }
 .lb-inspect-note {
   color: var(--ink-2);
@@ -1662,7 +2069,7 @@ button:disabled {
   margin: 4px 0;
 }
 .lb-inspect-block {
-  margin: 14px 0 4px;
+  margin: 16px 0 4px;
 }
 .lb-io {
   width: 100%;
@@ -1670,7 +2077,7 @@ button:disabled {
   margin-top: 4px;
 }
 .lb-io td {
-  padding: 4px 0;
+  padding: 5px 0;
   vertical-align: top;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
@@ -1687,7 +2094,7 @@ button:disabled {
   margin: 4px 0;
   padding: 8px 10px;
   border-radius: var(--r-sm);
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1697,75 +2104,13 @@ button:disabled {
 .lb-stats-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
 }
-
-/* ───────────── Responsive ───────────── */
-
-.lb-hide-sm,
-.lb-hide-md {
-  display: inline;
-}
-@media (max-width: 1280px) {
-  :root {
-    --side-w: 292px;
-    --drawer-w: 316px;
-  }
-  .lb-hide-md {
-    display: none;
-  }
-}
-@media (max-width: 900px) {
-  .lb-hide-sm {
-    display: none;
-  }
-  .lb-wordmark {
-    display: none;
-  }
-  .lb-timeline {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .lb-scrub-wrap {
-    order: 3;
-    flex-basis: 100%;
-  }
-  :root {
-    --tl-h: 104px;
-  }
-}
-@media (max-width: 720px) {
-  :root {
-    --gap: 8px;
-    --side-w: calc(100vw - 16px);
-    --drawer-w: calc(100vw - 16px);
-  }
-  .lb-app.has-sidebar .lb-diff,
-  .lb-app.has-drawer .lb-diff,
-  .lb-app.has-sidebar.has-drawer .lb-diff {
-    left: 50%;
-    max-width: calc(100vw - 16px);
-  }
-  .lb-app.has-drawer .lb-heat-legend {
-    right: var(--gap);
-  }
-  .lb-inspect {
-    width: min(320px, 84vw);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lb-sidebar,
-  .lb-drawer,
-  .lb-toast {
-    animation: none;
-  }
-  .lb-btn,
-  .lb-btn:hover,
-  .lb-btn:active,
-  .lb-icon-btn:active,
-  .lb-play:active {
-    transform: none !important;
-  }
+.lb-stats-grid > div {
+  padding: 7px 9px;
+  background: var(--surface-2);
 }
 
 /* ───────────── Sidebar: KPI strip, search, summaries, d_model lock, vendor groups ───────────── */
@@ -1774,27 +2119,27 @@ button:disabled {
   display: flex;
   gap: 2px;
 }
+/* Five small figures in one hairline-separated row of white tiles. */
 .lb-kpis {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 1px;
-  margin: 12px 12px 4px;
-  border-radius: var(--r-md);
-  overflow: hidden;
   background: var(--line);
-  border: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 .lb-kpi {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   min-width: 0;
-  padding: 6px 7px;
+  padding: 9px 8px 10px;
   background: var(--surface-2);
 }
 .lb-kpi-v {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1819,11 +2164,12 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 8px 12px 4px;
-  padding: 6px 10px;
+  margin: 12px 16px 4px;
+  height: 36px;
+  padding: 0 10px;
   border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--bg);
+  border: 1px solid var(--line-2);
+  background: var(--surface-2);
   color: var(--ink-3);
   transition:
     border-color var(--m-in) var(--ease),
@@ -1896,7 +2242,122 @@ button:disabled {
 /* ───────────── Inspect card: micro-kernel jump ───────────── */
 
 .lb-zoom-micro {
-  height: 28px;
+  height: 30px;
   margin: 2px 0 10px;
   font-size: 12px;
+}
+
+/* ───────────── Responsive ───────────── */
+
+.lb-hide-sm,
+.lb-hide-md {
+  display: inline;
+}
+@media (max-width: 1280px) {
+  :root {
+    --side-w: 292px;
+    --drawer-w: 316px;
+  }
+  .lb-hide-md {
+    display: none;
+  }
+  .lb-topbar {
+    gap: 18px;
+  }
+  .lb-zoomnav {
+    gap: 14px;
+  }
+  .lb-zoomnav button {
+    font-size: 15px;
+  }
+  .lb-kpi-row-v {
+    font-size: 36px;
+  }
+}
+@media (max-width: 900px) {
+  :root {
+    --tl-h: 112px;
+  }
+  .lb-hide-sm {
+    display: none;
+  }
+  .lb-wordmark {
+    display: none;
+  }
+  .lb-topbar {
+    gap: 14px;
+    padding-left: 14px;
+  }
+  .lb-timeline {
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+  .lb-timeline-right {
+    margin-left: auto;
+  }
+  .lb-scrub-wrap {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+/* Phones: the zoom links drop to a second row of the top bar. */
+@media (max-width: 720px) {
+  :root {
+    --gap: 8px;
+    --top-h: 96px;
+    --side-w: 100vw;
+    --drawer-w: 100vw;
+  }
+  .lb-topbar {
+    flex-wrap: wrap;
+    align-content: center;
+    row-gap: 6px;
+    padding: 0 8px 0 12px;
+  }
+  .lb-zoomnav {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+  .lb-run span {
+    display: none;
+  }
+  .lb-run {
+    padding: 0 12px;
+    margin-right: 2px;
+  }
+  .lb-sidebar.lb-glass,
+  .lb-drawer.lb-glass {
+    border: 0;
+  }
+  .lb-app.has-sidebar .lb-diff,
+  .lb-app.has-drawer .lb-diff,
+  .lb-app.has-sidebar.has-drawer .lb-diff {
+    left: 50%;
+    max-width: calc(100vw - 16px);
+  }
+  .lb-app.has-drawer .lb-heat-legend {
+    right: var(--gap);
+  }
+  .lb-inspect {
+    width: min(320px, 84vw);
+  }
+  .lb-kpi-row-v {
+    font-size: 34px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-sidebar,
+  .lb-drawer,
+  .lb-toast {
+    animation: none;
+  }
+  .lb-btn,
+  .lb-btn:hover,
+  .lb-btn:active,
+  .lb-icon-btn:active {
+    transform: none !important;
+  }
 }

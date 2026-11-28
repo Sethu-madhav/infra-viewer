@@ -1,4 +1,5 @@
-import { AdditiveBlending, Color, DoubleSide, Group, Mesh, MeshBasicMaterial, RingGeometry } from 'three';
+import { Color, DoubleSide, Group, Mesh, MeshBasicMaterial, RingGeometry } from 'three';
+import { CLAY } from '../theme';
 import type { FrameState, SlotId, Theme, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { Bag } from './bag';
 import { HeatFx } from './heat';
@@ -120,13 +121,11 @@ export function finishKit(kit: Kit, opts: FinishOptions): VisualHandle {
     const geo = bag.add(new RingGeometry(h.radius * 0.92, h.radius, kit.seg(96, 48), 1));
     const mat = bag.add(
       new MeshBasicMaterial({
-        color: new Color(h.color ?? theme.accent.ice).multiplyScalar(2.2),
+        // Selection reads as a dark ink ring on the clay stage (the canvas's dark "selected" chip).
+        color: new Color(CLAY.ink),
         transparent: true,
-        blending: AdditiveBlending,
         depthWrite: false,
         side: DoubleSide,
-        forceSinglePass: true, // additive: draw order is irrelevant, skip the back-face pass
-        toneMapped: false,
       }),
     );
     fx.registerHalo(mat);

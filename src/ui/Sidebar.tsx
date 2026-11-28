@@ -242,7 +242,7 @@ export function Sidebar() {
             forceOpen={!!q}
             title={
               <Fragment>
-                <span className="lb-tier">{g.tier}</span>
+                <span className="lb-tier">{String(g.tier).padStart(2, '0')}</span>
                 {g.label}
               </Fragment>
             }

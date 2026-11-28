@@ -30,7 +30,10 @@ export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector
   }, [side, slot, version]);
 }
 
-/** Small name tooltip above the hovered slot (only in the scene that owns the hover). */
+/** Two-digit index of a slot's tier, shared with the sidebar's tier badges ("04" = attention). */
+const tierIndex = (slot: SlotId) => String(SLOTS.find((s) => s.id === slot)!.tier).padStart(2, '0');
+
+/** Name tag above the hovered slot, on a short stem (only in the scene that owns the hover). */
 export function HoverTooltip() {
   const scene = useScene();
   const hovered = useStore((s) => (s.hoveredSide === scene.side ? s.hoveredSlot : null));
@@ -42,9 +45,10 @@ export function HoverTooltip() {
   const mod = registry.get(config.slots[slot].moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
   return (
-    <SceneHtml position={anchor.top} pointerEvents="none" center>
-      <div className="lb-tooltip" style={{ transform: 'translateY(-28px)' }}>
-        <span className="lb-tooltip-dot" style={{ background: mod?.meta.color ?? '#fff' }} />
+    <SceneHtml position={anchor.top} pointerEvents="none">
+      <div className="lb-tooltip" style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
+        <span className="lb-dot" />
+        <span className="lb-callout-n">{tierIndex(slot)}</span>
         <span className="lb-muted">{def.label}</span>
         <b>{mod?.meta.name ?? config.slots[slot].moduleId}</b>
       </div>
@@ -52,7 +56,10 @@ export function HoverTooltip() {
   );
 }
 
-/** Floating label anchored in 3D; clicking selects the slot. */
+/**
+ * Callout anchored in 3D: a dot on the anchor, a thin ink leader, then a card with the tier index,
+ * the slot name and the module in bold. Clicking selects the slot; the selected one turns ink.
+ */
 export function SlotLabel({ slot, position, align = 'left', children }: { slot: SlotId; position: Vec3; align?: 'left' | 'right'; children?: ReactNode }) {
   const scene = useScene();
   const sel = useStore((s) => s.configs[scene.side].slots[slot]);
@@ -66,6 +73,7 @@ export function SlotLabel({ slot, position, align = 'left', children }: { slot: 
         type="button"
         className={`lb-scene-label ${align === 'right' ? 'lb-scene-label--right' : ''} ${isSelected ? 'is-selected' : ''}`}
         style={{ ['--c' as string]: color }}
+        aria-pressed={isSelected}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
@@ -74,7 +82,11 @@ export function SlotLabel({ slot, position, align = 'left', children }: { slot: 
           st.select(slot);
         }}
       >
-        <span className="lb-scene-label-k">{def.label}</span>
+        <span className="lb-scene-label-k">
+          <span className="lb-dot" />
+          <span className="lb-callout-n">{tierIndex(slot)}</span>
+          {def.label}
+        </span>
         <span className="lb-scene-label-v">{mod?.meta.shortName ?? sel.moduleId}</span>
         {children}
       </button>
@@ -92,9 +104,15 @@ export function MicroCaption() {
   const hasMicro = !!mod?.createMicroGeometry;
   return (
     <SceneHtml position={[0, -4.2, 0]} center pointerEvents="none">
-      <div className="lb-caption">
-        <div className="lb-muted">{def.label} · micro-kernel</div>
-        <div style={{ color: mod?.meta.color }}>{mod?.meta.name ?? sel.moduleId}</div>
+      <div className="lb-caption" style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
+        <div className="lb-muted">
+          <span className="lb-callout-n">{tierIndex(microSlot)}</span>
+          {def.label} · micro-kernel
+        </div>
+        <div className="lb-caption-v">
+          <span className="lb-dot" />
+          {mod?.meta.name ?? sel.moduleId}
+        </div>
         {!hasMicro && <div className="lb-muted">No close-up available for this module</div>}
       </div>
     </SceneHtml>

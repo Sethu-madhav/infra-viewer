@@ -4,7 +4,6 @@ import { useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { fmtBytes, fmtDays, fmtDeltaPct, fmtRatio, fmtTflops, fmtUsd } from './format';
 import { Icon } from './icons';
-import { tone } from './theme';
 
 /* ───────────────────────── A/B diff banner ───────────────────────── */
 
@@ -117,7 +116,8 @@ export function HeatLegend() {
       <ul>
         {LEGEND.map((l) => (
           <li key={l.kind} className={sim?.bottleneck.dominant === l.kind ? 'is-dominant' : ''}>
-            <i style={{ background: tone(THEME.bottleneck[l.kind]) }} />
+            {/* Raw clay colour, not toned: it names the tint the heatmap paints on the scene. */}
+            <i className="lb-dot" style={{ ['--c' as string]: THEME.bottleneck[l.kind] }} />
             {l.label}
           </li>
         ))}

@@ -4,6 +4,7 @@ import { SLOTS } from '@/core/slots';
 import { MICRO_SLOTS, useStore, type MicroSlot, type Side } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { ModuleChips, ParamControls, SeverityChip } from './controls';
+import { Icon } from './icons';
 
 const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 
@@ -45,13 +46,14 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       <header className="lb-inspect-head">
         <div>
           <div className="lb-kicker">
+            <span className="lb-index lb-mono">{String(def.tier).padStart(2, '0')}</span>
             {def.tierLabel} · {def.label}
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
           </div>
           <h3>{mod?.meta.name ?? sel.moduleId}</h3>
         </div>
         <button type="button" className="lb-icon-btn" aria-label="Close" onClick={() => select(null)}>
-          ✕
+          <Icon name="close" />
         </button>
       </header>
 

@@ -43,12 +43,29 @@ export function InspectPopover({ hostSides }: { hostSides: Side[] }) {
     const dy = Math.round(Math.max(minY - top, Math.min(0, maxY - (top + h))));
     const t = `translate(${18 + dx}px, ${dy - h * 0.45}px)`;
     if (card.style.transform !== t) card.style.transform = t;
+    // Leader from the anchor (the wrapper's origin, before the translate) to the card's nearer side.
+    const leader = card.lastElementChild as HTMLElement | null;
+    if (leader?.classList.contains('lb-leader')) {
+      const ax = -(18 + dx);
+      const ay = h * 0.45 - dy;
+      const ex = ax < 0 ? 0 : w;
+      const ey = Math.max(14, Math.min(h - 14, ay));
+      const len = Math.hypot(ex - ax, ey - ay);
+      const hidden = ax >= 0 && ax <= w; // the card was slid over its own anchor
+      const css = hidden ? 'display:none' : `left:${ax.toFixed(1)}px;top:${ay.toFixed(1)}px;width:${len.toFixed(1)}px;transform:rotate(${Math.atan2(ey - ay, ex - ax).toFixed(4)}rad)`;
+      if (leader.dataset.css !== css) {
+        leader.dataset.css = css;
+        leader.style.cssText = css;
+      }
+    }
   };
   if (!side || !selected || !anchor) return null;
   const pos: [number, number, number] = [anchor.center.x + anchor.radius * 0.55, anchor.center.y + anchor.radius * 0.2, anchor.center.z];
   return (
     <SceneHtml position={pos} style={{ transform: 'translate(18px, -45%)' }} onFrame={keepInView}>
       <InspectCard side={side} slot={selected} />
+      {/* Positioned each frame by keepInView; it stays after the card so `body` is still the card. */}
+      <span className="lb-leader" aria-hidden="true" />
     </SceneHtml>
   );
 }

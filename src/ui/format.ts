@@ -128,3 +128,14 @@ export function fmtDeltaPct(d: number): string {
   const s = Math.abs(v) >= 10 ? nf0.format(Math.abs(v)) : nf1.format(Math.abs(v));
   return (v > 0 ? '+' : v < 0 ? '−' : '±') + s + '%';
 }
+
+/**
+ * Split a formatted figure into its number and unit at the first space ("3.76 s" → ["3.76", "s"],
+ * "4.46M tok/s" → ["4.46M", "tok/s"]) so large KPI values can set the unit small beside them.
+ * Strings without a space (e.g. "49.4%", "$15.3M") come back whole.
+ */
+export function splitUnit(s: string): [string, string] {
+  const i = s.indexOf(' ');
+  if (i <= 0 || !/\d/.test(s.slice(0, i))) return [s, ''];
+  return [s.slice(0, i), s.slice(i + 1)];
+}

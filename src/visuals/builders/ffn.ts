@@ -1,173 +1,233 @@
-import { Color, CylinderGeometry, DodecahedronGeometry, Group, Mesh, OctahedronGeometry, TorusGeometry, TubeGeometry, Vector3 } from 'three';
+import { Color, Shape, type InstancedMesh } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { createKit, finishKit } from '../lib/kit';
-import { crystalMat, glassMat, glowMat, iridescentMat } from '../lib/materials';
-import { commit, instanced, instanceFloat, setAlong, setColor, setTRS } from '../lib/instancing';
-import { arcCurve, helixCurve, polyCurve } from '../lib/geo';
-import { mesh, rimShell } from '../lib/meshes';
-import { particleStream } from '../lib/particles';
-import { beamBundle, setBeamActive } from '../lib/beams';
+import { createKit, finishKit, type Kit } from '../lib/kit';
+import { commit, instanced, setColor, setTRS } from '../lib/instancing';
+import { clayMat } from '../lib/materials';
 import { num } from '../lib/params';
-import { hash01, pickK } from '../lib/rng';
-import { GOLDEN, coreOrb } from './common';
+import { pickK } from '../lib/rng';
+import { CLAY } from '../theme';
+import {
+  CLAY_IDLE,
+  archShape,
+  ballGeo,
+  beanGeo,
+  bump,
+  clayMesh,
+  halfDiscShape,
+  instanceClay,
+  phaseClay,
+  plinth,
+  puckGeo,
+  roundedBoxGeo,
+  slabFromShape,
+  wrap01,
+} from './clay-forms';
+
+/** Bottom of every FFN diorama (the selection ring sits here). */
+const FLOOR_Y = -2.5;
+const PLINTH_H = 0.42;
+
+/** Expansion d_ff / d_model as a slab count: two slabs per d_model of width, 2–10 slabs. */
+function slabCount(ffnDim: number, dModel: number): number {
+  return Math.max(2, Math.min(10, Math.round((2 * ffnDim) / dModel)));
+}
+
+interface PillowStack {
+  slabs: InstancedMesh;
+  n: number;
+  /** y of the top face of the top slab at rest. */
+  top: number;
+  update(flow: number, activity: number, tint: Color): number;
+}
 
 /**
- * Dense gated FFN (SwiGLU / GeGLU): twin interlocking wave-prisms (Up + Gate) twisted like a DNA
- * ladder whose rungs are the elementwise ⊙ products, feeding a wide Down-projection prism crown.
+ * The FFN "pillow": a stack of chunky coral slabs on a bone plinth, one slab per half d_model of
+ * hidden width. A phase-coloured band travels through the stack (up on forward, down on backward
+ * because it follows `flow`) and the slabs above it lift a touch, like an accordion opening.
+ */
+function pillowStack(kit: Kit, n: number, color: string): PillowStack {
+  const W = 3.0, D = 2.4, H = 0.26, PITCH = 0.31;
+  const base = plinth(kit, 5.0, PLINTH_H, 3.8, FLOOR_Y, CLAY.bone, 0.18, 'ffn-plinth');
+  kit.root.add(base);
+  const y0 = FLOOR_Y + PLINTH_H;
+  const slabs = instanced(kit, roundedBoxGeo(kit, W, H, D, 0.11), instanceClay(kit, { roughness: 0.75 }), n, 'ffn-width-slabs');
+  const coral = new Color(color);
+  const tmp = new Color();
+  const band = new Float32Array(n);
+  const place = (flow: number, activity: number, tint: Color | null) => {
+    const w = wrap01(flow * 0.35);
+    let lift = 0;
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n;
+      // Shortest distance on the loop so the band wraps cleanly from top back to bottom.
+      const d = Math.min(Math.abs(t - w), 1 - Math.abs(t - w));
+      band[i] = tint ? bump(d, 60) * (0.3 + 0.7 * activity) : 0;
+      lift += band[i] * 0.07;
+      setTRS(slabs, i, 0, y0 + PITCH * (i + 0.5) + lift, 0);
+      tmp.copy(coral);
+      if (tint) tmp.lerp(tint, band[i] * 0.75);
+      setColor(slabs, i, tmp);
+    }
+    commit(slabs, true);
+    return lift;
+  };
+  place(0, 0, null);
+  kit.root.add(slabs);
+  return {
+    slabs,
+    n,
+    top: y0 + PITCH * n - (PITCH - H) / 2,
+    update: (flow, activity, tint) => place(flow, activity, tint),
+  };
+}
+
+/**
+ * Dense gated FFN (SwiGLU / GeGLU): a coral pillow of stacked slabs (count = expansion d_ff/d_model)
+ * with the gate standing on top. SwiGLU's gate is a solid gold half disc (SiLU's smooth curve);
+ * GeGLU's is a teal arch. A cream ball rolls over the gate as tokens pass through it.
  */
 export function buildGatedFfn(params: Params, theme: Theme, ctx: VisualBuildContext, variant: 'swiglu' | 'geglu'): VisualHandle {
   const kit = createKit(theme, ctx, variant);
   const dModel = Math.max(64, ctx.config.model.dModel || 4096);
   const ffnDim = num(params, 'ffnDim', dModel * 2.67, 16, 1e6);
-  const ratio = Math.min(1, Math.max(0, Math.log2(ffnDim / dModel) / 2.5));
-  const R = 0.85 + 0.55 * ratio;
-  const turns = variant === 'swiglu' ? 1.5 : 2;
-  const sides = variant === 'swiglu' ? 4 : 3;
-  const gateColor = variant === 'swiglu' ? theme.accent.magenta : theme.accent.amber;
-  const y0 = -2.3, y1 = 1.0;
-  const helices = [
-    { phase: 0, color: theme.accent.cyan },
-    { phase: Math.PI, color: gateColor },
-  ];
-  for (const h of helices) {
-    const curve = helixCurve(R, y0, y1, turns, h.phase);
-    const geo = kit.bag.add(new TubeGeometry(curve, kit.seg(140, 70), 0.2, sides, false));
-    const m = new Mesh(geo, crystalMat(kit, { color: h.color, intensity: 1.8, body: 0.65, rim: 2.2, opacity: 0.6, base: y0, height: y1 - y0, bands: 2 }));
-    kit.root.add(m);
-  }
-  // Rungs (⊙ products) + product nodes on the axis.
-  const rungs = kit.low ? 6 : 10;
-  const rungGeo = kit.bag.add(new CylinderGeometry(0.035, 0.035, 1, 6));
-  const rungMesh = instanced(kit, rungGeo, crystalMat(kit, { color: theme.accent.gold, intensity: 2.2, opacity: 0.8, glowAttr: true, glowGain: 2.5 }), rungs, 'gate-rungs');
-  const nodes = instanced(kit, kit.bag.add(new OctahedronGeometry(0.11, 0)), glowMat(kit, theme.accent.gold, 3), rungs, 'product-nodes');
-  for (let i = 0; i < rungs; i++) {
-    const t = (i + 0.5) / rungs;
-    const a = t * turns * Math.PI * 2;
-    const y = y0 + (y1 - y0) * t;
-    setAlong(rungMesh, i, 0, y, 0, Math.cos(a), 0, Math.sin(a), 1, 2 * R, 1);
-    setTRS(nodes, i, 0, y, 0, 0, a, 0);
-  }
-  commit(rungMesh);
-  commit(nodes);
-  const glow = instanceFloat(rungMesh, 'aGlow', 0);
-  kit.root.add(rungMesh, nodes);
-  // Down-projection crown.
-  const crown = mesh(kit, new CylinderGeometry(2.2, 1.25, 0.8, 6, 1), glassMat(kit, theme.accent.violet, { opacity: 0.3, emissiveIntensity: 0.5 }));
-  crown.position.y = 1.85;
-  rimShell(kit, crown, theme.accent.violet, 2.2, 2.2, 1.01);
-  kit.root.add(crown);
-  const crownRing = kit.bag.add(new TorusGeometry(2.2, 0.03, 6, kit.seg(6 * 8, 24)));
-  crownRing.rotateX(Math.PI / 2);
-  const cr = new Mesh(crownRing, glowMat(kit, theme.accent.violet, 2.6));
-  cr.position.y = 2.25;
-  kit.root.add(cr);
-  const baseRing = kit.bag.add(new TorusGeometry(R + 0.4, 0.03, 6, kit.seg(64, 32)));
-  baseRing.rotateX(Math.PI / 2);
-  const br = new Mesh(baseRing, glowMat(kit, theme.accent.cyan, 2.2));
-  br.position.y = y0 - 0.15;
-  kit.root.add(br);
-  kit.root.add(particleStream(kit, { count: 110, radiusMin: 0, radiusMax: R * 0.8, bottom: -2.4, height: 4.6, size: 0.05, swirl: 1.0, color: gateColor, phaseMix: 0.6, seed: variant }));
-  const arr = glow.array as Float32Array;
+  const stack = pillowStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn);
+  const R = 0.85, T = 0.42;
+  const gateColor = variant === 'swiglu' ? theme.accent.gold : theme.accent.teal;
+  const shape = variant === 'swiglu' ? halfDiscShape(R, 0.06) : archShape(R, 0.42, 0.06);
+  const gate = clayMesh(kit, slabFromShape(kit, shape, T, 0.06), gateColor, { roughness: 0.7 }, 'gate');
+  gate.position.set(0, stack.top, 0.1);
+  kit.root.add(gate);
+  const rb = 0.15;
+  const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
+  gate.add(ball);
+  const tint = new Color();
   return finishKit(kit, {
     radius: 3.0,
-    halo: { radius: Math.max(2.4, R + 0.8), y: -2.5, color: gateColor },
+    halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: gateColor },
     update(a) {
-      const w = ((a.flow * 0.5) % 1 + 1) % 1;
-      for (let i = 0; i < rungs; i++) {
-        const d = (i + 0.5) / rungs - w;
-        arr[i] = Math.exp(-d * d * 30) * (0.3 + 0.7 * a.activity);
-      }
-      glow.needsUpdate = true;
-      crown.rotation.y = a.t * 0.15;
+      const lift = stack.update(a.flow, a.activity, phaseClay(a, tint));
+      gate.position.y = stack.top + lift;
+      // The gate rocks open a little while tokens flow; the ball rolls over its rim.
+      gate.rotation.x = -0.12 * Math.sin(a.t * 1.6) * (0.3 + 0.7 * a.activity);
+      const u = wrap01(a.flow * 0.4);
+      const ang = Math.PI * (1 - u);
+      ball.position.set(Math.cos(ang) * (R + rb * 0.9), Math.sin(ang) * (R + rb * 0.9), 0);
     },
   });
 }
 
-/** ReLU MLP: an up-projection prism and a down-projection prism joined by a glowing hinge (the ReLU kink). */
+/** ReLU's kinked response as an outline in the XY plane: flat for x < 0, a 45° ramp after. */
+function reluShape(): Shape {
+  const s = new Shape();
+  s.moveTo(-0.95, 0);
+  s.lineTo(0.04, 0);
+  s.lineTo(0.92, 0.8);
+  s.lineTo(0.78, 0.96);
+  s.lineTo(-0.05, 0.2);
+  s.lineTo(-0.95, 0.2);
+  s.lineTo(-0.95, 0);
+  return s;
+}
+
+/**
+ * ReLU / GeLU MLP: the same coral pillow (slab count = expansion, default 4×) with no gate. A navy
+ * hockey-stick (the ReLU kink) stands on top and a cream ball rides it: flat while x < 0, climbing after.
+ */
 export function buildReluMlp(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'relu-mlp');
   const dModel = Math.max(64, ctx.config.model.dModel || 4096);
   const ffnDim = num(params, 'ffnDim', dModel * 4, 16, 1e6);
-  const W = 1.7 + 0.6 * Math.min(1, Math.max(0, Math.log2(ffnDim / dModel) / 2.5));
-  const up = mesh(kit, new CylinderGeometry(W, 0.85, 2.0, 4, 1), glassMat(kit, theme.accent.cyan, { opacity: 0.3, emissiveIntensity: 0.5 }));
-  up.position.y = -1.35;
-  up.rotation.y = Math.PI / 4;
-  rimShell(kit, up, theme.accent.cyan, 2.2, 2, 1.01);
-  const down = mesh(kit, new CylinderGeometry(0.85, W, 2.0, 4, 1), glassMat(kit, theme.accent.magenta, { opacity: 0.3, emissiveIntensity: 0.5 }));
-  down.rotation.y = Math.PI / 4;
-  rimShell(kit, down, theme.accent.magenta, 2.2, 2, 1.01);
-  const hinge = new Mesh(kit.bag.add(new TorusGeometry(W * 0.95, 0.06, 8, kit.seg(4 * 12, 16))), glowMat(kit, theme.accent.gold, 2.6));
-  hinge.rotation.x = Math.PI / 2;
-  hinge.position.y = -0.2;
-  const pin = mesh(kit, new CylinderGeometry(0.09, 0.09, W * 2.3, 12), iridescentMat(kit, theme.accent.gold, { emissiveIntensity: 0.5 }));
-  pin.rotation.z = Math.PI / 2;
-  pin.position.y = -0.2;
-  const pivot = new Group();
-  pivot.position.y = -0.2;
-  down.position.y = 1.15;
-  pivot.add(down);
-  kit.root.add(up, hinge, pin, pivot);
-  // The ReLU curve itself, glowing on the front face of the hinge.
-  const z = W * 0.75;
-  kit.root.add(beamBundle(kit, [polyCurve([new Vector3(-1.4, -0.2, z), new Vector3(0, -0.2, z), new Vector3(1.2, 1.0, z)])], { radius: 0.045, tubular: 48 }, { color: theme.accent.gold, intensity: 2.8, dash: 2, speed: 0.6, useFlow: true }));
-  kit.root.add(particleStream(kit, { count: 90, radiusMin: 0.1, radiusMax: 0.9, bottom: -2.4, height: 4.6, size: 0.05, swirl: 0.3, pinch: 0.6, color: theme.accent.cyan, seed: 'relu' }));
+  const stack = pillowStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn);
+  const kink = clayMesh(kit, slabFromShape(kit, reluShape(), 0.4, 0.05), CLAY.navy, { roughness: 0.7 }, 'relu-kink');
+  kink.position.set(0, stack.top, 0.1);
+  kit.root.add(kink);
+  const rb = 0.15;
+  const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
+  kink.add(ball);
+  const tint = new Color();
   return finishKit(kit, {
     radius: 2.9,
-    halo: { radius: W + 0.5, y: -2.45, color: theme.accent.gold },
+    halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
-      pivot.rotation.x = Math.sin(a.t * 1.3) * 0.07 * (0.3 + a.activity);
+      const lift = stack.update(a.flow, a.activity, phaseClay(a, tint));
+      kink.position.y = stack.top + lift;
+      // Ride the top edge of the kink: y = max(0, x) with the ball's radius pushed out along the normal.
+      const x = -0.85 + 1.65 * (0.5 - 0.5 * Math.cos(wrap01(a.flow * 0.35) * Math.PI * 2));
+      const ramp = Math.max(0, x + 0.04) * 0.906;
+      const k = Math.min(1, Math.max(0, (x + 0.1) * 5));
+      ball.position.set(x, 0.2 + ramp + rb * (1 + 0.35 * k), 0);
     },
   });
 }
 
 /**
- * MoE: radial constellation of dodecahedral expert pods around a pulsing router orb; neon arcs fire
- * ONLY to the top-k active experts (re-picked each forward phase / micro-batch); shared experts are
- * luminous central pillars.
+ * MoE: a terraced bone tray of experts as beans. Routed experts are idle bone beans; the top-k
+ * picked for the current micro-batch lift, stretch and turn gold (re-picked each forward third, so
+ * routing visibly changes). Each bean stands for E / beans experts when E is larger than the tray
+ * (64 beans, 32 at low quality), and top-k scales with it. Shared experts are tall coral beans on
+ * the front ledge either side of the navy router puck, always on.
  */
 export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'moe');
-  const E = Math.max(1, Math.min(Math.round(num(params, 'numExperts', 64, 1, 4096)), kit.low ? 32 : 64));
-  const K = Math.max(1, Math.min(Math.round(num(params, 'topK', 8, 1, 64)), E));
+  const Etrue = Math.max(1, Math.round(num(params, 'numExperts', 64, 1, 4096)));
+  const Ktrue = Math.max(1, Math.min(Math.round(num(params, 'topK', 8, 1, 64)), Etrue));
+  const E = Math.min(Etrue, kit.low ? 32 : 64);
+  const K = Etrue > E ? Math.max(1, Math.round((Ktrue * E) / Etrue)) : Ktrue;
   const S = Math.max(0, Math.min(Math.round(num(params, 'numShared', 1, 0, 16)), 4));
-  const pod = Math.min(0.26, Math.max(0.13, 0.26 * Math.sqrt(16 / E)));
-  const pos: Vector3[] = [];
-  for (let i = 0; i < E; i++) {
-    const y = -1.95 + (3.9 * (i + 0.5)) / E;
-    const r = Math.max(1.6, 2.75 * Math.sqrt(Math.max(0, 1 - (y / 2.6) * (y / 2.6))));
-    const a = i * GOLDEN;
-    pos.push(new Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+
+  const PW = 5.8, PD = 3.8;
+  const base = plinth(kit, PW, 0.5, PD, FLOOR_Y, CLAY.bone, 0.2, 'moe-plinth');
+  kit.root.add(base);
+  const y0 = FLOOR_Y + 0.5;
+  // Terraces: rows step up towards the back so every row stays visible from a low camera.
+  const rows = Math.max(1, Math.min(4, Math.round(Math.sqrt(E / 4))));
+  const cols = Math.ceil(E / rows);
+  const TW = 5.3, zFront = 0.35, zBack = -1.7;
+  const rowD = (zFront - zBack) / rows;
+  const STEP = 0.24;
+  const terraceH = (r: number) => 0.18 + r * STEP;
+  const terraceMat = instanceClay(kit, { roughness: 0.85 });
+  const terraces = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.12), terraceMat, rows, 'terraces');
+  for (let r = 0; r < rows; r++) {
+    const h = terraceH(r);
+    setTRS(terraces, r, 0, y0 + h / 2, zFront - (r + 0.5) * rowD, 0, 0, 0, TW, h, rowD * 0.98);
+    setColor(terraces, r, CLAY.boneLight);
   }
-  const pods = instanced(kit, kit.bag.add(new DodecahedronGeometry(1, 0)), crystalMat(kit, { body: 0.6, rim: 2.2, opacity: 0.6, glowAttr: true, glowGain: 2.4, base: -1, height: 2 }), E, 'expert-pods');
-  const hue = new Color();
+  commit(terraces, true);
+  kit.root.add(terraces);
+
+  const pitch = Math.min(0.62, TW / cols);
+  const br = Math.min(0.2, pitch * 0.34, rowD * 0.3);
+  const bh = br * 2.6;
+  const pods = instanced(kit, beanGeo(kit, br, bh), instanceClay(kit, { roughness: 0.7 }), E, 'expert-pods');
+  const px = new Float32Array(E), py = new Float32Array(E), pz = new Float32Array(E);
   for (let i = 0; i < E; i++) {
-    setTRS(pods, i, pos[i].x, pos[i].y, pos[i].z, i, i * 0.7, 0, pod);
-    hue.set(theme.accent.magenta).lerp(new Color(i % 3 === 0 ? theme.accent.violet : theme.accent.rose), (i % 7) / 7);
-    setColor(pods, i, hue, 1.5);
+    const r = Math.floor(i / cols), c = i % cols;
+    const inRow = r === rows - 1 ? E - r * cols : cols;
+    px[i] = (c - (inRow - 1) / 2) * pitch;
+    py[i] = y0 + terraceH(r);
+    pz[i] = zFront - (r + 0.5) * rowD;
+    setTRS(pods, i, px[i], py[i], pz[i]);
   }
-  commit(pods, true);
-  const podGlow = instanceFloat(pods, 'aGlow', 0);
+  commit(pods);
   kit.root.add(pods);
-  const router = coreOrb(kit, theme.accent.ice, 0.42);
-  kit.root.add(router.shell);
+
+  // Router puck with a token ball on the front ledge; shared experts flank it.
+  const router = clayMesh(kit, puckGeo(kit, 0.42, 0.22), CLAY.navy, { roughness: 0.7 }, 'router');
+  router.position.set(0, y0 + 0.11, 1.15);
+  const token = clayMesh(kit, ballGeo(kit, 0.17), CLAY.cream, { roughness: 0.6 }, 'router-token');
+  kit.root.add(router, token);
   if (S > 0) {
-    const pillar = instanced(kit, kit.bag.add(new CylinderGeometry(0.1, 0.1, 4.6, 8)), crystalMat(kit, { color: theme.accent.gold, intensity: 2.4, body: 0.9, rim: 2.4, opacity: 0.8, base: -2.3, height: 4.6, bands: 2 }), S, 'shared-experts');
+    const shared = instanced(kit, beanGeo(kit, 0.24, 0.95), clayMat(kit, theme.slot.ffn, { roughness: 0.7 }), S, 'shared-experts');
     for (let s = 0; s < S; s++) {
-      const a = (s / S) * Math.PI * 2 + 0.3;
-      setTRS(pillar, s, Math.cos(a) * 0.8, 0, Math.sin(a) * 0.8);
+      const side = s % 2 === 0 ? 1 : -1;
+      setTRS(shared, s, side * (0.95 + Math.floor(s / 2) * 0.6), y0, 1.15);
     }
-    commit(pillar);
-    kit.root.add(pillar);
+    commit(shared);
+    kit.root.add(shared);
   }
-  const origin = new Vector3(0, 0, 0);
-  const arcs = beamBundle(
-    kit,
-    pos.map((p, i) => arcCurve(origin, p.clone().multiplyScalar(1 - (pod * 1.1) / p.length()), 0.5 + 0.3 * hash01(i, 3))),
-    { radius: 0.022, tubular: 28, radial: 4 },
-    { color: theme.accent.magenta, intensity: 3, base: 0.5, dash: 2, speed: 1.2, active: true, phaseMix: 0.25 },
-  );
-  kit.root.add(arcs);
-  const glowArr = podGlow.array as Float32Array;
+
+  const idle = new Color(CLAY_IDLE), on = new Color(theme.accent.gold), tmp = new Color();
   const target = new Float32Array(E);
   const level = new Float32Array(E);
   const scratch = new Int32Array(E);
@@ -178,12 +238,20 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
     const n = pickK(E, K, seed, scratch, picked);
     for (let i = 0; i < n; i++) target[picked[i]] = 1;
   };
+  const paint = () => {
+    for (let i = 0; i < E; i++) {
+      const l = level[i];
+      setTRS(pods, i, px[i], py[i] + l * 0.3, pz[i], 0, 0, 0, 1, 1 + l * 0.45, 1);
+      setColor(pods, i, tmp.copy(idle).lerp(on, l));
+    }
+    commit(pods, true);
+  };
   repick(1);
   level.set(target);
-  kit.root.add(particleStream(kit, { count: 80, radiusMin: 0, radiusMax: 0.5, bottom: -2.4, height: 4.8, size: 0.05, swirl: 1.4, color: theme.accent.ice, phaseMix: 0.7, seed: 'moe' }));
+  paint();
   return finishKit(kit, {
-    radius: 3.1,
-    halo: { radius: 3.1, y: -2.45, color: theme.accent.magenta },
+    radius: 3.2,
+    halo: { radius: 3.4, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
       const sub = a.phase === 'forward' ? Math.min(2, Math.floor(a.phaseT * 3)) : -1;
       const nt = a.stepIndex * 4 + (sub < 0 ? 3 : sub);
@@ -191,18 +259,12 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
         tick = nt;
         if (a.phase === 'forward' || tick < 0) repick(nt * 2654435761);
       }
-      const k = Math.min(1, a.dt * 8);
-      const fwd = a.phase === 'forward' ? 1 : a.phase === 'backward' ? 0.7 : 0.35;
-      for (let i = 0; i < E; i++) {
-        level[i] += (target[i] - level[i]) * k;
-        glowArr[i] = level[i] * (0.4 + 0.6 * fwd);
-        setBeamActive(arcs, i, level[i] < 0.02 ? 0 : level[i] * fwd);
-      }
-      podGlow.needsUpdate = true;
-      router.shell.scale.setScalar(1 + 0.15 * Math.sin(a.t * 6) * a.activity);
-      pods.rotation.y = a.t * 0.05;
-      arcs.rotation.y = pods.rotation.y;
+      const k = Math.min(1, a.dt * 6);
+      for (let i = 0; i < E; i++) level[i] += (target[i] - level[i]) * k;
+      paint();
+      // The routed token bobs on the router; it hops on each re-pick.
+      const hop = a.phase === 'forward' ? Math.abs(Math.sin(a.phaseT * Math.PI * 3)) : 0.15 * Math.abs(Math.sin(a.t * 2));
+      token.position.set(0, y0 + 0.22 + 0.17 + hop * 0.35 * (0.3 + 0.7 * a.activity), 1.15);
     },
   });
 }
-

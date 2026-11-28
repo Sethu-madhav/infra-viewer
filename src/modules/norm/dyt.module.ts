@@ -1,6 +1,6 @@
 import { Mesh, TorusGeometry } from 'three';
 import { defineModule } from '@/core/defineModule';
-import { createKit, finishKit, glowMat, normSiteYs, qkNormRings } from '@/visuals/lib';
+import { clayMat, createKit, finishKit, normSiteYs, qkNormRings } from '@/visuals/lib';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
 
 /** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
@@ -24,9 +24,10 @@ export default defineModule({
   createGeometry: (p, theme, ctx) => {
     const kit = createKit(theme, ctx, 'dyt');
     const ys = normSiteYs(p, ctx.anchors); // pre / post / sandwich, same sites as RMSNorm
-    const geo = kit.bag.add(new TorusGeometry(3.4, 0.06, 8, kit.seg(128, 64)));
+    // A round clay donut per site and no ball on it: DyT has no mean/variance reduction to carry.
+    const geo = kit.bag.add(new TorusGeometry(3.35, 0.14, kit.seg(16, 8), kit.seg(128, 64)));
     geo.rotateX(Math.PI / 2);
-    const mat = glowMat(kit, theme.accent.magenta, 2.6);
+    const mat = clayMat(kit, theme.accent.magenta, { roughness: 0.7 });
     const rings = ys.map((y) => {
       const m = new Mesh(geo, mat);
       m.position.y = y;
@@ -36,10 +37,13 @@ export default defineModule({
     const qk = qkNormRings(kit, p, ctx.anchors, theme.accent.magenta); // only when qkNorm is on
     return finishKit(kit, {
       radius: 3.7,
-      halo: { radius: 3.85, y: ys[0] - 0.05, color: theme.accent.magenta },
-      // Rings squash with a tanh-shaped pulse: saturating, never normalising.
+      halo: { radius: 3.85, y: ys[0] - 0.1, color: theme.accent.magenta },
+      // Donuts squash flat and spring back along a tanh curve: they saturate, never normalise.
       update: (a) => {
-        rings.forEach((m, i) => m.scale.setScalar(1 + 0.06 * Math.tanh(3 * Math.sin(a.t * 2 + i))));
+        rings.forEach((m, i) => {
+          const k = Math.tanh(3 * Math.sin(a.t * 2 + i));
+          m.scale.set(1 + 0.012 * k, 1 - 0.22 * k, 1 + 0.012 * k);
+        });
         qk?.update(a.t);
       },
     });

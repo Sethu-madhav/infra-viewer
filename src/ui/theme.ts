@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react';
 
 /**
  * HUD colour theme. The choice lives on <html data-theme>; index.html sets it before first paint
- * (stored choice, else the OS preference) so there is no flash. The 3D stage is dark in both.
+ * (stored choice, else the OS preference) so there is no flash. The 3D stage colour is a separate
+ * choice (./stage.ts) whose 'auto' setting follows this theme.
  */
 export type ThemeMode = 'dark' | 'light';
 
@@ -16,7 +17,7 @@ function read(): ThemeMode {
 export function setThemeMode(mode: ThemeMode): void {
   document.documentElement.dataset.theme = mode;
   // Browser chrome (mobile address bar) follows the HUD background.
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'light' ? '#edf1ee' : '#161c1a');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'light' ? '#f0f0ee' : '#161c1a');
   try {
     localStorage.setItem(KEY, mode);
   } catch {

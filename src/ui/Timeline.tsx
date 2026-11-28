@@ -1,16 +1,15 @@
 import { useEffect, useRef } from 'react';
-import type { ZoomLevel } from '@/core/types';
 import { THEME } from '@/visuals/theme';
-import { MICRO_SLOTS, SPEEDS, ZOOM_LEVELS, useStore } from '@/state/store';
+import { MICRO_SLOTS, SPEEDS, useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { PHASES, clock, phaseFractions } from '@/state/clock';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
 import { fmtInt, fmtSeconds } from './format';
+import { Appearance } from './Appearance';
 import { Icon } from './icons';
 import { tone } from './theme';
 
-const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model stack', layer: 'Layer', micro: 'Micro-kernel' };
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
 function Scrubber() {
@@ -23,6 +22,7 @@ function Scrubber() {
   const headBRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<HTMLSpanElement>(null);
   const phaseRef = useRef<HTMLSpanElement>(null);
+  const phaseDotRef = useRef<HTMLSpanElement>(null);
   const sideRef = useRef(activeSide);
   sideRef.current = activeSide;
   const showB = abMode !== 'off';
@@ -47,7 +47,13 @@ function Scrubber() {
       if (phaseRef.current && phaseRef.current.dataset.phase !== out.phase) {
         phaseRef.current.dataset.phase = out.phase;
         phaseRef.current.textContent = PHASE_LABEL[out.phase];
-        phaseRef.current.style.color = tone(THEME.phase[out.phase]);
+      }
+      // Ink text beside a sphere in the phase colour, since pale phase hues fail contrast as text.
+      // The sphere keeps its own marker: a React re-render must not leave it on a stale phase.
+      const dot = phaseDotRef.current;
+      if (dot && dot.dataset.phase !== out.phase) {
+        dot.dataset.phase = out.phase;
+        dot.style.setProperty('--c', THEME.phase[out.phase]);
       }
       raf = requestAnimationFrame(loop);
     };
@@ -62,18 +68,10 @@ function Scrubber() {
     clock.scrubTo((clientX - r.left) / r.width);
   };
 
+  const label = (p: (typeof PHASES)[number], f: number) => (f > 0.16 && sim ? `${PHASE_LABEL[p]} ${fmtSeconds(sim.timing.phases[p])}` : f > 0.07 ? PHASE_LABEL[p] : '');
+
   return (
-    <div className="lb-scrub-wrap">
-      <div className="lb-scrub-meta">
-        <span className="lb-kicker">Step</span>
-        <span ref={stepRef} className="lb-mono lb-step">
-          0
-        </span>
-        <span ref={phaseRef} className="lb-phase-name">
-          Forward
-        </span>
-        <span className="lb-muted lb-mono lb-hide-sm">{sim ? `${fmtSeconds(sim.timing.stepTimeS)} / step (real)` : 'sim pending'}</span>
-      </div>
+    <>
       <div
         ref={trackRef}
         className="lb-scrub"
@@ -91,15 +89,38 @@ function Scrubber() {
           if (e.buttons & 1) scrub(e.clientX);
         }}
       >
-        {PHASES.map((p, i) => (
-          <div key={p} className="lb-scrub-seg" style={{ flexGrow: fr[i], ['--c' as string]: THEME.phase[p] }} title={`${PHASE_LABEL[p]} · ${sim ? fmtSeconds(sim.timing.phases[p]) : '—'}`}>
-            <span>{fr[i]! > 0.09 ? PHASE_LABEL[p] : ''}</span>
-          </div>
-        ))}
+        {/* A thick bar in the phase colours with each phase named under its segment. */}
+        <div className="lb-scrub-bar">
+          {PHASES.map((p, i) => (
+            <div key={p} className="lb-scrub-seg" style={{ flexGrow: fr[i], background: tone(THEME.phase[p]) }} title={`${PHASE_LABEL[p]} · ${sim ? fmtSeconds(sim.timing.phases[p]) : '—'}`} />
+          ))}
+        </div>
+        <div className="lb-scrub-labels" aria-hidden="true">
+          {PHASES.map((p, i) => (
+            <span key={p} style={{ flexGrow: fr[i] }}>
+              {label(p, fr[i]!)}
+            </span>
+          ))}
+        </div>
         <div ref={headRef} className="lb-scrub-head" />
         {showB && <div ref={headBRef} className="lb-scrub-head lb-scrub-head--b" />}
       </div>
-    </div>
+      <div className="lb-scrub-meta">
+        <div className="lb-scrub-step">
+          <span className="lb-kicker">Step</span>
+          <span ref={stepRef} className="lb-mono lb-step">
+            0
+          </span>
+        </div>
+        <div className="lb-scrub-phase">
+          <span ref={phaseDotRef} className="lb-dot" />
+          <span ref={phaseRef} className="lb-phase-name">
+            Forward
+          </span>
+          <span className="lb-muted lb-mono lb-hide-sm">{sim ? `${fmtSeconds(sim.timing.stepTimeS)} / step` : 'sim pending'}</span>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -121,28 +142,22 @@ function MicroChips() {
   );
 }
 
-/** Bottom timeline: transport, phase scrubber, speed, zoom selector, heatmap toggle. */
+/** Bottom timeline: reset and speed, phase scrubber, micro-kernel subject, heatmap, theme and stage. */
 export function Timeline() {
-  const playing = useStore((s) => s.playing);
-  const togglePlay = useStore((s) => s.togglePlay);
   const speed = useStore((s) => s.speed);
   const setSpeed = useStore((s) => s.setSpeed);
   const zoom = useStore((s) => s.zoom);
-  const setZoom = useStore((s) => s.setZoom);
   const heatmap = useStore((s) => s.heatmap);
   const toggleHeatmap = useStore((s) => s.toggleHeatmap);
 
   return (
     <footer className="lb-timeline lb-glass">
       <div className="lb-transport">
-        <button type="button" className="lb-play" onClick={togglePlay} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'} title="Play / pause (Space)">
-          <Icon name={playing ? 'pause' : 'play'} size={18} />
-        </button>
-        <button type="button" className="lb-icon-btn" onClick={() => clock.reset()} title="Reset step counter">
+        <button type="button" className="lb-icon-btn" onClick={() => clock.reset()} title="Reset step counter" aria-label="Reset step counter">
           <Icon name="reset" />
         </button>
         <label className="lb-speed" title="Speed multiplier">
-          <select className="lb-select lb-select--bare" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+          <select className="lb-select lb-select--bare" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Speed multiplier">
             {SPEEDS.map((s) => (
               <option key={s} value={s}>
                 {s}×
@@ -151,21 +166,17 @@ export function Timeline() {
           </select>
         </label>
       </div>
-      <Scrubber />
+      <div className="lb-scrub-wrap">
+        <Scrubber />
+      </div>
       <div className="lb-timeline-right">
-        <div className="lb-seg lb-zoom" role="radiogroup" aria-label="Zoom level">
-          {ZOOM_LEVELS.map((z, i) => (
-            <button type="button" key={z} className={zoom === z ? 'is-on' : ''} onClick={() => setZoom(z)} title={`${ZOOM_LABEL[z]} (${i + 1})`}>
-              <kbd>{i + 1}</kbd>
-              <span className="lb-hide-md">{ZOOM_LABEL[z]}</span>
-            </button>
-          ))}
-        </div>
         {zoom === 'micro' && <MicroChips />}
-        <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
+        <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} aria-pressed={heatmap} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
           <Icon name="flame" />
           <span className="lb-hide-sm">Heatmap</span>
         </button>
+        <span className="lb-divider" />
+        <Appearance />
       </div>
     </footer>
   );

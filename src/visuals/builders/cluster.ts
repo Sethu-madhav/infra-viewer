@@ -1,12 +1,13 @@
-import { BoxGeometry, TorusGeometry, Vector3, type Curve, type InstancedMesh, type Material } from 'three';
+import { CatmullRomCurve3, Color, Mesh, TorusGeometry, Vector3, type Curve, type InstancedMesh, type Material } from 'three';
+import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { AcceleratorSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { clusterLayout } from '@/core/layout';
+import { CLAY } from '../theme';
 import { createKit, finishKit, type Kit } from '../lib/kit';
-import { crystalMat, glowMat, iridescentMat, metalMat } from '../lib/materials';
-import { commit, instanced, instanceFloat, setTRS } from '../lib/instancing';
-import { polyCurve } from '../lib/geo';
-import { beamBundle } from '../lib/beams';
-import { familyStyle, type FamilyStyle } from '../lib/hardware';
+import { clayMat } from '../lib/materials';
+import { commit, instanced, setTRS } from '../lib/instancing';
+import { tubeBundle } from '../lib/beams';
+import { clusterPP, clusterStages, familyStyle, HBM_CLAY, stagePalette, type FamilyStyle } from '../lib/hardware';
 import { num } from '../lib/params';
 
 /** [x, y, z, sx, sy, sz] in node-local space (node base at y = 0). */
@@ -15,151 +16,202 @@ type Box = [number, number, number, number, number, number];
 type Ring = [number, number, number, number, number, number, number];
 
 interface Recipe {
-  chassis: Box[];
-  trim: Box[];
-  blades: Box[];
-  leds: Box[];
+  /** Tray or rack frame (family chassis clay). */
+  tray: Box[];
+  /** Navy GPU packages under the dies. */
+  packages: Box[];
+  /** One per GPU, in the family colour; these lift when the node is busy. */
+  dies: Box[];
   hbm: Box[];
+  /** Scale-up fabric inside the node: NVSwitch chips, switch trays, IF rails, ICI bridges. */
   bus: Box[];
   chiplets: Box[];
   rings: Ring[];
   pipes: Vector3[][];
 }
 
-const empty = (): Recipe => ({ chassis: [], trim: [], blades: [], leds: [], hbm: [], bus: [], chiplets: [], rings: [], pipes: [] });
+const empty = (): Recipe => ({ tray: [], packages: [], dies: [], hbm: [], bus: [], chiplets: [], rings: [], pipes: [] });
 const V = (x: number, y: number, z: number) => new Vector3(x, y, z);
 
+/** HGX baseboard: GPUs in two rows on a tray, each a navy package with its die and two HBM banks. */
 function hgx(n: number, hbmH: number, cooling: boolean): Recipe {
   const r = empty();
-  r.chassis.push([0, 0.5, 0, 4.8, 1.0, 4.0]);
-  r.trim.push([0, 1.02, 2.0, 4.85, 0.05, 0.05], [0, 1.02, -2.0, 4.85, 0.05, 0.05], [2.42, 0.5, 2.0, 0.05, 1.0, 0.05], [-2.42, 0.5, 2.0, 0.05, 1.0, 0.05]);
-  const sp = 4.2 / n;
+  r.tray.push([0, 0.3, 0, 5.0, 0.6, 4.2]);
+  const rows = n > 1 ? 2 : 1;
+  const cols = Math.ceil(n / rows);
+  const px = 4.4 / cols;
+  const hh = Math.min(0.6, hbmH);
   for (let i = 0; i < n; i++) {
-    const x = -2.1 + sp * (i + 0.5);
-    r.blades.push([x, 1.6, 0.2, sp * 0.68, 1.2, 2.8]);
-    r.leds.push([x, 1.6, 1.62, sp * 0.72, 1.05, 0.04]);
-    r.hbm.push([x, 2.2 + hbmH / 2, 0.2, sp * 0.45, hbmH, 0.9]);
+    const c = i % cols;
+    const x = -2.2 + px * (c + 0.5);
+    const z = rows === 1 ? 0 : i < cols ? 0.95 : -0.95;
+    r.packages.push([x, 0.72, z, px * 0.86, 0.24, 1.5]);
+    r.dies.push([x, 1.09, z, px * 0.46, 0.5, 0.78]);
+    for (const s of [-1, 1]) r.hbm.push([x + s * px * 0.34, 0.84 + hh / 2, z, px * 0.13, hh, 1.0]);
   }
-  r.bus.push([0, 1.6, -1.45, 4.3, 0.1, 0.1], [0, 2.05, -1.45, 4.3, 0.06, 0.06]);
-  for (let s = 0; s < 4; s++) r.bus.push([-1.5 + s, 1.6, -1.45, 0.3, 0.3, 0.3]);
+  if (rows === 2) for (let s = 0; s < 4; s++) r.bus.push([-1.65 + s * 1.1, 0.74, 0, 0.6, 0.28, 0.34]);
   if (cooling) {
-    r.pipes.push([V(-2.35, 1.1, 1.85), V(2.35, 1.1, 1.85), V(2.35, 1.1, -1.85), V(-2.35, 1.1, -1.85)]);
-    for (let i = 0; i < n; i += 2) {
-      const x = -2.1 + sp * (i + 0.5);
-      r.pipes.push([V(x, 1.1, 1.85), V(x, 2.15, 1.5), V(x, 2.15, -1.1), V(x, 1.1, -1.85)]);
+    r.pipes.push([V(-2.4, 0.72, 1.95), V(2.4, 0.72, 1.95), V(2.4, 0.72, -1.95), V(-2.4, 0.72, -1.95), V(-2.4, 0.72, 1.95)]);
+    for (let c = 0; c < cols; c += 2) {
+      const x = -2.2 + px * (c + 0.5);
+      r.pipes.push([V(x, 0.72, 1.95), V(x, 1.5, 1.3), V(x, 1.5, -1.3), V(x, 0.72, -1.95)]);
     }
   }
   return r;
 }
 
+/** NVL72-style rack: a frame with compute trays (four dies each) and the NVSwitch trays mid-rack. */
 function rack(n: number, hbmH: number, cooling: boolean): Recipe {
   const r = empty();
-  r.chassis.push([0, 0.1, 0, 3.2, 0.2, 2.1], [0, 6.75, 0, 3.2, 0.2, 2.1]);
-  for (const x of [-1.55, 1.55]) for (const z of [-1.0, 1.0]) r.trim.push([x, 3.4, z, 0.07, 6.6, 0.07]);
+  r.tray.push([0, 0.15, 0, 3.4, 0.3, 2.4], [0, 6.85, 0, 3.4, 0.3, 2.4], [0, 3.5, -1.0, 3.2, 6.4, 0.3]);
+  for (const x of [-1.55, 1.55]) r.tray.push([x, 3.5, 0.95, 0.26, 6.4, 0.26]);
   const trays = Math.ceil(n / 4);
   const switches = Math.max(1, Math.round(trays / 2));
   const slots = trays + switches;
-  const h = 6.3 / slots;
+  const h = 6.4 / slots;
+  const first = Math.floor((slots - switches) / 2);
   let gpu = 0;
   for (let s = 0; s < slots; s++) {
-    const y = 0.35 + h * (s + 0.5);
-    const mid = s >= Math.floor((slots - switches) / 2) && s < Math.floor((slots - switches) / 2) + switches;
-    if (mid) {
-      r.bus.push([0, y, 0, 2.8, h * 0.55, 1.6]);
+    const y = 0.3 + h * (s + 0.5);
+    if (s >= first && s < first + switches) {
+      r.bus.push([0, y, 0.1, 2.7, h * 0.62, 1.6]);
       continue;
     }
     for (let j = 0; j < 4 && gpu < n; j++, gpu++) {
       const x = -1.05 + 0.7 * j;
-      r.blades.push([x, y, 0, 0.6, h * 0.62, 1.7]);
-      r.leds.push([x, y, 0.87, 0.6, h * 0.4, 0.03]);
-      r.hbm.push([x, y + h * 0.31 + (hbmH * 0.2) / 2, -0.35, 0.16, hbmH * 0.2, 0.4]);
+      r.dies.push([x, y, 0.1, 0.58, h * 0.66, 1.6]);
+      r.hbm.push([x, y, -0.78, 0.4, h * (0.3 + 0.4 * Math.min(1, hbmH / 0.7)), 0.24]);
     }
   }
-  // NVLink spine at the back.
-  r.bus.push([0, 3.4, -1.0, 0.2, 6.3, 0.12], [-0.55, 3.4, -1.0, 0.06, 6.3, 0.06], [0.55, 3.4, -1.0, 0.06, 6.3, 0.06]);
-  if (cooling) for (const x of [-1.45, 1.45]) r.pipes.push([V(x, 0.3, 0.95), V(x, 6.5, 0.95), V(x, 6.5, -0.85), V(x, 0.3, -0.85)]);
+  if (cooling) for (const x of [-1.8, 1.8]) r.pipes.push([V(x, 0.4, 1.0), V(x, 6.6, 1.0), V(x, 6.6, -0.9), V(x, 0.4, -0.9)]);
   return r;
 }
 
-function oam(n: number, hbmH: number): Recipe {
+/** AMD OAM tray: square modules in two rows, eight chiplets and eight HBM stacks each, IF rails between. */
+function oam(n: number, hbmH: number, cooling: boolean): Recipe {
   const r = empty();
-  r.chassis.push([0, 0.4, 0, 4.8, 0.8, 4.0]);
-  r.trim.push([0, 0.82, 2.0, 4.85, 0.05, 0.05], [0, 0.82, -2.0, 4.85, 0.05, 0.05]);
-  const cols = Math.ceil(n / 2);
+  r.tray.push([0, 0.25, 0, 5.0, 0.5, 4.2]);
+  const rows = n > 1 ? 2 : 1;
+  const cols = Math.ceil(n / rows);
   const sx = 4.4 / cols;
+  const hh = Math.min(0.5, hbmH * 0.8);
   for (let i = 0; i < n; i++) {
     const x = -2.2 + sx * ((i % cols) + 0.5);
-    const z = i < cols ? 0.95 : -0.95;
-    r.blades.push([x, 0.86, z, sx * 0.82, 0.1, 1.6]);
-    for (let c = 0; c < 8; c++) r.chiplets.push([x - 0.14 + 0.28 * (c % 2), 0.95, z - 0.45 + 0.3 * Math.floor(c / 2), 0.22, 0.07, 0.24]);
-    for (let k = 0; k < 4; k++) {
-      r.hbm.push([x - sx * 0.33, 0.92 + hbmH / 2, z - 0.55 + 0.37 * k, 0.12, hbmH, 0.2]);
-      r.hbm.push([x + sx * 0.33, 0.92 + hbmH / 2, z - 0.55 + 0.37 * k, 0.12, hbmH, 0.2]);
-    }
+    const z = rows === 1 ? 0 : i < cols ? 0.95 : -0.95;
+    r.dies.push([x, 0.62, z, sx * 0.84, 0.24, 1.6]);
+    for (let c = 0; c < 8; c++) r.chiplets.push([x - 0.13 + 0.26 * (c % 2), 0.79, z - 0.45 + 0.3 * Math.floor(c / 2), 0.2, 0.1, 0.22]);
+    for (let k = 0; k < 4; k++)
+      for (const s of [-1, 1]) r.hbm.push([x + s * sx * 0.3, 0.74 + hh / 2, z - 0.55 + 0.37 * k, 0.11, hh, 0.22]);
   }
-  r.bus.push([0, 0.9, 0, 4.4, 0.06, 0.06], [0, 0.9, 1.85, 4.4, 0.06, 0.06], [0, 0.9, -1.85, 4.4, 0.06, 0.06]);
+  if (rows === 2) r.bus.push([0, 0.56, 0, 4.4, 0.12, 0.14]);
+  if (cooling) r.pipes.push([V(-2.4, 0.6, 1.95), V(2.4, 0.6, 1.95), V(2.4, 0.6, -1.95), V(-2.4, 0.6, -1.95), V(-2.4, 0.6, 1.95)]);
   return r;
 }
 
+/** TPU tray: chip cubes on a grid, ICI bridges between neighbours and a torus loop for the wrap-around. */
 function tpu(n: number, hbmGB: number, cooling: boolean): Recipe {
   const r = empty();
-  r.chassis.push([0, 0.15, 0, 4.4, 0.3, 4.4]);
-  const s = 0.85 + Math.min(0.35, hbmGB / 400);
+  r.tray.push([0, 0.2, 0, 4.4, 0.4, 4.4]);
   const side = Math.ceil(Math.sqrt(n));
   const step = 3.2 / side;
+  const sz = Math.min(0.85 + Math.min(0.35, hbmGB / 400), step * 0.7);
   const pos: [number, number][] = [];
   for (let i = 0; i < n; i++) {
     const x = -1.6 + step * ((i % side) + 0.5), z = -1.6 + step * (Math.floor(i / side) + 0.5);
     pos.push([x, z]);
-    const sz = Math.min(s, step * 0.7);
-    r.blades.push([x, 0.3 + sz / 2, z, sz, sz, sz]);
-    r.leds.push([x, 0.32 + sz, z, sz * 0.7, 0.04, sz * 0.7]);
+    r.dies.push([x, 0.4 + sz / 2, z, sz, sz, sz]);
   }
-  // ICI links between neighbours (rings in the link plane).
   for (let i = 0; i < n; i++)
     for (let j = i + 1; j < n; j++) {
       const dx = pos[j][0] - pos[i][0], dz = pos[j][1] - pos[i][1];
       if (Math.abs(Math.hypot(dx, dz) - step) > 1e-3) continue;
-      r.rings.push([(pos[i][0] + pos[j][0]) / 2, 0.75, (pos[i][1] + pos[j][1]) / 2, 0, Math.abs(dx) > 0 ? Math.PI / 2 : 0, 0, step * 0.3]);
+      const len = step - sz + 0.3;
+      const mx = (pos[i][0] + pos[j][0]) / 2, mz = (pos[i][1] + pos[j][1]) / 2;
+      r.bus.push(Math.abs(dx) > 0 ? [mx, 0.4 + sz * 0.35, mz, len, 0.2, 0.24] : [mx, 0.4 + sz * 0.35, mz, 0.24, 0.2, len]);
     }
-  r.rings.push([0, 1.75, 0, Math.PI / 2, 0, 0, 1.8]);
-  if (cooling) r.pipes.push([V(-2.1, 0.35, 2.1), V(2.1, 0.35, 2.1), V(2.1, 0.35, -2.1), V(-2.1, 0.35, -2.1)]);
+  r.rings.push([0, 0.4 + sz + 0.3, 0, Math.PI / 2, 0, 0, 1.75]);
+  if (cooling) r.pipes.push([V(-2.0, 0.45, 2.0), V(2.0, 0.45, 2.0), V(2.0, 0.45, -2.0), V(-2.0, 0.45, -2.0), V(-2.0, 0.45, 2.0)]);
   return r;
 }
 
-function boxes(kit: Kit, list: Box[], nodes: readonly (readonly number[])[], mat: Material, name: string): InstancedMesh | null {
-  if (list.length === 0) return null;
-  const geo = kit.bag.add(new BoxGeometry(1, 1, 1));
-  const m = instanced(kit, geo, mat, list.length * nodes.length, name);
-  let i = 0;
-  for (const p of nodes) for (const b of list) setTRS(m, i++, p[0] + b[0], p[1] + b[1], p[2] + b[2], 0, 0, 0, b[3], b[4], b[5]);
-  commit(m);
-  kit.root.add(m);
-  return m;
+/**
+ * Instanced rounded boxes: one InstancedMesh per distinct box size, so the corner radius never
+ * stretches. Small parts use the cheapest rounding (thousands of them per cluster).
+ */
+function rboxes(kit: Kit, list: Box[], nodes: readonly (readonly number[])[], mat: Material, name: string, round = 0.28): InstancedMesh[] {
+  if (list.length === 0 || nodes.length === 0) return [];
+  const groups = new Map<string, Box[]>();
+  for (const b of list) {
+    const key = `${b[3].toFixed(3)}|${b[4].toFixed(3)}|${b[5].toFixed(3)}`;
+    const g = groups.get(key);
+    if (g) g.push(b);
+    else groups.set(key, [b]);
+  }
+  const out: InstancedMesh[] = [];
+  for (const g of groups.values()) {
+    const [, , , w, h, d] = g[0];
+    const big = Math.max(w, h, d) > 2;
+    const r = Math.min(w, h, d) * round;
+    const geo = kit.bag.add(new RoundedBoxGeometry(w, h, d, big && !kit.low ? 3 : 1, Math.max(0.01, r)));
+    const m = instanced(kit, geo, mat, g.length * nodes.length, name);
+    let i = 0;
+    for (const p of nodes) for (const b of g) setTRS(m, i++, p[0] + b[0], p[1] + b[1], p[2] + b[2]);
+    commit(m);
+    kit.root.add(m);
+    out.push(m);
+  }
+  return out;
 }
 
-/** Cluster view: every visible node as a family-specific chassis with instanced GPU blades, HBM stacks and NVLink bus. */
+/**
+ * Cluster view as a Soft 3D diorama. A bone ground plinth carries one stepped platform per
+ * pipeline stage (pale clay tinted with the stage colour, each a step higher than the last), and on
+ * them every visible node from clusterLayout: a family-specific tray or rack holding instanced GPU
+ * dies, HBM stacks and the scale-up fabric. Busy dies lift a little in a wave that follows the
+ * training phase. Everything repeated is instanced, so even a 72-GPU rack × 32 nodes is a handful of
+ * draw calls.
+ */
 export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildContext, spec: AcceleratorSpec): VisualHandle {
   const kit = createKit(theme, ctx, `cluster-${spec.id}`);
   const gpuCount = Math.round(num(params, 'gpuCount', ctx.sim?.context.cluster.gpuCount ?? 64, 1, 1e7));
   const L = clusterLayout(gpuCount, spec.devicesPerNode, kit.low ? 16 : 32);
   const st: FamilyStyle = familyStyle(spec, theme);
   const hbmH = 0.15 + Math.min(1, spec.hbmGB / 300) * 0.55;
-  const tdp = Math.max(100, spec.tdpWatts || 700);
-  const tdpGlow = 0.6 + Math.min(2, tdp / 700);
   const dpn = L.devicesPerNode;
-  const recipe = st.form === 'rack' ? rack(dpn, hbmH, st.cooling) : st.form === 'oam' ? oam(dpn, hbmH) : st.form === 'tpu' ? tpu(dpn, spec.hbmGB, st.cooling) : hgx(dpn, hbmH, st.cooling);
-  const nodes = L.nodePositions;
-  boxes(kit, recipe.chassis, nodes, metalMat(kit, st.chassis, { emissive: st.trim, emissiveIntensity: 0.05 }), 'chassis');
-  boxes(kit, recipe.trim, nodes, glowMat(kit, st.trim, 2.2), 'trim');
-  boxes(kit, recipe.blades, nodes, st.form === 'tpu' ? iridescentMat(kit, st.blade, { emissive: st.glow, emissiveIntensity: 0.25 * tdpGlow, metalness: 0.4 }) : metalMat(kit, st.blade, { emissive: st.glow, emissiveIntensity: 0.18 * tdpGlow }), 'gpu-blades');
-  const leds = boxes(kit, recipe.leds, nodes, crystalMat(kit, { color: st.glow, intensity: 0.9 + 0.6 * tdpGlow, body: 1, rim: 1, opacity: 0.95, glowAttr: true, glowGain: 1.5, depthWrite: true }), 'blade-leds');
-  boxes(kit, recipe.hbm, nodes, crystalMat(kit, { color: st.form === 'oam' ? theme.accent.amber : theme.accent.violet, intensity: 1.5, body: 0.8, opacity: 0.85, base: -0.5, height: 1, depthWrite: true }), 'hbm-stacks');
-  boxes(kit, recipe.bus, nodes, crystalMat(kit, { color: st.form === 'oam' ? theme.accent.coral : theme.accent.ice, intensity: 2.2, body: 1, rim: 1.5, opacity: 0.9, pulse: 1.4, depthWrite: true }), 'nvlink-bus');
-  boxes(kit, recipe.chiplets, nodes, glowMat(kit, st.glow, 1.4 + 0.5 * tdpGlow), 'chiplets');
+  const recipe = st.form === 'rack' ? rack(dpn, hbmH, st.cooling) : st.form === 'oam' ? oam(dpn, hbmH, st.cooling) : st.form === 'tpu' ? tpu(dpn, spec.hbmGB, st.cooling) : hgx(dpn, hbmH, st.cooling);
+  const stages = clusterStages(L, clusterPP(ctx));
+  const nodes = L.nodePositions.map((p, i) => [p[0], p[1] + stages.nodeLift[i], p[2]] as const);
+
+  // Ground plinth: its top is the cluster's y = 0, its base the stage floor (VIEW_ORIGIN.cluster.y below).
+  const PLINTH_H = 1.2;
+  const margin = 1.4;
+  const gw = Math.max(1, L.cols) * L.spacing + margin * 2 - L.spacing * 0.2;
+  const gd = Math.max(1, L.rows) * L.spacing + margin * 2 - L.spacing * 0.2;
+  const ground = new Mesh(kit.bag.add(new RoundedBoxGeometry(gw, PLINTH_H, gd, kit.seg(4, 2), 0.55)), clayMat(kit, CLAY.bone));
+  ground.position.y = -PLINTH_H / 2;
+  ground.name = 'ground-plinth';
+  kit.root.add(ground);
+
+  // Stage platforms: one rounded slab per stage, each a step higher, tinted with the stage colour.
+  const palette = stagePalette(theme);
+  for (const p of stages.platforms) {
+    const tint = stages.count > 1 ? new Color(CLAY.boneLight).lerp(new Color(palette[p.stage % palette.length]), 0.42) : CLAY.boneLight;
+    const w = p.x1 - p.x0, d = p.z1 - p.z0;
+    const plat = new Mesh(kit.bag.add(new RoundedBoxGeometry(w, p.top, d, kit.seg(3, 1), Math.min(0.32, p.top * 0.45))), clayMat(kit, tint, { roughness: 0.85 }));
+    plat.position.set((p.x0 + p.x1) / 2, p.top / 2, (p.z0 + p.z1) / 2);
+    plat.name = `stage-platform-${p.stage}`;
+    kit.root.add(plat);
+  }
+
+  rboxes(kit, recipe.tray, nodes, clayMat(kit, st.chassis, { roughness: 0.7 }), 'node-trays', 0.12);
+  rboxes(kit, recipe.packages, nodes, clayMat(kit, CLAY.navy), 'gpu-packages', 0.2);
+  const dies = rboxes(kit, recipe.dies, nodes, clayMat(kit, st.blade, { roughness: 0.65, clearcoat: 0.2 }), 'gpu-dies', 0.22);
+  const hbm = rboxes(kit, recipe.hbm, nodes, clayMat(kit, HBM_CLAY), 'hbm-stacks', 0.3);
+  rboxes(kit, recipe.bus, nodes, clayMat(kit, st.trim, { roughness: 0.7 }), 'scale-up-bus', 0.3);
+  const chiplets = rboxes(kit, recipe.chiplets, nodes, clayMat(kit, st.glow), 'chiplets', 0.3);
   if (recipe.rings.length) {
-    const tg = kit.bag.add(new TorusGeometry(1, 0.06, 6, kit.seg(32, 16)));
-    const rings = instanced(kit, tg, glowMat(kit, theme.accent.teal, 2.6), recipe.rings.length * nodes.length, 'ici-rings');
+    const tg = kit.bag.add(new TorusGeometry(1, 0.07, kit.seg(10, 6), kit.seg(40, 20)));
+    const rings = instanced(kit, tg, clayMat(kit, st.trim), recipe.rings.length * nodes.length, 'ici-rings');
     let i = 0;
     for (const p of nodes) for (const r of recipe.rings) setTRS(rings, i++, p[0] + r[0], p[1] + r[1], p[2] + r[2], r[3], r[4], r[5], r[6]);
     commit(rings);
@@ -167,26 +219,42 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
   }
   if (recipe.pipes.length) {
     const curves: Curve<Vector3>[] = [];
-    for (const p of nodes) for (const pts of recipe.pipes) curves.push(polyCurve(pts.map((v) => v.clone().add(V(p[0], p[1], p[2])))));
-    kit.root.add(beamBundle(kit, curves, { radius: 0.06, tubular: 32, radial: 6 }, { color: '#c7e3df', intensity: 1.8, base: 0.5, dash: 6, speed: 0.5 }));
+    for (const p of nodes) for (const pts of recipe.pipes) curves.push(new CatmullRomCurve3(pts.map((v) => v.clone().add(V(p[0], p[1], p[2]))), false, 'catmullrom', 0.1));
+    const pipes = new Mesh(tubeBundle(kit, curves, { radius: 0.075, tubular: 40, radial: 8 }), clayMat(kit, st.glow, { roughness: 0.6 }));
+    pipes.name = 'cooling-loops';
+    pipes.frustumCulled = false;
+    kit.root.add(pipes);
   }
-  const glow = leds ? instanceFloat(leds, 'aGlow', 0) : null;
-  const perNode = recipe.leds.length;
+
+  // Busy dies lift (racks: slide out like drawers; OAM modules carry their chiplets and HBM along).
+  // Only one matrix element per instance is rewritten each frame.
+  const moving = st.form === 'oam' ? [...dies, ...chiplets, ...hbm] : dies;
+  const axis = st.form === 'rack' ? 14 : 13;
+  const amp = st.form === 'rack' ? 0.22 : st.form === 'tpu' ? 0.16 : 0.12;
+  const perNode = moving.map((m) => m.count / Math.max(1, nodes.length));
+  const baseVal = moving.map((m) => Float32Array.from({ length: m.count }, (_, i) => m.instanceMatrix.array[i * 16 + axis]));
   const half = ((L.cols - 1) / 2) * L.spacing || 1;
+  const nodeX = nodes.map((p) => p[0] / half);
   return finishKit(kit, {
     radius: Math.max(4, Math.hypot(L.cols, L.rows) * L.spacing * 0.5 + 3),
     halo: false,
     update(a) {
-      if (!glow) return;
-      const arr = glow.array as Float32Array;
       const sync = a.phase === 'sync';
-      for (let n = 0; n < nodes.length; n++) {
-        const x = nodes[n][0] / half;
-        const wave = sync ? 0.6 + 0.4 * Math.sin(a.t * 8) : 0.5 + 0.5 * Math.sin(a.t * 3 - x * 2 * a.dir);
-        const v = wave * a.activity;
-        for (let k = 0; k < perNode; k++) arr[n * perNode + k] = v;
+      for (let d = 0; d < moving.length; d++) {
+        const m = moving[d];
+        const arr = m.instanceMatrix.array as Float32Array;
+        const base = baseVal[d];
+        const k = perNode[d];
+        for (let n = 0; n < nodes.length; n++) {
+          const wave = sync ? 0.5 + 0.5 * Math.sin(a.t * 6) : Math.max(0, Math.sin(a.t * 3 - nodeX[n] * 2 * a.dir));
+          const off = amp * wave * a.activity;
+          for (let j = 0; j < k; j++) {
+            const i = n * k + j;
+            arr[i * 16 + axis] = base[i] + off;
+          }
+        }
+        m.instanceMatrix.needsUpdate = true;
       }
-      glow.needsUpdate = true;
     },
   });
 }
