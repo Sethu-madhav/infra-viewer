@@ -4,14 +4,12 @@ import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
 import { carryOverParams, defaultsOf, normalizeParams } from '@/core/defineModule';
 import { acceleratorById } from '@/data/registries/accelerators';
-import { AB_DEMO, DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
+import { DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
 import { sanitizeConfig } from './sanitize';
 import { loadUserPresets, saveUserPresets } from './userPresets';
 import type { Preset } from '@/data/presets';
 import { decodeShared, encodeSharedCompact, type SharedState } from './url';
 
-export type Side = 'a' | 'b';
-export type AbMode = 'off' | 'split' | 'ghost';
 export type MicroSlot = 'embedding' | 'posenc' | 'norm' | 'attention' | 'kernel' | 'ffn';
 export const MICRO_SLOTS: readonly MicroSlot[] = ['embedding', 'posenc', 'norm', 'attention', 'kernel', 'ffn'];
 export const ZOOM_LEVELS: readonly ZoomLevel[] = ['cluster', 'stack', 'layer', 'micro'];
@@ -27,20 +25,17 @@ export interface Toast {
 }
 
 export interface AppState {
-  configs: Record<Side, ArchConfig>;
-  /** Preset each side was loaded from (null = custom / URL). */
-  presetIds: Record<Side, string | null>;
-  /** True until the side is edited after loading a preset. */
-  pristine: Record<Side, boolean>;
-  activeSide: Side;
-  abMode: AbMode;
+  config: ArchConfig;
+  /** Preset the config was loaded from (null = custom / URL). */
+  presetId: string | null;
+  /** True until the config is edited after loading a preset. */
+  pristine: boolean;
   zoom: ZoomLevel;
   /** Incremented on every zoom request so re-pressing the same level re-frames the camera. */
   flyNonce: number;
   microSlot: MicroSlot;
   selectedSlot: SlotId | null;
   hoveredSlot: SlotId | null;
-  hoveredSide: Side;
   playing: boolean;
   speed: number;
   heatmap: boolean;
@@ -50,25 +45,18 @@ export interface AppState {
   /** Presets the user added (e.g. imported from Hugging Face), persisted in localStorage. */
   userPresets: Preset[];
 
-  setModule(side: Side, slot: SlotId, moduleId: string): void;
-  setParam(side: Side, slot: SlotId, key: string, value: ParamValue): void;
-  setModel(side: Side, patch: Partial<ModelDims>): void;
-  setTraining(side: Side, patch: Partial<TrainingConfig>): void;
-  loadPreset(side: Side, presetId: string): void;
-  /** Add (or replace by id) a user preset, persist it, and load it into `side`. */
-  addUserPreset(preset: Preset, side: Side): void;
-  /** Delete a user preset; sides showing it keep their config as a custom one. */
+  setModule(slot: SlotId, moduleId: string): void;
+  setParam(slot: SlotId, key: string, value: ParamValue): void;
+  setModel(patch: Partial<ModelDims>): void;
+  setTraining(patch: Partial<TrainingConfig>): void;
+  loadPreset(presetId: string): void;
+  /** Add (or replace by id) a user preset, persist it, and load it. */
+  addUserPreset(preset: Preset): void;
+  /** Delete a user preset; if currently shown, keep its config as a custom one. */
   removeUserPreset(id: string): void;
-  /** Reload the preset this side came from, discarding edits (no-op for custom / URL configs). */
-  resetPreset(side: Side): void;
-  /** Load the spec's A/B demo pair (Classic Baseline vs Frontier Showcase) and enter split mode. */
-  loadAbDemo(): void;
-  loadConfigs(input: { a: unknown; b?: unknown; ab?: AbMode; zoom?: ZoomLevel; micro?: MicroSlot; heat?: boolean }, source: string): void;
-  swapAB(): void;
-  copyAtoB(): void;
-  setActiveSide(side: Side): void;
-  setAbMode(mode: AbMode): void;
-  cycleAbMode(): void;
+  /** Reload the preset this config came from, discarding edits (no-op for custom / URL configs). */
+  resetPreset(): void;
+  loadConfig(input: { a: unknown; zoom?: ZoomLevel; micro?: MicroSlot; heat?: boolean }, source: string): void;
   setZoom(zoom: ZoomLevel): void;
   setMicroSlot(slot: MicroSlot): void;
   select(slot: SlotId | null): void;
@@ -77,7 +65,7 @@ export interface AppState {
    * first). In micro view a micro-capable slot becomes the close-up subject instead.
    */
   focusSlot(slot: SlotId | null): void;
-  hover(slot: SlotId | null, side?: Side): void;
+  hover(slot: SlotId | null): void;
   /** Re-frame the camera on the current zoom level (also clears the selection). */
   reframe(): void;
   togglePlay(): void;
@@ -92,61 +80,32 @@ export interface AppState {
 
 let toastSeq = 1;
 
-/** Below this width a split view collapses both side panels so each viewport keeps room. */
-export const SPLIT_COLLAPSE_PX = 1500;
-
-/** Panel state to apply when entering `mode`: split on a narrow window closes the side panels. */
-function narrowSplit(mode: AbMode): Partial<Pick<AppState, 'sidebarOpen' | 'telemetryOpen'>> {
-  const wide = typeof window !== 'undefined' ? window.innerWidth : 1600;
-  return mode === 'split' && wide < SPLIT_COLLAPSE_PX ? { sidebarOpen: false, telemetryOpen: false } : {};
-}
-
 function presetConfig(id: string): ArchConfig {
   const p = getPreset(id) ?? PRESETS[0]!;
   return sanitizeConfig(p.config).config;
 }
 
-/** B for A/B: the preset's declared `abPartner`, else a copy of A (a "what-if" sandbox). */
-function defaultB(aPresetId: string | null, a: ArchConfig): { config: ArchConfig; presetId: string | null } {
-  const partner = aPresetId ? getPreset(aPresetId)?.abPartner : undefined;
-  if (partner && getPreset(partner)) return { config: presetConfig(partner), presetId: partner };
-  return { config: a, presetId: aPresetId };
-}
-
 function initialState() {
   const warnings: string[] = [];
-  let a: ArchConfig;
-  let b: ArchConfig;
-  let ab: AbMode = 'off';
+  let config: ArchConfig;
   let zoom: ZoomLevel = 'layer';
   let micro: MicroSlot = 'attention';
   let heat = false;
-  let presetA: string | null = DEFAULT_PRESET_ID;
-  let presetB: string | null = DEFAULT_PRESET_ID;
+  let presetId: string | null = DEFAULT_PRESET_ID;
   const shared = typeof location !== 'undefined' ? decodeShared(location.hash) : null;
   if (shared) {
     const sa = sanitizeConfig(shared.a);
-    a = sa.config;
+    config = sa.config;
     warnings.push(...sa.warnings);
-    if (shared.b) {
-      const sb = sanitizeConfig(shared.b);
-      b = sb.config;
-      warnings.push(...sb.warnings);
-    } else b = a;
-    ab = shared.ab;
     zoom = shared.zoom;
     micro = shared.micro ?? 'attention';
     heat = shared.heat ?? false;
-    presetA = null;
-    presetB = null;
+    presetId = null;
   } else {
-    a = presetConfig(DEFAULT_PRESET_ID);
-    const d = defaultB(DEFAULT_PRESET_ID, a);
-    b = d.config;
-    presetB = d.presetId;
+    config = presetConfig(DEFAULT_PRESET_ID);
   }
   const wide = typeof window !== 'undefined' ? window.innerWidth : 1600;
-  return { a, b, ab, zoom, micro, heat, presetA, presetB, warnings, sidebarOpen: wide >= 1024, telemetryOpen: wide >= 1440 };
+  return { config, zoom, micro, heat, presetId, warnings, sidebarOpen: wide >= 1024, telemetryOpen: wide >= 1440 };
 }
 
 const init = initialState();
@@ -159,22 +118,18 @@ export const useStore = create<AppState>()((set, get) => {
   /** Built-in or user preset by id. */
   const findPreset = (id: string): Preset | undefined => getPreset(id) ?? get().userPresets.find((p) => p.id === id);
 
-  /** Apply an edit to one side; marks it non-pristine. */
-  const edit = (side: Side, fn: (c: ArchConfig) => ArchConfig) =>
-    set((s) => ({ configs: { ...s.configs, [side]: fn(s.configs[side]) }, pristine: { ...s.pristine, [side]: false } }));
+  /** Apply an edit to the active config; marks it non-pristine. */
+  const edit = (fn: (c: ArchConfig) => ArchConfig) => set((s) => ({ config: fn(s.config), pristine: false }));
 
   return {
-    configs: { a: init.a, b: init.b },
-    presetIds: { a: init.presetA, b: init.presetB },
-    pristine: { a: init.presetA !== null, b: init.presetB !== null },
-    activeSide: 'a',
-    abMode: init.ab,
+    config: init.config,
+    presetId: init.presetId,
+    pristine: init.presetId !== null,
     zoom: init.zoom,
     flyNonce: 0,
     microSlot: init.micro,
     selectedSlot: null,
     hoveredSlot: null,
-    hoveredSide: 'a',
     playing: true,
     speed: 1,
     heatmap: init.heat,
@@ -183,14 +138,14 @@ export const useStore = create<AppState>()((set, get) => {
     toasts: init.warnings.map((m) => ({ id: toastSeq++, kind: 'warning' as const, message: m })),
     userPresets: typeof localStorage !== 'undefined' ? loadUserPresets() : [],
 
-    setModule(side, slot, moduleId) {
+    setModule(slot, moduleId) {
       const mod = registry.get(moduleId);
       if (!mod) {
         get().pushToast('error', `Unknown module "${moduleId}"`);
         return;
       }
       let fabricNote: string | null = null;
-      edit(side, (c) => {
+      edit((c) => {
         const old = c.slots[slot];
         if (old?.moduleId === moduleId) return c;
         const params = old ? carryOverParams(mod.schema, old.params) : defaultsOf(mod.schema);
@@ -210,8 +165,8 @@ export const useStore = create<AppState>()((set, get) => {
       if (fabricNote) get().pushToast('info', fabricNote);
     },
 
-    setParam(side, slot, key, value) {
-      edit(side, (c) => {
+    setParam(slot, key, value) {
+      edit((c) => {
         const sel = c.slots[slot];
         const mod = registry.get(sel.moduleId);
         const params = { ...sel.params, [key]: value };
@@ -219,48 +174,40 @@ export const useStore = create<AppState>()((set, get) => {
       });
     },
 
-    setModel(side, patch) {
-      edit(side, (c) => ({ ...c, model: { ...c.model, ...patch } }));
+    setModel(patch) {
+      edit((c) => ({ ...c, model: { ...c.model, ...patch } }));
     },
 
-    setTraining(side, patch) {
-      edit(side, (c) => ({ ...c, training: { ...c.training, ...patch } }));
+    setTraining(patch) {
+      edit((c) => ({ ...c, training: { ...c.training, ...patch } }));
     },
 
-    loadPreset(side, presetId) {
+    loadPreset(presetId) {
       const p = findPreset(presetId);
       if (!p) {
         get().pushToast('error', `Unknown preset "${presetId}"`);
         return;
       }
       const { config, warnings } = sanitizeConfig(p.config);
-      set((s) => ({
-        configs: { ...s.configs, [side]: config },
-        presetIds: { ...s.presetIds, [side]: presetId },
-        pristine: { ...s.pristine, [side]: true },
-      }));
+      set({ config, presetId, pristine: true });
       warnings.forEach((w) => get().pushToast('warning', w));
-      if (side === 'a' && p.abPartner && get().pristine.b) {
-        const d = defaultB(presetId, config);
-        set((s) => ({ configs: { ...s.configs, b: d.config }, presetIds: { ...s.presetIds, b: d.presetId } }));
-      }
     },
 
-    resetPreset(side) {
-      const id = get().presetIds[side];
+    resetPreset() {
+      const id = get().presetId;
       if (!id) return;
       const p = findPreset(id);
       if (!p) return;
       const { config } = sanitizeConfig(p.config);
-      set((s) => ({ configs: { ...s.configs, [side]: config }, pristine: { ...s.pristine, [side]: true } }));
-      get().pushToast('info', `Reset ${side.toUpperCase()} to "${p.name}"`);
+      set({ config, pristine: true });
+      get().pushToast('info', `Reset to "${p.name}"`);
     },
 
-    addUserPreset(preset, side) {
+    addUserPreset(preset) {
       const userPresets = [...get().userPresets.filter((p) => p.id !== preset.id), preset];
       saveUserPresets(userPresets);
       set({ userPresets });
-      get().loadPreset(side, preset.id);
+      get().loadPreset(preset.id);
       set((s) => ({ flyNonce: s.flyNonce + 1, selectedSlot: null }));
     },
 
@@ -271,60 +218,26 @@ export const useStore = create<AppState>()((set, get) => {
       saveUserPresets(userPresets);
       set((s) => ({
         userPresets,
-        presetIds: { a: s.presetIds.a === id ? null : s.presetIds.a, b: s.presetIds.b === id ? null : s.presetIds.b },
-        pristine: { a: s.presetIds.a === id ? false : s.pristine.a, b: s.presetIds.b === id ? false : s.pristine.b },
+        presetId: s.presetId === id ? null : s.presetId,
+        pristine: s.presetId === id ? false : s.pristine,
       }));
       get().pushToast('info', `Removed preset "${p.name}"`);
     },
 
-    loadAbDemo() {
-      get().loadPreset('a', AB_DEMO.a);
-      get().loadPreset('b', AB_DEMO.b);
-      const mode = get().abMode === 'off' ? 'split' : get().abMode;
-      set((s) => ({ abMode: mode, flyNonce: s.flyNonce + 1, ...narrowSplit(mode) }));
-    },
-
-    loadConfigs(input, source) {
+    loadConfig(input, source) {
       const sa = sanitizeConfig(input.a);
-      const sb = input.b !== undefined ? sanitizeConfig(input.b) : null;
       set((s) => ({
-        configs: { a: sa.config, b: sb ? sb.config : s.configs.b },
-        presetIds: { a: null, b: sb ? null : s.presetIds.b },
-        pristine: { a: false, b: sb ? false : s.pristine.b },
-        abMode: input.ab ?? (sb ? s.abMode : s.abMode),
+        config: sa.config,
+        presetId: null,
+        pristine: false,
         zoom: input.zoom ?? s.zoom,
         microSlot: input.micro ?? s.microSlot,
         heatmap: input.heat ?? s.heatmap,
         flyNonce: s.flyNonce + 1,
         selectedSlot: null,
       }));
-      [...sa.warnings, ...(sb?.warnings ?? [])].forEach((w) => get().pushToast('warning', w));
+      sa.warnings.forEach((w) => get().pushToast('warning', w));
       get().pushToast('success', `Loaded configuration from ${source}`);
-    },
-
-    swapAB() {
-      set((s) => ({
-        configs: { a: s.configs.b, b: s.configs.a },
-        presetIds: { a: s.presetIds.b, b: s.presetIds.a },
-        pristine: { a: s.pristine.b, b: s.pristine.a },
-      }));
-    },
-
-    copyAtoB() {
-      set((s) => ({ configs: { ...s.configs, b: s.configs.a }, presetIds: { ...s.presetIds, b: s.presetIds.a }, pristine: { ...s.pristine, b: s.pristine.a } }));
-    },
-
-    setActiveSide(side) {
-      if (get().activeSide !== side) set({ activeSide: side, selectedSlot: null });
-    },
-
-    setAbMode(mode) {
-      set((s) => ({ abMode: mode, activeSide: mode === 'off' ? 'a' : s.activeSide, selectedSlot: mode === 'off' && s.activeSide === 'b' ? null : s.selectedSlot, ...(mode !== s.abMode ? narrowSplit(mode) : {}) }));
-    },
-
-    cycleAbMode() {
-      const order: AbMode[] = ['off', 'split', 'ghost'];
-      get().setAbMode(order[(order.indexOf(get().abMode) + 1) % order.length]!);
     },
 
     setZoom(zoom) {
@@ -365,9 +278,8 @@ export const useStore = create<AppState>()((set, get) => {
       });
     },
 
-    hover(slot, side = 'a') {
-      const s = get();
-      if (s.hoveredSlot !== slot || s.hoveredSide !== side) set({ hoveredSlot: slot, hoveredSide: side });
+    hover(slot) {
+      if (get().hoveredSlot !== slot) set({ hoveredSlot: slot });
     },
 
     reframe() {
@@ -426,12 +338,10 @@ export function goToZoom(zoom: ZoomLevel): void {
 
 /* ────────────────────────── URL hash sync ────────────────────────── */
 
-/** Full state for JSON export (B only while A/B is on). */
+/** Full state for JSON export. */
 export function currentShared(): SharedState {
   const s = useStore.getState();
-  const shared: SharedState = { a: s.configs.a, ab: s.abMode, zoom: s.zoom, micro: s.microSlot, heat: s.heatmap };
-  if (s.abMode !== 'off') shared.b = s.configs.b;
-  return shared;
+  return { a: s.config, zoom: s.zoom, micro: s.microSlot, heat: s.heatmap };
 }
 
 export function shareUrl(): string {
@@ -444,7 +354,7 @@ let lastWrittenHash = '';
 export function installUrlSync(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsub = useStore.subscribe((s, prev) => {
-    if (s.configs === prev.configs && s.abMode === prev.abMode && s.zoom === prev.zoom && s.microSlot === prev.microSlot && s.heatmap === prev.heatmap) return;
+    if (s.config === prev.config && s.zoom === prev.zoom && s.microSlot === prev.microSlot && s.heatmap === prev.heatmap) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       const hash = '#' + encodeSharedCompact(currentShared());
@@ -457,7 +367,7 @@ export function installUrlSync(): () => void {
   const onHash = () => {
     if (location.hash === lastWrittenHash) return;
     const d = decodeShared(location.hash);
-    if (d) useStore.getState().loadConfigs(d, 'link');
+    if (d) useStore.getState().loadConfig(d, 'link');
   };
   window.addEventListener('hashchange', onHash);
   return () => {

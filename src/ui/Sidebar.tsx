@@ -4,8 +4,7 @@ import type { Issue, NumberParamDef, SlotDef } from '@/core/types';
 import { UI_SLOT_ORDER } from '@/core/slots';
 import { registry } from '@/core/registry';
 import { useStore } from '@/state/store';
-import { useActiveSim } from '@/state/sim';
-import { getSimError } from '@/state/sim';
+import { getSimError, useSim } from '@/state/sim';
 import { ModuleChips, NumberSlider, ParamControl, ParamControls, Section, SeverityChip } from './controls';
 import { fmtCount, fmtDays, fmtPct, fmtSeconds, fmtTokens } from './format';
 import { Icon } from './icons';
@@ -46,27 +45,26 @@ const SHARE_LOOP_KV = {
 const snapHeadDim = (v: number) => Math.min(DIMS.headDim.max, Math.max(DIMS.headDim.min, Math.round(v / 8) * 8));
 
 function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
-  const side = useStore((s) => s.activeSide);
-  const model = useStore((s) => s.configs[s.activeSide].model);
-  const training = useStore((s) => s.configs[s.activeSide].training);
+  const model = useStore((s) => s.config.model);
+  const training = useStore((s) => s.config.training);
   const setModel = useStore((s) => s.setModel);
   const setTraining = useStore((s) => s.setTraining);
   // Lock d_model: changing the head count rescales head_dim (and vice versa) so the width stays fixed.
   const [lockD, setLockD] = useState(false);
-  const onHeads = (v: number) => setModel(side, lockD ? { nHeads: v, headDim: snapHeadDim(model.dModel / v) } : { nHeads: v });
+  const onHeads = (v: number) => setModel(lockD ? { nHeads: v, headDim: snapHeadDim(model.dModel / v) } : { nHeads: v });
   const onHeadDim = (v: number) =>
-    setModel(side, lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
+    setModel(lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
   const loopPasses = model.loopPasses ?? 1;
   const looped = loopPasses > 1;
   const loopStart = Math.min(model.loopStart ?? 0, model.nLayers);
   const loopEnd = Math.max(loopStart, Math.min(model.loopEnd ?? model.nLayers, model.nLayers));
   const effLayers = looped ? model.nLayers + (loopPasses - 1) * Math.max(0, (model.loopEnd ?? model.nLayers) - (model.loopStart ?? 0)) : model.nLayers;
   const onLayers = (v: number) =>
-    setModel(side, looped ? { nLayers: v, loopStart: Math.min(loopStart, v), loopEnd: Math.min(loopEnd, v) } : { nLayers: v });
+    setModel(looped ? { nLayers: v, loopStart: Math.min(loopStart, v), loopEnd: Math.min(loopEnd, v) } : { nLayers: v });
   const onLoopPasses = (v: number) => {
-    if (v <= 1) setModel(side, { loopPasses: undefined, loopStart: undefined, loopEnd: undefined, backpropPasses: undefined, shareLoopKv: undefined });
-    else if (!looped) setModel(side, { loopPasses: v, loopStart: 0, loopEnd: model.nLayers });
-    else setModel(side, { loopPasses: v, ...(model.backpropPasses !== undefined && model.backpropPasses > v ? { backpropPasses: v } : {}) });
+    if (v <= 1) setModel({ loopPasses: undefined, loopStart: undefined, loopEnd: undefined, backpropPasses: undefined, shareLoopKv: undefined });
+    else if (!looped) setModel({ loopPasses: v, loopStart: 0, loopEnd: model.nLayers });
+    else setModel({ loopPasses: v, ...(model.backpropPasses !== undefined && model.backpropPasses > v ? { backpropPasses: v } : {}) });
   };
   const coreStart = { ...num('Core start', 0, model.nLayers), description: 'First layer of the looped core block (0-indexed)' };
   const coreEnd = { ...num('Core end', loopStart, model.nLayers), description: 'Exclusive end layer of the looped core block' };
@@ -94,14 +92,14 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
             <NumberSlider
               def={coreStart}
               value={loopStart}
-              onChange={(v) => setModel(side, { loopStart: v, loopEnd: Math.max(v, loopEnd) })}
+              onChange={(v) => setModel({ loopStart: v, loopEnd: Math.max(v, loopEnd) })}
             />
-            <NumberSlider def={coreEnd} value={loopEnd} onChange={(v) => setModel(side, { loopEnd: v })} />
-            <ParamControl def={SHARE_LOOP_KV} value={model.shareLoopKv ?? false} onChange={(v) => setModel(side, { shareLoopKv: v === true })} />
+            <NumberSlider def={coreEnd} value={loopEnd} onChange={(v) => setModel({ loopEnd: v })} />
+            <ParamControl def={SHARE_LOOP_KV} value={model.shareLoopKv ?? false} onChange={(v) => setModel({ shareLoopKv: v === true })} />
           </Fragment>
         )}
         <div className="lb-lock-row">
-          <NumberSlider def={DIMS.dModel} value={model.dModel} disabled={lockD} onChange={(v) => setModel(side, { dModel: Math.max(128, Math.round(v / 128) * 128) })} />
+          <NumberSlider def={DIMS.dModel} value={model.dModel} disabled={lockD} onChange={(v) => setModel({ dModel: Math.max(128, Math.round(v / 128) * 128) })} />
           <button
             type="button"
             className={`lb-icon-btn lb-lock ${lockD ? 'is-on' : ''}`}
@@ -115,18 +113,18 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
         </div>
         <NumberSlider def={DIMS.nHeads} value={model.nHeads} onChange={onHeads} />
         <NumberSlider def={DIMS.headDim} value={model.headDim} onChange={onHeadDim} />
-        <NumberSlider def={DIMS.seqLen} value={training.seqLen} format={fmtTokens} onChange={(v) => setTraining(side, { seqLen: v })} />
-        <NumberSlider def={DIMS.globalBatchSeqs} value={training.globalBatchSeqs} onChange={(v) => setTraining(side, { globalBatchSeqs: v })} />
-        <NumberSlider def={DIMS.microBatchSeqs} value={training.microBatchSeqs} onChange={(v) => setTraining(side, { microBatchSeqs: v })} />
-        <NumberSlider def={DIMS.totalTokens} value={training.totalTokens} format={(v) => fmtCount(v)} onChange={(v) => setTraining(side, { totalTokens: v })} />
+        <NumberSlider def={DIMS.seqLen} value={training.seqLen} format={fmtTokens} onChange={(v) => setTraining({ seqLen: v })} />
+        <NumberSlider def={DIMS.globalBatchSeqs} value={training.globalBatchSeqs} onChange={(v) => setTraining({ globalBatchSeqs: v })} />
+        <NumberSlider def={DIMS.microBatchSeqs} value={training.microBatchSeqs} onChange={(v) => setTraining({ microBatchSeqs: v })} />
+        <NumberSlider def={DIMS.totalTokens} value={training.totalTokens} format={(v) => fmtCount(v)} onChange={(v) => setTraining({ totalTokens: v })} />
       </div>
     </Section>
   );
 }
 
-/** Compact always-visible KPIs for the active side (the drawer has the full telemetry). */
+/** Compact always-visible KPIs (the drawer has the full telemetry). */
 function MiniKpis() {
-  const sim = useActiveSim();
+  const sim = useSim();
   if (!sim) return null;
   const mfuBad = sim.throughput.mfu < (sim.context.numerics.computeDtype === 'fp4' ? 0.12 : 0.2);
   const kpis: { label: string; value: string; tone?: 'good' | 'bad' }[] = [
@@ -149,12 +147,11 @@ function MiniKpis() {
 }
 
 function SlotBlock({ def }: { def: SlotDef }) {
-  const side = useStore((s) => s.activeSide);
-  const moduleId = useStore((s) => s.configs[s.activeSide].slots[def.id].moduleId);
+  const moduleId = useStore((s) => s.config.slots[def.id].moduleId);
   const selected = useStore((s) => s.selectedSlot === def.id);
   const select = useStore((s) => s.select);
   const focusSlot = useStore((s) => s.focusSlot);
-  const sim = useActiveSim();
+  const sim = useSim();
   const mod = registry.get(moduleId);
   const ref = useRef<HTMLDivElement>(null);
   // A block picked in the 3D view scrolls into sight (its tier opens via Section.openWhen).
@@ -169,8 +166,8 @@ function SlotBlock({ def }: { def: SlotDef }) {
         </button>
         <SeverityChip b={sim?.bottleneck.bySlot[def.id]} compact />
       </div>
-      <ModuleChips side={side} slot={def.id} />
-      <ParamControls side={side} slot={def.id} />
+      <ModuleChips slot={def.id} />
+      <ParamControls slot={def.id} />
     </div>
   );
 }
@@ -178,7 +175,7 @@ function SlotBlock({ def }: { def: SlotDef }) {
 const ISSUE_ICON: Record<Issue['severity'], 'error' | 'warn' | 'info'> = { error: 'error', warning: 'warn', info: 'info' };
 
 function Issues() {
-  const sim = useActiveSim();
+  const sim = useSim();
   const focusSlot = useStore((s) => s.focusSlot);
   if (!sim) {
     return (
@@ -219,7 +216,7 @@ const MODEL_TERMS = ['model', 'training', ...Object.values(DIMS).map((d) => d.la
 
 /** One-line summary of the modules selected in a tier, for the collapsed section header. */
 function TierSummary({ slots }: { slots: SlotDef[] }) {
-  const ids = useStore(useShallow((s) => slots.map((d) => s.configs[s.activeSide].slots[d.id].moduleId)));
+  const ids = useStore(useShallow((s) => slots.map((d) => s.config.slots[d.id].moduleId)));
   const text = ids.map((id) => registry.get(id)?.meta.shortName ?? id).join(' · ');
   return (
     <span className="lb-section-summary lb-mono" title={text}>
@@ -230,10 +227,8 @@ function TierSummary({ slots }: { slots: SlotDef[] }) {
 
 /** Left sidebar: the module swapper, grouped by taxonomy tier. */
 export function Sidebar() {
-  const side = useStore((s) => s.activeSide);
-  const abMode = useStore((s) => s.abMode);
-  const presetId = useStore((s) => s.presetIds[s.activeSide]);
-  const pristine = useStore((s) => s.pristine[s.activeSide]);
+  const presetId = useStore((s) => s.presetId);
+  const pristine = useStore((s) => s.pristine);
   const resetPreset = useStore((s) => s.resetPreset);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const selectedSlot = useStore((s) => s.selectedSlot);
@@ -252,14 +247,11 @@ export function Sidebar() {
       <header className="lb-panel-head">
         <div>
           <div className="lb-kicker">Module swapper</div>
-          <h2>
-            Architecture
-            {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
-          </h2>
+          <h2>Architecture</h2>
         </div>
         <div className="lb-panel-actions">
           {presetId && !pristine && (
-            <button type="button" className="lb-icon-btn" onClick={() => resetPreset(side)} title="Reset to the loaded preset" aria-label="Reset preset">
+            <button type="button" className="lb-icon-btn" onClick={resetPreset} title="Reset to the loaded preset" aria-label="Reset preset">
               <Icon name="reset" />
             </button>
           )}
@@ -278,7 +270,7 @@ export function Sidebar() {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setQuery('');
-            e.stopPropagation(); // keep 1–4 / B / H typed here out of the global shortcuts
+            e.stopPropagation(); // keep 1–4 / H typed here out of the global shortcuts
           }}
           aria-label="Filter modules"
         />

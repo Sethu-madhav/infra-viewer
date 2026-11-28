@@ -20,7 +20,6 @@ import { CLAY, THEME } from './theme';
 import { createKit, finishKit, type Anim } from './lib/kit';
 import { clayMat } from './lib/materials';
 import { CLAY_IDLE, instanceClay } from './lib/clay';
-import { GHOST_COLOR } from './lib/heat';
 import { NORM_SPINE_X } from './lib/normSites';
 import { slotDepsKey, SPINE_X } from '@/scene/views';
 import { clusterLayout } from '@/core/layout';
@@ -318,32 +317,6 @@ function kitHandle(over: { halo?: boolean } = {}) {
 const near = (a: Color, b: Color) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 1e-4;
 
 describe('HeatFx', () => {
-  it('ghost mode tints clay base colours toward side-B clay even with the heatmap off', () => {
-    const { handle, plain } = kitHandle();
-    const base = plain.color.clone();
-    handle.setGhost!(true);
-    const f = frame();
-    f.heatmap = false;
-    handle.update!(f);
-    expect(near(plain.color, base.clone().lerp(new Color(GHOST_COLOR), 0.55))).toBe(true);
-    handle.setGhost!(false);
-    handle.update!(f);
-    expect(near(plain.color, base)).toBe(true);
-    handle.dispose();
-  });
-
-  it('ghost mode keeps every registry visual finite', () => {
-    for (const m of registry.all()) {
-      const slot = m.meta.slot;
-      const view: ZoomLevel = slot === 'hardware' || slot === 'fabric' ? 'cluster' : 'layer';
-      const h = m.createGeometry({} as never, THEME, ctxFor(slot, view, 'high'));
-      h.setGhost?.(true);
-      drive(h);
-      collect(h.object);
-      h.dispose();
-    }
-  });
-
   it('hover and selection light up clay with the heatmap off', () => {
     const { handle, plain, inst } = kitHandle();
     const f = frame();

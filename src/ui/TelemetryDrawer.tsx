@@ -3,7 +3,7 @@ import type { SimulationResult } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { peakTflopsFor } from '@/engine';
 import { useStore } from '@/state/store';
-import { useActiveSim, useSim, getSimError } from '@/state/sim';
+import { useSim, getSimError } from '@/state/sim';
 import { clock } from '@/state/clock';
 import { CommBreakdown, Roofline, StepBar, VramBar } from './charts';
 import { Section } from './controls';
@@ -47,7 +47,6 @@ function Kpi({ label, value, unit, sub, tone }: { label: string; value: ReactNod
 /** Animated "tokens trained so far" counter driven by the shared clock (ref-updated). */
 function LiveTokens({ sim }: { sim: SimulationResult }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const side = useStore((s) => s.activeSide);
   const tokensPerStep = sim.context.derived.tokensPerStep;
   useEffect(() => {
     let raf = 0;
@@ -55,14 +54,13 @@ function LiveTokens({ sim }: { sim: SimulationResult }) {
     const loop = (t: number) => {
       if (t - last > 120 && ref.current) {
         last = t;
-        const c = clock.sides[side];
-        ref.current.textContent = fmtCount((c.stepIndex + c.stepT) * tokensPerStep);
+        ref.current.textContent = fmtCount((clock.stepIndex + clock.stepT) * tokensPerStep);
       }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [side, tokensPerStep]);
+  }, [tokensPerStep]);
   return <span ref={ref}>0</span>;
 }
 
@@ -98,9 +96,8 @@ function MfuTile({ sim }: { sim: SimulationResult }) {
   );
 }
 
-function Body({ sim, peer, side }: { sim: SimulationResult; peer: SimulationResult | null; side: 'a' | 'b' }) {
+function Body({ sim }: { sim: SimulationResult }) {
   const focusSlot = useStore((s) => s.focusSlot);
-  const cmp = { compareSim: peer, activeLabel: side.toUpperCase(), compareLabel: side === 'a' ? 'B' : 'A' };
   const mem = sim.memory;
   const kv = sim.kvCache;
   return (
@@ -152,15 +149,15 @@ function Body({ sim, peer, side }: { sim: SimulationResult; peer: SimulationResu
           </span>
         }
       >
-        <VramBar sim={sim} {...cmp} />
+        <VramBar sim={sim} />
       </Section>
 
       <Section title="Step time breakdown" right={<span className="lb-mono lb-muted">{fmtSeconds(sim.timing.stepTimeS)}</span>}>
-        <StepBar sim={sim} {...cmp} />
+        <StepBar sim={sim} />
       </Section>
 
       <Section title="Roofline" right={<span className="lb-mono lb-muted">{fmtTflops(sim.roofline.peakTflops)} · {sim.roofline.hbmTBs} TB/s</span>}>
-        <Roofline sim={sim} {...cmp} onSelectSlot={focusSlot} />
+        <Roofline sim={sim} onSelectSlot={focusSlot} />
       </Section>
 
       <Section title="Communication" right={<span className="lb-mono lb-muted">exposed {fmtSeconds(sim.comm.totalExposedS)}</span>}>
@@ -207,10 +204,7 @@ function Body({ sim, peer, side }: { sim: SimulationResult; peer: SimulationResu
 
 /** Right telemetry drawer (mounted only while open). */
 export function TelemetryDrawer() {
-  const sim = useActiveSim();
-  const side = useStore((s) => s.activeSide);
-  const abMode = useStore((s) => s.abMode);
-  const peerSim = useSim(side === 'a' ? 'b' : 'a');
+  const sim = useSim();
   const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
   const dominant = sim?.bottleneck.dominant;
   return (
@@ -220,7 +214,6 @@ export function TelemetryDrawer() {
           <div className="lb-kicker">Telemetry · per step</div>
           <h2>
             Training
-            {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
             {dominant && (
               <span className="lb-sev" style={{ ['--c' as string]: THEME.bottleneck[dominant] }}>
                 <i /> {dominant}-bound
@@ -234,7 +227,7 @@ export function TelemetryDrawer() {
       </header>
       <div className="lb-panel-scroll">
         {sim ? (
-          <Body sim={sim} peer={abMode !== 'off' ? peerSim : null} side={side} />
+          <Body sim={sim} />
         ) : (
           <div className="lb-empty-state">
             <p>Simulator not available yet.</p>

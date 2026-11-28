@@ -74,7 +74,7 @@ export function formatClusterHeadline(acc: AcceleratorSpec | null | undefined, l
 
 export function ClusterTraffic() {
   const scene = useScene();
-  const config = useStore((s) => s.configs[scene.side]);
+  const config = useStore((s) => s.config);
   const sim = simulateSafe(config);
   const holder = useRef<Group>(null);
   const updater = useRef<((f: FrameState) => void) | null>(null);

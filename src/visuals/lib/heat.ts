@@ -3,13 +3,6 @@ import type { FrameState } from '@/core/types';
 import { CLAY } from '../theme';
 import { clamp01 } from './params';
 
-/** Ghost-mode tint (side B clay; matches the GLSL constant in shaders/common.ts). */
-export const GHOST_COLOR = '#ef8860';
-const GHOST = new Color(GHOST_COLOR);
-/** How far ghost mode pulls a material's base colour toward GHOST_COLOR. */
-const GHOST_MIX = 0.55;
-/** Opacity of ghost (B overlay) visuals; matches `fxAlpha` in shaders/common.ts. */
-export const GHOST_OPACITY = 0.24;
 /** Hover / selection self-light when the heatmap is off (subtle, so instance colours stay readable). */
 const HOVER_LIFT = 0.12;
 const SELECT_LIFT = 0.22;
@@ -33,8 +26,6 @@ interface EmissiveEntry {
   baseIntensity: number;
   /** Base emissive is not black (plain clayMat glows in its own colour; instanceClay is black). */
   hasBaseEmissive: boolean;
-  /** Base diffuse colour (for the ghost tint), when the material has one. */
-  baseColor: Color | null;
 }
 interface ColorEntry {
   mat: ColorLike;
@@ -53,7 +44,6 @@ export interface FxUniforms {
   uHeat: { value: number };
   uHeatColor: { value: Color };
   uBoost: { value: number };
-  uGhost: { value: number };
   /** 1 on the dark night stage (dims shader lighting to match the scene lights). */
   uNight: { value: number };
 }
@@ -61,7 +51,7 @@ export interface FxUniforms {
 const isBlack = (c: Color) => c.r + c.g + c.b <= 0.01;
 
 /**
- * Heatmap tint + hover/selection highlighter + ghost tint. Register materials once at build time
+ * Heatmap tint + hover/selection highlighter. Register materials once at build time
  * (after their final colours are set); `apply(frame)` is allocation-free and only touches
  * materials when the relevant frame state changed.
  */
@@ -70,7 +60,6 @@ export class HeatFx {
     uHeat: { value: 0 },
     uHeatColor: { value: new Color(1, 0.5, 0) },
     uBoost: { value: 1 },
-    uGhost: { value: 0 },
     uNight: { value: 0 },
   };
   private emissive: EmissiveEntry[] = [];
@@ -81,7 +70,6 @@ export class HeatFx {
   private lastHeatHex = '';
   private lastKey = NaN;
   private lastNight: boolean | null = null;
-  private ghost = false;
 
   /** MeshStandard / MeshPhysical: tint `emissive` (works even when base emissive is black). */
   registerEmissive<T extends EmissiveLike>(mat: T): T {
@@ -90,7 +78,6 @@ export class HeatFx {
       base: mat.emissive.clone(),
       baseIntensity: mat.emissiveIntensity,
       hasBaseEmissive: !isBlack(mat.emissive),
-      baseColor: mat.color instanceof Color ? mat.color.clone() : null,
     });
     this.lastKey = NaN;
     return mat;
@@ -116,13 +103,6 @@ export class HeatFx {
     return mat;
   }
 
-  /** Ghost (A/B overlay) mode: side-B clay tint on built-in materials and the `uGhost` shader uniform. */
-  setGhost(on: boolean): void {
-    this.ghost = on;
-    this.uniforms.uGhost.value = on ? 1 : 0;
-    this.lastKey = NaN;
-  }
-
   /** Re-capture base colours (call after changing a registered material's colour on purpose). */
   rebase(mat: Material): void {
     for (const e of this.emissive)
@@ -130,7 +110,6 @@ export class HeatFx {
         e.base.copy(e.mat.emissive);
         e.baseIntensity = e.mat.emissiveIntensity;
         e.hasBaseEmissive = !isBlack(e.mat.emissive);
-        if (e.mat.color instanceof Color) e.baseColor = (e.baseColor ?? new Color()).copy(e.mat.color);
       }
     for (const e of this.colors) if (e.mat === mat) e.base.copy(e.mat.color);
     this.lastKey = NaN;
@@ -159,7 +138,7 @@ export class HeatFx {
       h.mat.visible = haloLevel > 0.001;
     }
 
-    const key = heat * 1000 + boost + (this.ghost ? 1e6 : 0);
+    const key = heat * 1000 + boost;
     if (key === this.lastKey) return;
     this.lastKey = key;
     this.uniforms.uHeat.value = heat;
@@ -168,10 +147,6 @@ export class HeatFx {
     const lift = frame.selected ? SELECT_LIFT : frame.hovered ? HOVER_LIFT : 0;
     for (let i = 0; i < this.emissive.length; i++) {
       const e = this.emissive[i];
-      if (e.baseColor && e.mat.color) {
-        e.mat.color.copy(e.baseColor);
-        if (this.ghost) e.mat.color.lerp(GHOST, GHOST_MIX);
-      }
       if (heat > 0) {
         // Heatmap: tint toward the bottleneck colour, bright enough to read but under the bloom
         // threshold for idle (score 0) slots.
@@ -185,13 +160,11 @@ export class HeatFx {
         e.mat.emissive.copy(e.base);
         e.mat.emissiveIntensity = e.baseIntensity;
       }
-      if (this.ghost) e.mat.emissive.lerp(GHOST, 0.6);
     }
     for (let i = 0; i < this.colors.length; i++) {
       const e = this.colors[i];
       this.tmp.copy(this.heatColor).multiplyScalar(Math.max(1, e.level));
       e.mat.color.copy(e.base).lerp(this.tmp, mix);
-      if (this.ghost) e.mat.color.lerp(this.tmp.copy(GHOST).multiplyScalar(e.level), 0.6);
       e.mat.color.multiplyScalar(boost);
     }
   }

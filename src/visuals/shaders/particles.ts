@@ -48,6 +48,6 @@ void main() {
   vec3 nW = normalize((vec4(n, 0.0) * viewMatrix).xyz);
   vec3 c = mix(uColor, uPhaseColor, clamp(uPhaseMix * 0.5, 0.0, 1.0)) * (0.88 + 0.24 * vSeed);
   vec3 col = c * lbClayLight(nW) * mix(0.78, 1.0, smoothstep(1.0, 0.55, r2));
-  gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
+  gl_FragColor = vec4(fxApply(col), 1.0);
 }
 `;

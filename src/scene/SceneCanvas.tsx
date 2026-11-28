@@ -4,7 +4,7 @@ import { PerformanceMonitor } from '@react-three/drei';
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode } from 'postprocessing';
 import { NoToneMapping, PCFSoftShadowMap } from 'three';
-import { useStore, type Side } from '@/state/store';
+import { useStore } from '@/state/store';
 import { STAGE_TONES, type StageTone } from '@/visuals/theme';
 import { useStageTone } from '@/ui/stage';
 import { Stage } from './Stage';
@@ -19,8 +19,8 @@ import { InspectPopover } from './InspectPopover';
  *   contact darkening in creases and where parts meet a plinth, tinted with the stage's shade.
  * - Bloom only on the night stage, where small lit parts (LEDs, tokens) may glow a little.
  * - Composer buffers are not multisampled by the WebGL context (`antialias` is off), so the high
- *   tier uses composer MSAA and the low tier (split view, two canvases) gets SMAA, which works in
- *   linear space and therefore sits before tone mapping.
+ *   tier uses composer MSAA and the low tier gets SMAA, which works in linear space and therefore
+ *   sits before tone mapping.
  * - Khronos PBR Neutral keeps the sRGB-designed palette's hues; ACES skews bright blues toward
  *   violet and oversaturates emissive highlights.
  */
@@ -47,14 +47,11 @@ function Effects({ quality, tone }: { quality: 'high' | 'low'; tone: StageTone }
 const DPR_FULL: Record<'high' | 'low', [number, number]> = { high: [1, 2], low: [1, 1.5] };
 
 interface Props {
-  side: Side;
-  /** Render config B as a translucent ghost inside this (A) canvas. */
-  ghostB?: boolean;
   quality: 'high' | 'low';
 }
 
-/** One WebGL canvas: stage, camera rig, the side's scene (+ optional ghost B), popover, post FX. */
-export function SceneCanvas({ side, ghostB = false, quality }: Props) {
+/** WebGL canvas: stage, camera rig, architecture scene, inspect popover, post FX. */
+export function SceneCanvas({ quality }: Props) {
   const select = useStore((s) => s.select);
   const tone = useStageTone();
   // Adaptive resolution (drei PerformanceMonitor): drop to 1× when the measured frame rate declines,
@@ -70,16 +67,15 @@ export function SceneCanvas({ side, ghostB = false, quality }: Props) {
       onPointerLeave={() => {
         document.body.style.cursor = '';
         const st = useStore.getState();
-        if (st.hoveredSide === side && st.hoveredSlot) st.hover(null, side);
+        if (st.hoveredSlot) st.hover(null);
       }}
     >
       <PerformanceMonitor onDecline={() => setDegraded(true)} onIncline={() => setDegraded(false)} flipflops={3} onFallback={() => setDegraded(true)} />
       <Stage quality={quality} tone={tone} />
-      <CameraRig side={side} />
-      {side === 'a' && <CameraDirector />}
-      <ArchScene side={side} quality={quality} />
-      {ghostB && <ArchScene side="b" ghost quality={quality} />}
-      <InspectPopover hostSides={ghostB ? ['a', 'b'] : [side]} />
+      <CameraRig />
+      <CameraDirector />
+      <ArchScene quality={quality} />
+      <InspectPopover />
       <Effects quality={quality} tone={tone} />
     </Canvas>
   );

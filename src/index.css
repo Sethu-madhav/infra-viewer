@@ -51,7 +51,7 @@
  * which is why the whole set is re-declared (not inherited) where --ink changes.
  */
 :root,
-.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader) {
   --bg: #161c1a;
   --bg-deep: #0f1312;
   --surface: #161c1a;
@@ -69,8 +69,6 @@
   --bad: #e0675e;
   --warn: #dfac48;
   --info: #60c9ce;
-  --side-a: #79cdb1;
-  --side-b: #ef8860;
   --comm: #6799f8;
   --scrim: rgba(10, 13, 12, 0.6);
   --shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.7);
@@ -81,7 +79,7 @@
 }
 
 :root[data-theme='light'],
-.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader) {
   --bg: #f0f0ee;
   --bg-deep: #e6e6e2;
   --surface: #f0f0ee;
@@ -103,9 +101,6 @@
   --bad: #c53634;
   --warn: #8a5c00;
   --info: #047781;
-  --side-a: #0f745b;
-  /* Clay, darkened until it reads as text (5:1) and carries white text in a tag. */
-  --side-b: #a84a24;
   --comm: #3263c3;
   --scrim: rgba(16, 24, 28, 0.28);
   --shadow: 0 16px 40px -18px rgba(16, 24, 28, 0.38);
@@ -115,7 +110,7 @@
   color-scheme: light;
 }
 
-.lb-viewports :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini) {
+.lb-viewports :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini) {
   color: var(--ink);
 }
 
@@ -199,9 +194,7 @@ button:disabled {
 .lb-traffic-legend span::before,
 .lb-stage-label::before,
 .lb-scaffold-tag::before,
-.lb-side-btn::before,
 .lb-swatch::before,
-.lb-ghost-note::before,
 .lb-status-dot,
 .lb-inspect-head h3::before {
   --s: var(--c, var(--ink-3));
@@ -240,25 +233,6 @@ button:disabled {
   min-width: 0;
   min-height: 0;
 }
-.lb-viewports.is-split .lb-viewport + .lb-viewport {
-  border-left: 1px solid var(--line-2);
-}
-.lb-viewports.is-split .lb-viewport.is-active::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  box-shadow: inset 0 0 0 1px var(--line-2);
-}
-@media (max-width: 800px) {
-  .lb-viewports.is-split {
-    flex-direction: column;
-  }
-  .lb-viewports.is-split .lb-viewport + .lb-viewport {
-    border-left: 0;
-    border-top: 1px solid var(--line-2);
-  }
-}
 
 .lb-hud {
   position: absolute;
@@ -272,7 +246,7 @@ button:disabled {
 
 /* ───────────── Surfaces ───────────── */
 
-/* A card that floats over the stage (diff banner, legends, toasts, dialogs, inspect card). */
+/* A card that floats over the stage (legends, toasts, dialogs, inspect card). */
 .lb-glass {
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -402,12 +376,6 @@ button:disabled {
 .lb-preset-k {
   font-size: 12px;
   color: var(--ink-3);
-}
-.lb-ab {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 
 /* ───────────── Buttons & inputs ───────────── */
@@ -554,32 +522,9 @@ button:disabled {
   color: var(--surface-2);
   background: var(--ink);
 }
-/* In the top bar the ink is reserved for Run, so the chosen mode is underlined instead. */
-.lb-seg--top {
-  height: 34px;
-  align-items: stretch;
-}
-.lb-seg--top button {
-  padding: 0 10px;
-}
-.lb-seg--top button.is-on {
-  color: var(--ink);
-  background: var(--surface-3);
-  box-shadow: inset 0 -1.5px 0 var(--ink);
-}
 .lb-seg--sm button {
   padding: 3px 8px;
   font-size: 12px;
-}
-.lb-side-btn::before {
-  width: 9px;
-  height: 9px;
-}
-.lb-side-btn--a {
-  --c: var(--side-a);
-}
-.lb-side-btn--b {
-  --c: var(--side-b);
 }
 .lb-seg kbd,
 .lb-zoom-micro kbd {
@@ -589,24 +534,6 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 0;
   padding: 0 4px;
-}
-.lb-side-tag {
-  display: inline-block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.5;
-  padding: 0 6px;
-  border-radius: 0;
-  margin-left: 8px;
-  vertical-align: middle;
-  color: var(--accent-ink);
-}
-.lb-side-tag--a {
-  background: var(--side-a);
-}
-.lb-side-tag--b {
-  background: var(--side-b);
 }
 
 /* ───────────── Panels (sidebar / drawer) ───────────── */
@@ -659,9 +586,6 @@ button:disabled {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-.lb-panel-head h2 .lb-side-tag {
-  margin-left: 0;
 }
 .lb-panel-scroll {
   overflow-y: auto;
@@ -1146,45 +1070,6 @@ button:disabled {
   background: var(--surface-3);
   margin: 8px 0 26px;
 }
-/* A/B: both configs on one ruler, the peer's bar slimmer beneath the active one. */
-.lb-stack--ab .lb-stack-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.lb-stack--ab .lb-stack-bar {
-  flex: 1;
-  margin: 4px 0;
-}
-.lb-stack--ab .lb-stack-bar--peer {
-  height: 7px;
-  opacity: 0.8;
-}
-.lb-stack--ab .lb-stack-marker span {
-  display: none;
-}
-.lb-stack-tag {
-  width: 12px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-2);
-}
-.lb-stack-row--peer .lb-stack-tag {
-  color: var(--ink-3);
-}
-.lb-stack-caption {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  margin: 2px 0 10px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.lb-legend-peer {
-  color: var(--ink-3);
-  font-weight: 400;
-}
 .lb-stack-bar.is-danger {
   box-shadow: 0 0 0 1px var(--bad);
 }
@@ -1290,17 +1175,6 @@ button:disabled {
 .lb-roofline .lb-roof-key {
   color: var(--ink-3);
 }
-/* A/B: the peer config's roof, hollow markers and the A→B connectors. */
-.lb-roofline .lb-roof--peer {
-  stroke-dasharray: 5 3;
-  stroke-width: 1.2;
-  opacity: 0.6;
-}
-.lb-roofline .lb-roof-link {
-  stroke-width: 1;
-  stroke-dasharray: 2 2;
-  opacity: 0.5;
-}
 .lb-roof-pt.is-link {
   cursor: pointer;
   outline: none;
@@ -1309,9 +1183,6 @@ button:disabled {
 .lb-roof-pt.is-link:focus-visible circle:nth-of-type(2) {
   stroke: var(--ink);
   stroke-width: 1.5;
-}
-.lb-roof-peer {
-  pointer-events: visiblePainted;
 }
 
 .lb-comm {
@@ -1457,11 +1328,6 @@ button:disabled {
   box-shadow: 0 0 0 1.5px var(--surface);
   pointer-events: none;
 }
-.lb-scrub-head--b {
-  background: var(--side-b);
-  top: 8px;
-  height: 12px;
-}
 .lb-scrub-meta {
   display: flex;
   flex-direction: column;
@@ -1554,7 +1420,7 @@ button:disabled {
 
 /* ───────────── Status line (current view, top centre) ───────────── */
 
-/* A small flat plate over the stage, centred between the open panels like the diff banner. */
+/* A small flat plate over the stage, centred between the open panels. */
 .lb-status {
   position: absolute;
   top: calc(var(--top-h) + var(--gap));
@@ -1745,75 +1611,7 @@ button:disabled {
   }
 }
 
-/* ───────────── Diff banner / legends / toasts ───────────── */
-
-/* Floating cards over the stage, centred between whichever docked panels are open. */
-.lb-diff {
-  position: absolute;
-  top: calc(var(--top-h) + var(--gap));
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: min(780px, calc(100vw - 2 * var(--gap)));
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
-}
-.lb-app.has-sidebar .lb-diff {
-  left: calc(50% + var(--side-w) / 2);
-  max-width: calc(100vw - var(--side-w) - 2 * var(--gap));
-}
-.lb-app.has-drawer .lb-diff {
-  left: calc(50% - var(--drawer-w) / 2);
-  max-width: calc(100vw - var(--drawer-w) - 2 * var(--gap));
-}
-.lb-app.has-sidebar.has-drawer .lb-diff {
-  left: calc(50% + (var(--side-w) - var(--drawer-w)) / 2);
-  max-width: calc(100vw - var(--side-w) - var(--drawer-w) - 2 * var(--gap));
-}
-.lb-diff-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 500;
-  max-width: 100%;
-}
-.lb-diff-title .lb-side-tag {
-  margin: 0;
-}
-.lb-diff-names {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lb-diff-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  justify-content: center;
-}
-.lb-delta {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-.lb-delta b {
-  font-family: var(--font-mono);
-  color: var(--ink);
-  font-weight: 500;
-}
-.lb-delta.is-good b {
-  color: var(--good);
-}
-.lb-delta.is-bad b {
-  color: var(--bad);
-}
+/* ───────────── Legends / toasts ───────────── */
 
 .lb-heat-legend {
   position: absolute;
@@ -2014,9 +1812,7 @@ button:disabled {
 .lb-tooltip,
 .lb-stage-label,
 .lb-scaffold-tag,
-.lb-legend-mini,
-.lb-viewport-badge,
-.lb-ghost-note {
+.lb-legend-mini {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -2274,52 +2070,6 @@ button:disabled {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink);
-}
-
-.lb-viewport-badge {
-  position: absolute;
-  left: 50%;
-  bottom: calc(var(--tl-h) + var(--gap) + 4px);
-  transform: translateX(-50%);
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 4px 12px 4px 4px;
-  font-size: 12px;
-  color: var(--ink-2);
-  white-space: nowrap;
-  z-index: 25;
-}
-.lb-viewport-badge .lb-side-tag {
-  margin: 0;
-}
-.lb-viewport-badge--a .lb-side-tag {
-  background: var(--side-a);
-}
-.lb-viewport-badge--b .lb-side-tag {
-  background: var(--side-b);
-}
-.lb-viewport-badge.is-active {
-  border-color: var(--ink);
-  color: var(--ink);
-}
-.lb-ghost-note {
-  position: absolute;
-  right: 50%;
-  transform: translateX(50%);
-  top: calc(var(--top-h) + var(--gap) * 2 + 76px);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  font-size: 12px;
-  color: var(--ink);
-  pointer-events: none;
-}
-.lb-ghost-note::before {
-  --c: var(--side-b);
-  width: 8px;
-  height: 8px;
 }
 
 /* Inspect card: a HUD card (HUD theme), tied to its object by a leader drawn in the stage's ink. */
@@ -2722,12 +2472,6 @@ button:disabled {
   .lb-sidebar.lb-glass,
   .lb-drawer.lb-glass {
     border: 0;
-  }
-  .lb-app.has-sidebar .lb-diff,
-  .lb-app.has-drawer .lb-diff,
-  .lb-app.has-sidebar.has-drawer .lb-diff {
-    left: 50%;
-    max-width: calc(100vw - 16px);
   }
   .lb-app.has-drawer .lb-heat-legend {
     right: var(--gap);

@@ -4,7 +4,7 @@ import { Viewports } from '@/scene/Viewports';
 import { TopBar } from '@/ui/TopBar';
 import { Sidebar } from '@/ui/Sidebar';
 import { Timeline } from '@/ui/Timeline';
-import { ChapterStatus, DiffBanner, FieldGuide, HeatLegend, Toasts } from '@/ui/Overlays';
+import { ChapterStatus, FieldGuide, HeatLegend, Toasts } from '@/ui/Overlays';
 import { useKeyboard } from './useKeyboard';
 
 const TelemetryDrawer = lazy(() => import('@/ui/TelemetryDrawer').then((m) => ({ default: m.TelemetryDrawer })));
@@ -21,7 +21,6 @@ export function App() {
       <div className="lb-hud">
         <TopBar />
         <ChapterStatus />
-        <DiffBanner />
         {sidebarOpen && <Sidebar />}
         {telemetryOpen && (
           <Suspense fallback={null}>

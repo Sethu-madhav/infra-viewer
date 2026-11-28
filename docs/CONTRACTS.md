@@ -65,7 +65,7 @@ param keys identical across siblings (`numKvHeads`, `ffnDim`, `gpuCount`, `tp`â€
 | Lead | `src/core/**`, docs, configs, integration |
 
 ## Runtime flow
-1. UI holds `ArchConfig` A (and B in diff mode) in zustand.
+1. UI holds the active `ArchConfig` in zustand.
 2. `simulate(config)` (`src/engine/simulate.ts`) â†’ `SimulationResult` (pure, < 1 ms, memoised per config).
 3. Scene: for each slot whose `SlotDef.views` includes the current zoom level, call
    `module.createGeometry(params, THEME, ctx)` (or `createMicroGeometry` in micro view), place the handle's
@@ -74,5 +74,4 @@ param keys identical across siblings (`numKvHeads`, `ffnDim`, `gpuCount`, `tp`â€
    (dispose the old handle). Stack view (tower of N layers) is built by the scene itself, coloured by `meta.color`.
 4. Each frame: the scene mutates ONE `FrameState`, sets `severity`/`heatColor`/`hovered`/`selected` per handle,
    calls `handle.update(frame)`. No React state updates inside `useFrame`.
-5. Animation clock: one training step lasts a visual duration proportional to `sim.timing.stepTimeS`
-   (normalised so A/B keep their real ratio); phases follow `sim.timing.phases`.
+5. Animation clock: one training step lasts a fixed visual duration; phases follow `sim.timing.phases`.

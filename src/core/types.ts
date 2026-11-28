@@ -644,11 +644,6 @@ export interface VisualHandle {
   dispose(): void;
   /** Approximate bounding radius (for camera focus); defaults to computed bounds. */
   radius?: number;
-  /**
-   * Ghost (A/B overlay) rendering: tints every material magenta through the shared `uGhost` uniform.
-   * The scene also makes the materials translucent with depthWrite=false.
-   */
-  setGhost?(on: boolean): void;
 }
 
 /** One entry of a visual's legend: the clay colour on screen and what that part stands for. */

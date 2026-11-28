@@ -37,7 +37,6 @@ export interface KitUniforms {
   uHeat: { value: number };
   uHeatColor: { value: Color };
   uBoost: { value: number };
-  uGhost: { value: number };
   uNight: { value: number };
 }
 
@@ -106,7 +105,6 @@ export function createKit(theme: Theme, ctx: VisualBuildContext, name: string): 
     uHeat: fx.uniforms.uHeat,
     uHeatColor: fx.uniforms.uHeatColor,
     uBoost: fx.uniforms.uBoost,
-    uGhost: fx.uniforms.uGhost,
     uNight: fx.uniforms.uNight,
   };
   const anim: Anim = {
@@ -208,9 +206,6 @@ export function finishKit(kit: Kit, opts: FinishOptions): VisualHandle {
       u.uActivity.value = anim.activity;
       fx.apply(f, anim.t);
       opts.update?.(anim, f);
-    },
-    setGhost(on: boolean) {
-      fx.setGhost(on);
     },
     dispose() {
       if (disposed) return;
