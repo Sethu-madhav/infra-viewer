@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Box3, BufferGeometry, Color, InstancedMesh, Material, Matrix4, Mesh, MeshBasicMaterial, Object3D, Points, ShaderMaterial, LineSegments, Vector3 } from 'three';
+import { Box3, BufferGeometry, Color, InstancedMesh, SphereGeometry, Material, Matrix4, Mesh, MeshBasicMaterial, Object3D, Points, ShaderMaterial, LineSegments, Vector3 } from 'three';
 import type {
   AcceleratorSpec,
   ArchConfig,
@@ -19,10 +19,10 @@ import { registry } from '@/core/registry';
 import { CLAY, THEME } from './theme';
 import { createKit, finishKit, type Anim } from './lib/kit';
 import { clayMat } from './lib/materials';
-import { instanceClay } from './lib/clay';
+import { CLAY_IDLE, instanceClay } from './lib/clay';
 import { GHOST_COLOR } from './lib/heat';
 import { NORM_SPINE_X } from './lib/normSites';
-import { SPINE_X } from '@/scene/views';
+import { slotDepsKey, SPINE_X } from '@/scene/views';
 import { clusterLayout } from '@/core/layout';
 import { acceleratorById, ACCELERATORS } from '@/data/registries/accelerators';
 import { fabricById } from '@/data/registries/fabrics';
@@ -1079,6 +1079,422 @@ describe('cluster layout / accelerators / fabrics / traffic', () => {
       expect(lanes.length).toBeLessThanOrEqual(128);
       const one = buildLanes({ ...base, positions: [[0, 1, 0]], stageOf: [0], cols: 1, tp: 4, dp: 2, cp: 2 });
       expect(new Set(one.map((l) => l.kind))).toEqual(new Set(['tp', 'cp', 'dp']));
+    });
+  });
+});
+
+/* ───────────────────────── Behaviour: policy dais glyphs ───────────────────────── */
+
+describe('policy dais glyphs (precision / optimizer / recompute / parallelism)', () => {
+  const POLICY: Record<string, string[]> = {
+    precision: ['fp32', 'bf16', 'fp8', 'nvfp4'],
+    optimizer: ['adamw', 'adam8bit', 'muon', 'adafactor'],
+    recompute: ['recompute-none', 'recompute-selective', 'recompute-full'],
+    parallelism: ['ddp', 'zero1', 'zero2', 'zero3'],
+  };
+  const glyph = (slot: string, id: string) => fn(`${slot}/${id}.visual`, 'createVisual');
+  /** Context with some slots swapped to other modules (e.g. precision → fp32, ffn → moe). */
+  const ctxWith = (slot: SlotId, swap: Partial<Record<SlotId, string>> = {}, sim: SimulationResult | null = null, gpuCount?: number) => {
+    const ctx = ctxFor(slot, 'layer', 'high', sim);
+    for (const [k, id] of Object.entries(swap)) ctx.config.slots[k as SlotId] = { moduleId: id!, params: {} };
+    if (gpuCount !== undefined) ctx.config.slots.hardware.params = { gpuCount };
+    return ctx;
+  };
+  function build<T>(slot: SlotId, id: string, p: Params, read: (h: VisualHandle) => T, ctx = ctxWith(slot)): T {
+    const h = glyph(slot, id)(p, THEME, ctx);
+    const out = read(h);
+    check(h, `${id} ${JSON.stringify(p)}`);
+    return out;
+  }
+  /** Runs `frames` frames of one phase at a fixed phaseT (playing, so activity settles near 1). */
+  const run = (h: VisualHandle, phase: TrainingPhase, phaseT = 0.5, frames = 60, f = frame()) => {
+    for (let i = 0; i < frames; i++) {
+      f.time += f.dt;
+      f.phase = phase;
+      f.phaseT = typeof phaseT === 'number' ? phaseT : 0.5;
+      h.update?.(f);
+    }
+    return f;
+  };
+  const scaleX = (im: InstancedMesh, i: number) => {
+    const m = new Matrix4();
+    im.getMatrixAt(i, m);
+    return new Vector3().setFromMatrixColumn(m, 0).length();
+  };
+  const colorCount = (im: InstancedMesh, hex: string) => {
+    const want = new Color(hex).getHex();
+    const c = new Color();
+    let n = 0;
+    for (let i = 0; i < im.count; i++) {
+      im.getColorAt(i, c);
+      if (c.getHex() === want) n++;
+    }
+    return n;
+  };
+  const im = (h: VisualHandle, name: string) => h.object.getObjectByName(name) as InstancedMesh;
+
+  it('every policy glyph stays inside its dais shelf for all params and frames', () => {
+    const variants: Params[] = [
+      {},
+      { tf32: false, fp32Grads: true, recipe: 'blockwise', fp8Activations: true, bf16LayerPct: 50, hadamard: true, stochasticRounding: true, stateDtype: 'bf16', blockSize: 64, nsSteps: 10, adamwFraction: 0.5, factored: false, momentum: true, checkpointedPct: 50, tp: 64, pp: 16, cp: 8, ep: 64, virtualStages: 16, schedule: 'interleaved' },
+      { recipe: 'mxfp8', bf16LayerPct: 0, hadamard: false, stochasticRounding: false, blockSize: 8192, nsSteps: 1, adamwFraction: 0, momentum: true, checkpointedPct: 0, tp: 4, pp: 4, cp: 2, ep: 8, schedule: 'dualpipe' },
+    ];
+    for (const [slot, ids] of Object.entries(POLICY))
+      for (const id of ids)
+        for (const p of variants)
+          for (const swap of [{}, { ffn: 'moe', kernel: 'eager-attention', precision: 'fp32' }]) {
+            const h = glyph(slot, id)(p, THEME, ctxWith(slot as SlotId, swap));
+            const f = frame();
+            const box = new Box3();
+            for (const phase of PHASES)
+              for (let k = 0; k <= 10; k++) {
+                f.time += 0.37;
+                f.phase = phase;
+                f.phaseT = k / 10;
+                h.update?.(f);
+                h.object.updateMatrixWorld(true);
+                box.union(new Box3().setFromObject(h.object));
+              }
+            const label = `${id} ${JSON.stringify(p).slice(0, 40)} ${JSON.stringify(swap)}`;
+            expect(box.min.y, label).toBeGreaterThanOrEqual(-1.2);
+            expect(box.max.y, label).toBeLessThanOrEqual(2.38);
+            for (const v of [box.min.x, box.max.x, box.min.z, box.max.z]) expect(Math.abs(v), label).toBeLessThanOrEqual(1.38);
+            h.dispose();
+          }
+  });
+
+  it('slotDepsKey rebuilds optimizer on precision / parallelism and parallelism on the FFN module', () => {
+    const a = config();
+    const b = config();
+    b.slots.precision = { moduleId: 'fp32', params: {} };
+    expect(slotDepsKey('optimizer', a)).not.toBe(slotDepsKey('optimizer', b));
+    const c = config();
+    c.slots.ffn = { moduleId: 'moe', params: {} };
+    expect(slotDepsKey('parallelism', a)).not.toBe(slotDepsKey('parallelism', c));
+    expect(slotDepsKey('optimizer', config({ dModel: 8192 }))).not.toBe(slotDepsKey('optimizer', a));
+  });
+
+  describe('precision', () => {
+    it('FP32: TF32 recesses the 13 trailing mantissa bits per word and doubles the wave', () => {
+      const read = (tf32: boolean) =>
+        build('precision', 'fp32', { tf32 }, (h) => {
+          run(h, 'forward');
+          const cells = im(h, 'bit-cells');
+          let small = 0;
+          for (let i = 0; i < cells.count; i++) if (scaleX(cells, i) < 0.25) small++;
+          return {
+            n: cells.count,
+            small,
+            idle: colorCount(cells, CLAY_IDLE),
+            gold: colorCount(cells, THEME.accent.gold),
+            rate: h.object.getObjectByName('bit-lattice')!.userData.waveRate,
+            arc: ((h.object.getObjectByName('bit-dial') as Mesh).geometry as unknown as { parameters: { arc: number } }).parameters.arc,
+          };
+        });
+      const on = read(true), off = read(false);
+      expect(on).toMatchObject({ n: 64, small: 26, idle: 26, gold: 16, rate: 2 });
+      expect(off).toMatchObject({ n: 64, small: 0, idle: 0, gold: 16, rate: 1 });
+      expect(on.arc / off.arc).toBeCloseTo(19 / 32, 4);
+      // A sim that resolves TF32 off (no TF32 support) wins over the param.
+      const sim = fakeSim(H100, 8) as unknown as { context: Record<string, unknown> };
+      sim.context.numerics = { computeDtype: 'fp32' };
+      expect(build('precision', 'fp32', { tf32: true }, (h) => colorCount(im(h, 'bit-cells'), CLAY_IDLE), ctxWith('precision', {}, sim as unknown as SimulationResult))).toBe(0);
+      expect(build('precision', 'fp32', {}, has('master-ring'))).toBe(false);
+    });
+
+    it('BF16: 16 gold exponent cells like FP32, master ring, optional FP32 gradient ring', () => {
+      expect(build('precision', 'bf16', {}, (h) => colorCount(im(h, 'bit-cells'), THEME.accent.gold))).toBe(16);
+      expect(build('precision', 'bf16', {}, has('master-ring'))).toBe(true);
+      expect(build('precision', 'bf16', { fp32Grads: false }, has('fp32-grad-ring'))).toBe(false);
+      const swell = build('precision', 'bf16', { fp32Grads: true }, (h) => {
+        const ring = h.object.getObjectByName('fp32-grad-ring')!;
+        run(h, 'forward');
+        const fwd = ring.scale.z;
+        run(h, 'backward');
+        return { fwd, bwd: ring.scale.z };
+      });
+      expect(swell.bwd).toBeGreaterThan(swell.fwd + 0.5);
+    });
+
+    it('FP8: E4M3 forward flips to E5M2 backward; recipe and activation cache change the build', () => {
+      const flip = build('precision', 'fp8', {}, (h) => {
+        const cells = im(h, 'bit-cells');
+        run(h, 'forward', 0.5, 3);
+        const fwd = { gold: colorCount(cells, THEME.accent.gold), cyan: colorCount(cells, THEME.accent.cyan) };
+        run(h, 'backward', 0.5, 3);
+        const bwd = { gold: colorCount(cells, THEME.accent.gold), cyan: colorCount(cells, THEME.accent.cyan) };
+        run(h, 'forward', 0.5, 3);
+        return { n: cells.count, fwd, bwd, again: colorCount(cells, THEME.accent.gold) };
+      });
+      expect(flip).toEqual({ n: 16, fwd: { gold: 8, cyan: 6 }, bwd: { gold: 10, cyan: 4 }, again: 8 });
+      expect(build('precision', 'fp8', { recipe: 'tensorwise' }, countOf('scale-markers'))).toBe(1);
+      expect(build('precision', 'fp8', { recipe: 'blockwise' }, countOf('scale-markers'))).toBe(8);
+      expect(build('precision', 'fp8', { recipe: 'mxfp8' }, countOf('scale-markers'))).toBe(4);
+      const cache = (fp8Activations: boolean) => build('precision', 'fp8', { fp8Activations }, (h) => h.object.getObjectByName('act-cache')!.scale.y);
+      expect(cache(false)).toBeCloseTo(cache(true) * 2, 5);
+      expect(build('precision', 'fp8', {}, has('master-ring'))).toBe(true);
+    });
+
+    it('NVFP4: two-level scales, BF16 cap, Hadamard twist and stochastic-rounding pips follow params', () => {
+      const base = build('precision', 'nvfp4', {}, (h) => ({ n: countOf('bit-cells')(h), blocks: countOf('block-scales')(h), apex: has('tensor-scale')(h), master: has('master-ring')(h) }));
+      expect(base).toEqual({ n: 8, blocks: 4, apex: true, master: true });
+      expect(build('precision', 'nvfp4', { bf16LayerPct: 0 }, has('bf16-cap'))).toBe(false);
+      const capH = (bf16LayerPct: number) => build('precision', 'nvfp4', { bf16LayerPct }, (h) => new Box3().setFromObject(h.object.getObjectByName('bf16-cap')!).getSize(new Vector3()).y);
+      expect(capH(50)).toBeGreaterThan(capH(10) + 0.05);
+      const twist = (hadamard: boolean) =>
+        build('precision', 'nvfp4', { hadamard }, (h) => {
+          run(h, 'backward');
+          return { frame: has('hadamard-frame')(h), ry: h.object.getObjectByName('hadamard-twist')!.rotation.y };
+        });
+      const on = twist(true), off = twist(false);
+      expect(on.frame).toBe(true);
+      expect(on.ry).toBeCloseTo(Math.PI / 4, 2);
+      expect(off).toEqual({ frame: false, ry: 0 });
+      expect(build('precision', 'nvfp4', { stochasticRounding: true }, has('sr-pips'))).toBe(true);
+      expect(build('precision', 'nvfp4', { stochasticRounding: false }, has('sr-pips'))).toBe(false);
+      // Stochastic rounding dithers the shards in backward only.
+      const jitter = (stochasticRounding: boolean) =>
+        build('precision', 'nvfp4', { stochasticRounding }, (h) => {
+          const cells = im(h, 'bit-cells');
+          const f = run(h, 'backward', 0.5, 2);
+          const a = Array.from(cells.instanceMatrix.array);
+          run(h, 'backward', 0.5, 12, f); // ≥ 2 dither ticks (12 Hz) later
+          const b = Array.from(cells.instanceMatrix.array);
+          // Compare positions only (rotation is fixed per shard; the lattice spin is on the parent).
+          let d = 0;
+          for (let i = 0; i < cells.count; i++) for (const k of [12, 13, 14]) d = Math.max(d, Math.abs(a[i * 16 + k] - b[i * 16 + k]));
+          return d;
+        });
+      expect(jitter(true)).toBeGreaterThan(1e-3);
+      expect(jitter(false)).toBeLessThan(1e-6);
+    });
+  });
+
+  describe('optimizer', () => {
+    it('every optimizer erupts in sync; the master ring follows the precision policy', () => {
+      for (const id of POLICY.optimizer) {
+        const rates = build('optimizer', id, { momentum: true }, (h) => {
+          const f = run(h, 'forward', 0.5, 2);
+          const c0 = h.object.userData.optClock as number;
+          run(h, 'forward', 0.5, 60, f);
+          const c1 = h.object.userData.optClock as number;
+          run(h, 'sync', 0.5, 60, f);
+          const c2 = h.object.userData.optClock as number;
+          return { fwd: c1 - c0, sync: c2 - c1 };
+        });
+        expect(rates.sync / rates.fwd, id).toBeGreaterThan(3);
+      }
+      for (const id of ['adamw', 'adam8bit']) {
+        expect(build('optimizer', id, {}, has('master-ring')), id).toBe(true);
+        expect(build('optimizer', id, {}, has('master-ring'), ctxWith('optimizer', { precision: 'fp32' })), `${id} fp32`).toBe(false);
+      }
+      // A sim's numerics win over the module id.
+      const sim = fakeSim(H100, 8) as unknown as { context: Record<string, unknown> };
+      sim.context.numerics = { masterWeightBytes: 0 };
+      expect(build('optimizer', 'adamw', {}, has('master-ring'), ctxWith('optimizer', {}, sim as unknown as SimulationResult))).toBe(false);
+    });
+
+    it('AdamW: BF16 state shrinks the moons; sync squeezes the parameter orb (weight decay)', () => {
+      const r = (stateDtype: string) => build('optimizer', 'adamw', { stateDtype }, (h) => ((h.object.getObjectByName('moment-m') as Mesh).geometry as SphereGeometry).parameters.radius);
+      expect(r('fp32')).toBeCloseTo(0.145, 5);
+      expect(r('bf16')).toBeCloseTo(0.1, 5);
+      const squeeze = build('optimizer', 'adamw', {}, (h) => {
+        run(h, 'sync', 0.5, 2);
+        return h.object.getObjectByName('param-orb')!.scale.x;
+      });
+      expect(squeeze).toBeCloseTo(0.88, 3);
+    });
+
+    it('8-bit Adam: quantisation studs ride the m / v hoops, more of them for finer blocks', () => {
+      const fine = build('optimizer', 'adam8bit', { blockSize: 64 }, countOf('quant-blocks'));
+      const coarse = build('optimizer', 'adam8bit', { blockSize: 8192 }, countOf('quant-blocks'));
+      expect(fine).toBe(28);
+      expect(coarse).toBe(8);
+      expect(build('optimizer', 'adam8bit', {}, countOf('quant-blocks'))).toBe(12);
+      const radii = build('optimizer', 'adam8bit', { blockSize: 256 }, (h) => {
+        const q = im(h, 'quant-blocks');
+        const m = new Matrix4(), p = new Vector3();
+        return Array.from({ length: q.count }, (_, i) => {
+          q.getMatrixAt(i, m);
+          p.setFromMatrixPosition(m);
+          return Math.hypot(p.x, p.y - 0.05, p.z);
+        });
+      });
+      expect(radii.every((r) => Math.abs(r - 0.62) < 1e-3 || Math.abs(r - 0.86) < 1e-3)).toBe(true);
+    });
+
+    it('Muon: one puck per NS step, the ellipsoid snaps toward the unit sphere in sync', () => {
+      expect(build('optimizer', 'muon', { nsSteps: 3 }, countOf('ns-pucks'))).toBe(3);
+      expect(build('optimizer', 'muon', { nsSteps: 8 }, countOf('ns-pucks'))).toBe(8);
+      const snap = (nsSteps: number) =>
+        build('optimizer', 'muon', { nsSteps }, (h) => {
+          const orb = h.object.getObjectByName('param-orb')!;
+          const f = run(h, 'forward', 0.5, 2);
+          const skew = orb.scale.toArray();
+          run(h, 'sync', 0.3, 1, f);
+          const mid = orb.scale.toArray();
+          run(h, 'sync', 0.99, 1, f);
+          const end = orb.scale.toArray();
+          const gimbal = h.object.getObjectByName('ns-gimbal')!.rotation;
+          return { skew, mid, end, gimbal: Math.abs(gimbal.x) + Math.abs(gimbal.y) + Math.abs(gimbal.z) };
+        });
+      const s = snap(8);
+      expect(s.skew).toEqual([1.28, 0.74, 1.08]);
+      const off = (v: number[]) => Math.max(...v.map((x) => Math.abs(x - 1)));
+      expect(off(s.mid)).toBeLessThan(off(s.skew));
+      expect(off(s.end)).toBeLessThan(0.01);
+      expect(s.gimbal).toBeLessThan(1e-9);
+      // One NS step leaves the momentum visibly un-orthogonal.
+      expect(off(snap(1).end)).toBeGreaterThan(0.05);
+      expect(build('optimizer', 'muon', { adamwFraction: 0 }, has('adamw-moon'))).toBe(false);
+      expect(build('optimizer', 'muon', { adamwFraction: 0.1 }, has('adamw-moon'))).toBe(true);
+    });
+
+    it('Adafactor: the orb stands on its post; factored bars + outer product vs full second moment', () => {
+      const f = build('optimizer', 'adafactor', { factored: true }, (h) => ({ post: h.object.getObjectByName('orb-post')!.visible, bars: countOf('factor-bars')(h), op: countOf('outer-product')(h), full: has('full-second-moment')(h) }));
+      expect(f).toEqual({ post: true, bars: 12, op: 36, full: false });
+      const u = build('optimizer', 'adafactor', { factored: false }, (h) => ({ bars: has('factor-bars')(h), full: countOf('full-second-moment')(h) }));
+      expect(u).toEqual({ bars: false, full: 36 });
+      // The post reaches from the plinth to the bottom of the orb.
+      const gap = build('optimizer', 'adafactor', {}, (h) => {
+        h.object.updateMatrixWorld(true);
+        const post = new Box3().setFromObject(h.object.getObjectByName('orb-post')!);
+        const orb = h.object.getObjectByName('param-orb')!;
+        return { bottom: post.min.y, top: post.max.y, orbBottom: orb.position.y - 0.3 };
+      });
+      expect(gap.bottom).toBeLessThanOrEqual(-0.99 + 1e-6);
+      expect(gap.top).toBeGreaterThanOrEqual(gap.orbBottom);
+      // Outer-product heights track R_i · C_j and move over time.
+      const moves = build('optimizer', 'adafactor', {}, (h) => {
+        const op = im(h, 'outer-product');
+        const f = run(h, 'forward', 0.5, 2);
+        const a = Array.from(op.instanceMatrix.array);
+        run(h, 'sync', 0.5, 30, f);
+        return a.some((v, i) => Math.abs(v - op.instanceMatrix.array[i]) > 1e-3);
+      });
+      expect(moves).toBe(true);
+      expect(build('optimizer', 'adafactor', { momentum: false }, has('momentum-moon'))).toBe(false);
+      expect(build('optimizer', 'adafactor', { momentum: true }, has('momentum-moon'))).toBe(true);
+    });
+  });
+
+  describe('recompute', () => {
+    const sandOf = (h: VisualHandle) => h.object.getObjectByName('sand') as Points | undefined;
+
+    it('sand always falls: the bulbs turn over, the sand stays upright and only runs in backward', () => {
+      const s = build('recompute', 'recompute-full', {}, (h) => {
+        const sand = sandOf(h)!;
+        const f = run(h, 'forward', 0.5, 3);
+        const fwd = sand.visible;
+        run(h, 'backward', 0.6, 3, f);
+        h.object.updateMatrixWorld(true);
+        return { fwd, bwd: sand.visible, up: sand.matrixWorld.elements[5], bulbs: h.object.getObjectByName('hourglass-bulbs')!.rotation.x };
+      });
+      expect(s.fwd).toBe(false);
+      expect(s.bwd).toBe(true);
+      expect(s.up).toBeGreaterThan(0);
+      expect(s.bulbs).toBeCloseTo(Math.PI, 5);
+      expect(build('recompute', 'recompute-none', {}, (h) => !!sandOf(h))).toBe(false);
+      expect(build('recompute', 'recompute-none', {}, countOf('checkpoint-flags'))).toBe(6);
+    });
+
+    it('selective: FlashAttention keeps the core in SRAM (quiet), eager attention recomputes it', () => {
+      const fused = build('recompute', 'recompute-selective', {}, (h) => ({ sand: !!sandOf(h), flags: countOf('checkpoint-flags')(h), wafer: colorCount(im(h, 'activations'), THEME.accent.cyan) }), ctxWith('recompute'));
+      expect(fused).toEqual({ sand: false, flags: 4, wafer: 2 });
+      const eager = build(
+        'recompute',
+        'recompute-selective',
+        {},
+        (h) => {
+          run(h, 'backward', 0.5, 3);
+          return { sand: sandOf(h)?.visible, flags: countOf('checkpoint-flags')(h) };
+        },
+        ctxWith('recompute', { kernel: 'eager-attention' }),
+      );
+      expect(eager).toEqual({ sand: true, flags: 4 });
+    });
+
+    it('full: flags and sand scale with checkpointedPct; dropped slabs re-inflate in backward', () => {
+      const read = (checkpointedPct: number) =>
+        build('recompute', 'recompute-full', { checkpointedPct }, (h) => ({ flags: countOf('checkpoint-flags')(h), sand: sandOf(h)?.geometry.getAttribute('position').count ?? 0 }));
+      const none = read(0), half = read(50), all = read(100);
+      expect(none).toEqual({ flags: 6, sand: 0 });
+      expect(half.flags).toBe(3);
+      expect(all.flags).toBe(1);
+      expect(all.sand).toBeGreaterThan(half.sand);
+      expect(half.sand).toBeGreaterThan(0);
+      // Slab 5 (dropped) sits flat at rest and swells just ahead of the descending gradient front.
+      const sy = build('recompute', 'recompute-full', {}, (h) => {
+        const slabs = im(h, 'activations');
+        const syOf = () => {
+          const m = new Matrix4();
+          slabs.getMatrixAt(5, m);
+          return new Vector3().setFromMatrixColumn(m, 1).length();
+        };
+        const f = run(h, 'loss', 0.5, 2);
+        const rest = syOf();
+        run(h, 'backward', 1 - (5.5 / 6 + 0.07), 1, f);
+        return { rest, bwd: syOf() };
+      });
+      expect(sy.rest).toBeCloseTo(0.45, 3);
+      expect(sy.bwd).toBeCloseTo(1.15, 2);
+    });
+  });
+
+  describe('parallelism', () => {
+    it('DDP and ZeRO-1/2/3 differ even at dp = 1 (partition brackets per sharded tier)', () => {
+      const brackets = POLICY.parallelism.map((id) => build('parallelism', id, {}, (h) => (has('zero-brackets')(h) ? countOf('zero-brackets')(h) : 0), ctxWith('parallelism', {}, null, 1)));
+      expect(brackets).toEqual([0, 1, 2, 3]);
+      expect(build('parallelism', 'zero3', {}, has('rank-frames'), ctxWith('parallelism', {}, null, 1))).toBe(true);
+    });
+
+    it('ZeRO-3 all-gathers weight shards as the wave passes; ZeRO-2 inflates gradients in backward', () => {
+      const sim = fakeSim(H100, 64);
+      const widths = (id: string) =>
+        build(
+          'parallelism',
+          id,
+          {},
+          (h) => {
+            const slabs = im(h, 'zero-slabs');
+            const f = run(h, 'forward', 0.5);
+            const wFwd = scaleX(slabs, 0);
+            run(h, 'backward', 0.5, 60, f);
+            const wBwd = scaleX(slabs, 0), gBwd = scaleX(slabs, 1);
+            run(h, 'sync', 0.5, 60, f);
+            return { wFwd, wBwd, gBwd, wSync: scaleX(slabs, 0), gSync: scaleX(slabs, 1), full: slabs.userData.fullWidth * 0.92, shard: slabs.userData.shardWidth * 0.92 };
+          },
+          ctxWith('parallelism', {}, sim),
+        );
+      const z3 = widths('zero3');
+      expect(z3.wFwd).toBeGreaterThan(z3.full * 0.9);
+      expect(z3.wBwd).toBeGreaterThan(z3.full * 0.9);
+      expect(z3.wSync).toBeCloseTo(z3.shard, 5);
+      expect(z3.gBwd).toBeGreaterThan(z3.full * 0.9);
+      expect(z3.gSync).toBeCloseTo(z3.shard, 5);
+      const z2 = widths('zero2');
+      expect(z2.wFwd).toBeCloseTo(z2.full, 5); // weights replicated
+      expect(z2.gBwd).toBeGreaterThan(z2.full * 0.9);
+      expect(z2.gSync).toBeCloseTo(z2.shard, 5);
+      const z1 = widths('zero1');
+      expect(z1.gBwd).toBeCloseTo(z1.full, 5); // grads replicated
+    });
+
+    it('CP collar, EP rods only on MoE, interleaved ticks and DualPipe opposing waves', () => {
+      expect(build('parallelism', 'zero1', { cp: 1 }, has('cp-ring'))).toBe(false);
+      expect(build('parallelism', 'zero1', { cp: 4 }, (h) => has('cp-ring')(h) && countOf('cp-beads')(h))).toBe(4);
+      expect(build('parallelism', 'zero1', { ep: 8 }, has('ep-links'), ctxWith('parallelism', { ffn: 'moe' }))).toBe(true);
+      expect(build('parallelism', 'zero1', { ep: 8 }, has('ep-links'), ctxWith('parallelism', { ffn: 'swiglu' }))).toBe(false);
+      expect(build('parallelism', 'zero1', { ep: 1 }, has('ep-links'), ctxWith('parallelism', { ffn: 'moe' }))).toBe(false);
+      const sched = (p: Params) =>
+        build('parallelism', 'zero1', p, (h) => {
+          run(h, 'forward', 0.3, 2);
+          return { ticks: has('vstage-ticks')(h), dual: has('dualpipe-markers')(h), waves: h.object.userData.waveCount };
+        });
+      expect(sched({ pp: 2 })).toEqual({ ticks: false, dual: false, waves: 1 });
+      expect(sched({ pp: 2, virtualStages: 3 })).toEqual({ ticks: true, dual: false, waves: 3 });
+      expect(sched({ pp: 2, schedule: 'dualpipe', virtualStages: 3 })).toEqual({ ticks: false, dual: true, waves: 2 });
+      expect(sched({ pp: 1, schedule: 'dualpipe' })).toEqual({ ticks: false, dual: false, waves: 1 });
     });
   });
 });
