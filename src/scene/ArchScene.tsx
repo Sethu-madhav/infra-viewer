@@ -100,8 +100,8 @@ export function ArchScene({ side, ghost = false, quality }: Props) {
   runtime.config.current = config;
 
   const clusterKey = useMemo(
-    () => JSON.stringify([config.slots.hardware, config.slots.fabric, config.slots.parallelism]),
-    [config.slots.hardware, config.slots.fabric, config.slots.parallelism],
+    () => JSON.stringify([config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId]),
+    [config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId],
   );
 
   let content: React.ReactNode = null;
