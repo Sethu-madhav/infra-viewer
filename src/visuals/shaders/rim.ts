@@ -1,6 +1,10 @@
 import { FX_APPLY, FX_UNIFORMS, INSTANCE_HELPERS } from './common';
 
-/** Additive fresnel rim shell — the cheap "glass edge" glow wrapped around hero meshes. */
+/**
+ * Fresnel edge shell for hero meshes. On the Soft 3D stage it is a soft pale sheen painted over the
+ * silhouette (the colour washed toward white, alpha capped), the way matte clay catches light at
+ * grazing angles; it never adds light.
+ */
 export const rimVertex = /* glsl */ `
 ${INSTANCE_HELPERS}
 varying vec3 vN;
@@ -26,7 +30,9 @@ void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
   float fres = pow(1.0 - abs(dot(n, normalize(vV))), uPower);
-  vec3 c = mix(uColor, uPhaseColor, uPhaseMix * uActivity) * uIntensity * fres;
-  gl_FragColor = vec4(fxApply(c), fxAlpha(fres));
+  vec3 tint = mix(uColor, uPhaseColor / 1.8, uPhaseMix * uActivity);
+  vec3 c = mix(tint, vec3(1.0), 0.6);
+  float a = clamp(fres * min(uIntensity, 1.0) * 0.55, 0.0, 0.45);
+  gl_FragColor = vec4(fxApply(c), fxAlpha(a));
 }
 `;

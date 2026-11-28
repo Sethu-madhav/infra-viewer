@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Mesh, TubeGeometry, type Curve, type Vector3 } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Mesh, TubeGeometry, type Curve, type ShaderMaterial, type Vector3 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Kit } from './kit';
 import { beamMat, type BeamOptions } from './materials';
@@ -13,6 +13,7 @@ export interface TubeBundleOptions {
 /**
  * Merge many curves into ONE tube geometry (one draw call). Adds per-vertex `aIdx` (curve
  * index) and `aRand` (stable random) attributes for the beam shader. Tracked by the bag.
+ * Works with any material, so clay pipes (clayMat) can use it too.
  */
 export function tubeBundle(kit: Kit, curves: Curve<Vector3>[], o: TubeBundleOptions): BufferGeometry {
   const tubular = kit.seg(o.tubular ?? 32);
@@ -32,13 +33,21 @@ export function tubeBundle(kit: Kit, curves: Curve<Vector3>[], o: TubeBundleOpti
   return kit.bag.add(merged ?? new BufferGeometry());
 }
 
-/** Bundle of curves rendered as luminous beams (single mesh). */
+/**
+ * Bundle of curves rendered as solid clay pipes with painted bands travelling along them (single
+ * mesh, see shaders/beam.ts). Opaque and depth-writing, so the pipes cast shadows and sort like the
+ * rest of the clay; ghost mode turns transparency back on through SlotVisual. Pipes with per-tube
+ * on/off (`active`) opt out of shadows, since the shadow pass cannot see which tubes are off.
+ */
 export function beamBundle(kit: Kit, curves: Curve<Vector3>[], tube: TubeBundleOptions, beam: BeamOptions): Mesh {
   const geo = tubeBundle(kit, curves, tube);
-  const mat = beamMat(kit, beam);
+  const mat: ShaderMaterial = beamMat(kit, beam);
+  mat.transparent = false;
+  mat.depthWrite = true;
   const mesh = new Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
+  if (beam.active) mesh.userData.noShadow = true;
   return mesh;
 }
 

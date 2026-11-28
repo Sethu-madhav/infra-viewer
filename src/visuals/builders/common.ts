@@ -1,14 +1,20 @@
-import { Color, IcosahedronGeometry, type Mesh, type ColorRepresentation } from 'three';
+import { Color, SphereGeometry, type Mesh, type ColorRepresentation } from 'three';
+import { CLAY } from '../theme';
 import type { Kit } from '../lib/kit';
-import { glowMat, iridescentMat } from '../lib/materials';
-import { mesh, rimShell } from '../lib/meshes';
+import { clayMat } from '../lib/materials';
+import { mesh } from '../lib/meshes';
 
-/** Pulsing luminous core orb (iridescent shell + inner glow + fresnel rim). */
+/**
+ * Satin clay ball (`shell`) with a small cream bead perched on top (`inner`), the Soft 3D stand-in
+ * for the old luminous core orb. The bead is a child of the shell, so callers that scale or spin
+ * the shell carry it along. `detail` sets the sphere resolution.
+ */
 export function coreOrb(kit: Kit, color: ColorRepresentation, radius: number, detail = 3): { shell: Mesh; inner: Mesh } {
-  const shell = mesh(kit, new IcosahedronGeometry(radius, kit.low ? Math.min(detail, 2) : detail), iridescentMat(kit, color, { emissiveIntensity: 0.6, metalness: 0.3 }));
-  const inner = mesh(kit, new IcosahedronGeometry(radius * 0.55, 1), glowMat(kit, color, 3.2));
+  const seg = kit.low ? 16 : 16 + detail * 6;
+  const shell = mesh(kit, new SphereGeometry(radius, seg, Math.round(seg * 0.7)), clayMat(kit, color, { roughness: 0.6, clearcoat: 0.3 }));
+  const inner = mesh(kit, new SphereGeometry(radius * 0.3, 16, 12), clayMat(kit, CLAY.cream, { roughness: 0.55 }));
+  inner.position.y = radius * 1.12;
   shell.add(inner);
-  rimShell(kit, shell, new Color(color).getStyle(), 2.4, 2.2, 1.04);
   return { shell, inner };
 }
 

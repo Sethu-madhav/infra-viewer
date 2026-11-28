@@ -1,10 +1,8 @@
 import {
-  AdditiveBlending,
   Color,
   DoubleSide,
   FrontSide,
   LineBasicMaterial,
-  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   NormalBlending,
@@ -37,11 +35,11 @@ export function hdr(c: ColorRepresentation, intensity = 1): Color {
 }
 
 /**
- * One dial for how much of the scene crosses the bloom threshold (SceneCanvas: luminanceThreshold).
- * Every unlit luminous material (glows, lines, crystals, rims, beams, phase rings, vortices,
- * particles, tile grids) scales its HDR intensity by this, so builders keep their relative values.
+ * One dial for how bright the unlit shader materials (crystals, rims, beams, phase rings, vortices,
+ * particles, tile grids) render. The scene is a lit clay diorama on a pale stage (Soft 3D look), so
+ * these stay under 1: they blend normally over the clay instead of adding light, and nothing blooms.
  */
-export const GLOW_GAIN = 0.72;
+export const GLOW_GAIN = 0.5;
 const glow = (intensity: number) => intensity * GLOW_GAIN;
 
 /**
@@ -50,27 +48,76 @@ const glow = (intensity: number) => intensity * GLOW_GAIN;
  */
 const singlePass = (additive: boolean | undefined, side: Side) => !!additive && side === DoubleSide;
 
-/* ───────────────────────── Built-in materials (registered for heat FX) ───────────────────────── */
+/* ───────────────────────── Clay (registered for heat FX) ───────────────────────── */
 
-/** Unlit emissive (toneMapped:false). Use for cores, filaments, LEDs. */
-export function glowMat(kit: Kit, color: ColorRepresentation, intensity = 2.2, opts: { opacity?: number; additive?: boolean; side?: Side } = {}): MeshBasicMaterial {
-  const transparent = opts.opacity !== undefined || !!opts.additive;
-  const m = kit.bag.add(
-    new MeshBasicMaterial({
-      color: hdr(color, glow(intensity)),
-      toneMapped: false,
-      transparent,
-      opacity: opts.opacity ?? 1,
-      blending: opts.additive ? AdditiveBlending : NormalBlending,
-      depthWrite: !transparent,
-      side: opts.side ?? FrontSide,
-      forceSinglePass: singlePass(opts.additive, opts.side ?? FrontSide),
-    }),
-  );
-  return kit.fx.registerColor(m);
+export interface ClayOptions {
+  /** 0.55 = satin, 0.8 = matte clay (default), 0.95 = chalk. */
+  roughness?: number;
+  /** Self-light so a part reads as "on" (LEDs, active tokens); 0 for plain clay. */
+  emissiveIntensity?: number;
+  emissive?: ColorRepresentation;
+  opacity?: number;
+  side?: Side;
+  /** Satin clearcoat sheen on hero parts (0–1). */
+  clearcoat?: number;
 }
 
-/** Cheap fake glass: translucent physical material w/ clearcoat + iridescence. Pair with rimShell(). */
+/**
+ * Matte clay: the default material of the Soft 3D look. Lit by the stage's key + hemisphere
+ * lights, casts and receives soft shadows, darkens in creases through the AO pass.
+ */
+export function clayMat(kit: Kit, color: ColorRepresentation, opts: ClayOptions = {}): MeshPhysicalMaterial {
+  const transparent = opts.opacity !== undefined && opts.opacity < 1;
+  const m = kit.bag.add(
+    new MeshPhysicalMaterial({
+      color,
+      metalness: 0,
+      roughness: opts.roughness ?? 0.8,
+      clearcoat: opts.clearcoat ?? 0,
+      clearcoatRoughness: 0.5,
+      sheen: 0.25,
+      sheenRoughness: 0.8,
+      sheenColor: new Color('#ffffff'),
+      emissive: new Color(opts.emissive ?? color),
+      emissiveIntensity: opts.emissiveIntensity ?? 0,
+      transparent,
+      opacity: opts.opacity ?? 1,
+      depthWrite: !transparent,
+      side: opts.side ?? FrontSide,
+    }),
+  );
+  return kit.fx.registerEmissive(m);
+}
+
+/* ───────────────────────── Legacy factories, re-skinned as clay ─────────────────────────
+ * These kept their names and signatures from the neon look so every builder renders sensibly on the
+ * clay stage. New code should prefer clayMat(); `intensity` arguments now map to a little self-light.
+ */
+
+const selfLight = (intensity: number) => Math.min(0.6, 0.12 + intensity * 0.12);
+
+/** Lit candy with a little self-light (was: unlit HDR glow). Use for cores, filaments, LEDs. */
+export function glowMat(kit: Kit, color: ColorRepresentation, intensity = 2.2, opts: { opacity?: number; additive?: boolean; side?: Side } = {}): MeshStandardMaterial {
+  const opacity = (opts.opacity ?? 1) * (opts.additive ? 0.75 : 1);
+  const transparent = opacity < 1;
+  const m = kit.bag.add(
+    new MeshStandardMaterial({
+      color,
+      metalness: 0,
+      roughness: 0.55,
+      emissive: new Color(color),
+      emissiveIntensity: selfLight(intensity),
+      transparent,
+      opacity,
+      blending: NormalBlending,
+      depthWrite: !transparent,
+      side: opts.side ?? FrontSide,
+    }),
+  );
+  return kit.fx.registerEmissive(m);
+}
+
+/** Frosted candy (was: fake glass). Translucent, soft, no iridescence. */
 export function glassMat(
   kit: Kit,
   color: ColorRepresentation,
@@ -79,17 +126,14 @@ export function glassMat(
   const m = kit.bag.add(
     new MeshPhysicalMaterial({
       color,
-      metalness: 0.05,
-      roughness: opts.roughness ?? 0.08,
+      metalness: 0,
+      roughness: Math.max(0.35, opts.roughness ?? 0.45),
       transparent: true,
-      opacity: opts.opacity ?? 0.28,
-      clearcoat: 1,
-      clearcoatRoughness: 0.05,
-      iridescence: opts.iridescence ?? 0.7,
-      iridescenceIOR: 1.6,
-      iridescenceThicknessRange: [120, 480],
+      opacity: Math.min(0.8, Math.max(0.35, (opts.opacity ?? 0.28) * 2)),
+      clearcoat: 0.4,
+      clearcoatRoughness: 0.4,
       emissive: new Color(opts.emissive ?? color),
-      emissiveIntensity: opts.emissiveIntensity ?? 0.25,
+      emissiveIntensity: Math.min(0.2, (opts.emissiveIntensity ?? 0.25) * 0.3),
       depthWrite: false,
       side: opts.side ?? DoubleSide,
     }),
@@ -97,29 +141,23 @@ export function glassMat(
   return kit.fx.registerEmissive(m);
 }
 
-/** Real transmission glass — reserve for 1–2 hero meshes (extra render pass). */
+/** Glossy candy solid for 1–2 hero meshes (was: transmission glass). */
 export function heroGlassMat(kit: Kit, color: ColorRepresentation, opts: { thickness?: number; emissiveIntensity?: number } = {}): MeshPhysicalMaterial {
   const m = kit.bag.add(
     new MeshPhysicalMaterial({
       color,
       metalness: 0,
-      roughness: 0.04,
-      transmission: 1,
-      thickness: opts.thickness ?? 0.8,
-      ior: 1.5,
-      dispersion: 2.5,
-      clearcoat: 1,
-      iridescence: 0.5,
+      roughness: 0.35,
+      clearcoat: 0.8,
+      clearcoatRoughness: 0.25,
       emissive: new Color(color),
-      emissiveIntensity: opts.emissiveIntensity ?? 0.15,
-      attenuationColor: new Color(color),
-      attenuationDistance: 2.5,
+      emissiveIntensity: Math.min(0.15, (opts.emissiveIntensity ?? 0.15) * 0.6),
     }),
   );
   return kit.fx.registerEmissive(m);
 }
 
-/** Opaque iridescent lacquer (tactile hero solids: monoliths, router orb shells, chassis trims). */
+/** Satin clay for hero solids: monoliths, router orb shells, chassis trims (was: iridescent lacquer). */
 export function iridescentMat(
   kit: Kit,
   color: ColorRepresentation,
@@ -128,41 +166,39 @@ export function iridescentMat(
   const m = kit.bag.add(
     new MeshPhysicalMaterial({
       color,
-      metalness: opts.metalness ?? 0.55,
-      roughness: opts.roughness ?? 0.22,
-      clearcoat: 1,
-      clearcoatRoughness: 0.08,
-      iridescence: 1,
-      iridescenceIOR: 1.8,
-      iridescenceThicknessRange: [150, 650],
-      sheen: 0.6,
-      sheenColor: new Color(color),
+      metalness: 0,
+      roughness: Math.max(0.5, opts.roughness ?? 0.6),
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.5,
+      sheen: 0.35,
+      sheenRoughness: 0.7,
+      sheenColor: new Color('#ffffff'),
       emissive: new Color(opts.emissive ?? color),
-      emissiveIntensity: opts.emissiveIntensity ?? 0.35,
+      emissiveIntensity: Math.min(0.12, (opts.emissiveIntensity ?? 0.35) * 0.2),
       toneMapped: opts.toneMapped ?? true,
     }),
   );
   return kit.fx.registerEmissive(m);
 }
 
-/** Dark anodised metal (chassis, racks) with an emissive accent. */
+/** Painted chassis clay (racks, packages) with an optional emissive accent (was: anodised metal). */
 export function metalMat(kit: Kit, color: ColorRepresentation, opts: { emissive?: ColorRepresentation; emissiveIntensity?: number; roughness?: number } = {}): MeshStandardMaterial {
   const m = kit.bag.add(
     new MeshStandardMaterial({
       color,
-      metalness: 0.85,
-      roughness: opts.roughness ?? 0.32,
+      metalness: 0.1,
+      roughness: Math.max(0.5, opts.roughness ?? 0.6),
       emissive: new Color(opts.emissive ?? '#000000'),
-      emissiveIntensity: opts.emissiveIntensity ?? 0,
+      emissiveIntensity: (opts.emissiveIntensity ?? 0) * 0.5,
     }),
   );
   return kit.fx.registerEmissive(m);
 }
 
-/** Emissive line material (LineSegments / Line). */
+/** Thin line (LineSegments / Line), normal blending so it reads as ink or colour on a pale stage. */
 export function lineMat(kit: Kit, color: ColorRepresentation, intensity = 1.8, opacity = 0.9): LineBasicMaterial {
   const m = kit.bag.add(
-    new LineBasicMaterial({ color: hdr(color, glow(intensity)), transparent: true, opacity, toneMapped: false, depthWrite: false, blending: AdditiveBlending }),
+    new LineBasicMaterial({ color: new Color(color).multiplyScalar(Math.min(1, 0.6 + intensity * 0.15)), transparent: true, opacity, depthWrite: false }),
   );
   return kit.fx.registerColor(m);
 }
@@ -213,7 +249,7 @@ export function crystalMat(kit: Kit, o: CrystalOptions = {}): ShaderMaterial {
     new ShaderMaterial({
       uniforms: {
         ...shared(kit),
-        uColor: { value: hdr(o.color ?? '#ffffff', glow(o.intensity ?? 1)) },
+        uColor: { value: new Color(o.color ?? '#ffffff').multiplyScalar(Math.min(1, 0.7 + 0.15 * (o.intensity ?? 1))) },
         uBody: { value: o.body ?? 0.55 },
         uRim: { value: o.rim ?? 1.6 },
         uRimPower: { value: o.rimPower ?? 2.2 },
@@ -229,7 +265,7 @@ export function crystalMat(kit: Kit, o: CrystalOptions = {}): ShaderMaterial {
       fragmentShader: crystalFragment,
       transparent: true,
       depthWrite: o.depthWrite ?? false,
-      blending: o.additive ? AdditiveBlending : NormalBlending,
+      blending: NormalBlending,
       side: o.side ?? DoubleSide,
       forceSinglePass: singlePass(o.additive, o.side ?? DoubleSide),
       toneMapped: false,
@@ -251,7 +287,7 @@ export function rimMat(kit: Kit, color: ColorRepresentation, intensity = 2, powe
       vertexShader: rimVertex,
       fragmentShader: rimFragment,
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       side: FrontSide,
       toneMapped: false,
@@ -294,7 +330,7 @@ export function beamMat(kit: Kit, o: BeamOptions): ShaderMaterial {
       vertexShader: beamVertex,
       fragmentShader: beamFragment,
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       side: DoubleSide,
       forceSinglePass: true,
@@ -357,7 +393,7 @@ export function vortexMat(kit: Kit, a: ColorRepresentation, b: ColorRepresentati
       vertexShader: vortexVertex,
       fragmentShader: vortexFragment,
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       side: DoubleSide,
       forceSinglePass: true,
@@ -397,7 +433,7 @@ export function particleMat(kit: Kit, o: ParticleMatOptions): ShaderMaterial {
       vertexShader: particleVertex,
       fragmentShader: particleFragment,
       transparent: true,
-      blending: AdditiveBlending,
+      blending: NormalBlending,
       depthWrite: false,
       toneMapped: false,
     }),

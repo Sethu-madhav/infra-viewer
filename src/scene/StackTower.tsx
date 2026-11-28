@@ -1,20 +1,12 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { SceneHtml } from './SceneHtml';
-import {
-  BoxGeometry,
-  Color,
-  DynamicDrawUsage,
-  Group,
-  InstancedMesh,
-  Mesh,
-  MeshBasicMaterial,
-  MeshStandardMaterial,
-  Object3D,
-  AdditiveBlending,
-} from 'three';
+import { Color, Group, InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, SphereGeometry } from 'three';
+import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { FrameState, SimulationResult } from '@/core/types';
 import { registry } from '@/core/registry';
-import { THEME } from '@/visuals/theme';
+import { CLAY, THEME } from '@/visuals/theme';
+import { stagePalette } from '@/visuals/lib/hardware';
+import { enableShadows } from '@/visuals/lib/shadows';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
@@ -23,16 +15,19 @@ import { useScene, useSceneUpdater } from './sceneContext';
 /** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
 const GHOST_TINT = new Color('#ef8860'); // side B colour
 
-const STAGE_PALETTE = [
-  THEME.accent.cobalt,
-  THEME.accent.ultraviolet,
-  THEME.accent.teal,
-  THEME.accent.violet,
-  THEME.accent.cyan,
-  THEME.accent.rose,
-  THEME.accent.emerald,
-  THEME.accent.amber,
-];
+/** Same stage colours as the cluster diorama's stepped platforms. */
+const STAGE_PALETTE = stagePalette(THEME);
+
+/** Bone plinth under the tower, and the embedding slab that sits on it below layer 0. */
+const PLINTH_H = 0.9;
+const EMB_H = 0.28;
+const EMB_Y = -0.2;
+const PLINTH_TOP = EMB_Y - EMB_H / 2;
+/** Raise so the plinth's base rests on the stage floor (VIEW_ORIGIN.stack is the tower's y = 0). */
+const RAISE = PLINTH_H - PLINTH_TOP - VIEW_ORIGIN.stack[1];
+/** Pipeline stages jog left / right so they read as separate groups, not one column. */
+const STAGE_JOG = 0.3;
+const BALL_R = 0.42;
 
 interface TowerSpec {
   nLayers: number;
@@ -56,6 +51,16 @@ const dummy = new Object3D();
 const tmpC = new Color();
 const tmpC2 = new Color();
 
+const clay = (color: string | Color, roughness = 0.8) => new MeshStandardMaterial({ color, roughness, metalness: 0 });
+const rbox = (w: number, h: number, d: number, r: number, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, Math.max(0.005, Math.min(r, w / 2, h / 2, d / 2) * 0.98));
+
+/**
+ * The model stack as a clay tower on a bone plinth: one rounded slab per layer group in its
+ * pipeline-stage colour (stages separated by a gap and a sideways jog), attention / FFN inlays on
+ * the front face (expert cubes for MoE layers), the embedding slab at the base and the LM-head cap
+ * on top. A ball rides a pink track up the side with the forward pass and back down with the
+ * backward pass; the slabs it passes take on the phase colour.
+ */
 function buildTower(spec: TowerSpec): BuiltTower {
   const m = towerMetrics(spec.nLayers, spec.pp);
   const group = new Group();
@@ -63,6 +68,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
   const track = <T extends { dispose(): void }>(x: T) => (disposables.push(x), x);
 
   const slabY = new Float32Array(m.slabs);
+  const slabX = new Float32Array(m.slabs);
   const slabStage = new Uint16Array(m.slabs);
   const slabMoE = new Uint8Array(m.slabs);
   const stageOf = (layer: number) => Math.min(spec.pp - 1, Math.floor((layer * spec.pp) / spec.nLayers));
@@ -71,50 +77,48 @@ function buildTower(spec: TowerSpec): BuiltTower {
     const st = stageOf(layer);
     slabStage[i] = st;
     slabY[i] = i * m.spacing + Math.min(st, m.slabs) * m.stageGap + m.thickness / 2;
+    slabX[i] = spec.pp > 1 ? (st % 2 ? STAGE_JOG : -STAGE_JOG) : 0;
     slabMoE[i] = spec.moe && layer >= spec.denseLayers ? 1 : 0;
   }
+  const frontZ = m.depth / 2;
 
   // Slabs
-  const slabGeo = track(new BoxGeometry(m.width, m.thickness, m.depth));
-  const slabMat = track(new MeshStandardMaterial({ color: '#ffffff', metalness: 0.55, roughness: 0.28, emissive: '#0d1110', emissiveIntensity: 1 }));
+  const slabGeo = track(rbox(m.width, m.thickness, m.depth, Math.min(0.24, m.thickness * 0.42)));
+  const slabMat = track(clay('#ffffff'));
   const slabs = new InstancedMesh(slabGeo, slabMat, m.slabs);
-  slabs.instanceMatrix.setUsage(DynamicDrawUsage);
   const baseColors: Color[] = [];
   for (let i = 0; i < m.slabs; i++) {
-    dummy.position.set(0, slabY[i]!, 0);
-    dummy.scale.set(1, 1, 1);
+    dummy.position.set(slabX[i]!, slabY[i]!, 0);
     dummy.updateMatrix();
     slabs.setMatrixAt(i, dummy.matrix);
-    const c = new Color(STAGE_PALETTE[slabStage[i]! % STAGE_PALETTE.length]!).lerp(new Color('#0c100f'), 0.55);
+    const c = new Color(STAGE_PALETTE[slabStage[i]! % STAGE_PALETTE.length]!);
     baseColors.push(c);
     slabs.setColorAt(i, c);
   }
   group.add(slabs);
 
-  // Attention stripe (all layers) — front-left
-  const stripeH = m.thickness * 0.5;
-  const attnGeo = track(new BoxGeometry(3.7, stripeH, 0.08));
-  const attnMat = track(new MeshBasicMaterial({ color: new Color(spec.attnColor).multiplyScalar(1.6), toneMapped: false }));
-  const attn = new InstancedMesh(attnGeo, attnMat, m.slabs);
+  // Clay inlays on the front face: attention (all layers) front-left, FFN front-right.
+  const inlayH = m.thickness * 0.55;
+  const inlayD = 0.2;
+  const attnGeo = track(rbox(3.7, inlayH, inlayD, inlayH * 0.45, 1));
+  const attn = new InstancedMesh(attnGeo, track(clay(spec.attnColor, 0.7)), m.slabs);
   for (let i = 0; i < m.slabs; i++) {
-    dummy.position.set(-2.3, slabY[i]!, m.depth / 2 + 0.05);
+    dummy.position.set(slabX[i]! - 2.3, slabY[i]!, frontZ + inlayD * 0.3);
     dummy.updateMatrix();
     attn.setMatrixAt(i, dummy.matrix);
   }
   group.add(attn);
 
-  // FFN: continuous stripe for dense layers, expert cubes for MoE layers — front-right
+  // FFN: continuous bar for dense layers, expert cubes for MoE layers.
   const denseCount = slabMoE.reduce((a, v) => a + (v ? 0 : 1), 0);
   const moeCount = m.slabs - denseCount;
-  const ffnColor = new Color(spec.ffnColor).multiplyScalar(1.6);
+  const ffnMat = track(clay(spec.ffnColor, 0.7));
   if (denseCount > 0) {
-    const g = track(new BoxGeometry(3.7, stripeH, 0.08));
-    const mat = track(new MeshBasicMaterial({ color: ffnColor, toneMapped: false }));
-    const dense = new InstancedMesh(g, mat, denseCount);
+    const dense = new InstancedMesh(track(rbox(3.7, inlayH, inlayD, inlayH * 0.45, 1)), ffnMat, denseCount);
     let k = 0;
     for (let i = 0; i < m.slabs; i++) {
       if (slabMoE[i]) continue;
-      dummy.position.set(2.3, slabY[i]!, m.depth / 2 + 0.05);
+      dummy.position.set(slabX[i]! + 2.3, slabY[i]!, frontZ + inlayD * 0.3);
       dummy.updateMatrix();
       dense.setMatrixAt(k++, dummy.matrix);
     }
@@ -122,15 +126,14 @@ function buildTower(spec: TowerSpec): BuiltTower {
   }
   if (moeCount > 0) {
     const E = Math.max(2, Math.min(8, spec.numExperts));
-    const cubeW = 3.7 / E - 0.08;
-    const g = track(new BoxGeometry(cubeW, m.thickness * 0.72, 0.16));
-    const mat = track(new MeshBasicMaterial({ color: ffnColor, toneMapped: false }));
-    const experts = new InstancedMesh(g, mat, moeCount * E);
+    const cubeW = 3.7 / E - 0.1;
+    const cubeH = m.thickness * 0.72;
+    const experts = new InstancedMesh(track(rbox(cubeW, cubeH, 0.3, Math.min(cubeW, cubeH) * 0.3, 1)), ffnMat, moeCount * E);
     let k = 0;
     for (let i = 0; i < m.slabs; i++) {
       if (!slabMoE[i]) continue;
       for (let e = 0; e < E; e++) {
-        dummy.position.set(0.45 + (e + 0.5) * (3.7 / E), slabY[i]!, m.depth / 2 + 0.09);
+        dummy.position.set(slabX[i]! + 0.45 + (e + 0.5) * (3.7 / E), slabY[i]!, frontZ + 0.08);
         dummy.updateMatrix();
         experts.setMatrixAt(k++, dummy.matrix);
       }
@@ -138,29 +141,38 @@ function buildTower(spec: TowerSpec): BuiltTower {
     group.add(experts);
   }
 
-  // Base plinth (embedding) and LM-head cap
-  const capGeo = track(new BoxGeometry(m.width + 1.4, 0.22, m.depth + 1.4));
-  const embMat = track(new MeshStandardMaterial({ color: '#141a18', metalness: 0.7, roughness: 0.25, emissive: new Color(spec.embColor), emissiveIntensity: 0.25 }));
+  // Bone plinth, embedding slab on it, LM-head cap on top.
+  const jog = spec.pp > 1 ? STAGE_JOG : 0;
+  const plinth = new Mesh(track(rbox(m.width + 2 * jog + 3.6, PLINTH_H, m.depth + 3.2, 0.45, 4)), track(clay(CLAY.bone, 0.85)));
+  plinth.position.set(0.5, PLINTH_TOP - PLINTH_H / 2, 0);
+  group.add(plinth);
+  const capGeo = track(rbox(m.width + 2 * jog + 0.8, EMB_H, m.depth + 0.8, 0.13, 3));
+  const embMat = track(clay(spec.embColor, 0.75));
   const base = new Mesh(capGeo, embMat);
-  base.position.y = -0.2;
+  base.position.y = EMB_Y;
   group.add(base);
   const top = new Mesh(capGeo, embMat);
   top.position.y = m.height + 0.25;
   group.add(top);
 
-  // Activation pulse plane
-  const pulseGeo = track(new BoxGeometry(m.width + 0.8, 0.05, m.depth + 0.8));
-  const pulseMat = track(new MeshBasicMaterial({ color: '#ffffff', toneMapped: false, transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false }));
-  const pulse = new Mesh(pulseGeo, pulseMat);
-  group.add(pulse);
+  // Pink track up the front-right corner with the pulse ball riding it.
+  const trackX = m.width / 2 + jog + 1.05;
+  const trackZ = frontZ - 0.55;
+  const railH = m.height + 0.6 - PLINTH_TOP;
+  const rail = new Mesh(track(rbox(0.7, railH, 0.7, 0.3, 3)), track(clay(THEME.accent.rose, 0.75)));
+  rail.position.set(trackX, PLINTH_TOP + railH / 2, trackZ);
+  group.add(rail);
+  const ballMat = track(new MeshStandardMaterial({ color: THEME.accent.gold, roughness: 0.6, metalness: 0, emissive: THEME.accent.gold, emissiveIntensity: 0.08 }));
+  const ball = new Mesh(track(new SphereGeometry(BALL_R, 24, 16)), ballMat);
+  ball.position.set(trackX, 0, trackZ + 0.35 + BALL_R * 0.75);
+  group.add(ball);
 
   const phaseColors = {
-    forward: new Color(THEME.phase.forward).multiplyScalar(2.2),
-    loss: new Color(THEME.phase.loss).multiplyScalar(2.2),
-    backward: new Color(THEME.phase.backward).multiplyScalar(2.2),
-    sync: new Color(THEME.phase.sync).multiplyScalar(1.6),
+    forward: new Color(THEME.accent.gold),
+    loss: new Color(THEME.phase.loss),
+    backward: new Color(THEME.phase.backward),
+    sync: new Color(THEME.phase.sync),
   };
-  const glowColor = new Color();
 
   return {
     group,
@@ -171,12 +183,12 @@ function buildTower(spec: TowerSpec): BuiltTower {
       if (f.phase === 'forward') py = f.phaseT * H;
       else if (f.phase === 'backward') py = (1 - f.phaseT) * H;
       else py = H;
-      pulse.position.y = py;
-      pulse.visible = !ghost && f.phase !== 'sync';
-      pulseMat.color.copy(phaseColors[f.phase]);
-      if (f.phase === 'loss') pulse.scale.set(1 + 0.08 * Math.sin(f.phaseT * Math.PI), 1, 1 + 0.08 * Math.sin(f.phaseT * Math.PI));
-      else pulse.scale.set(1, 1, 1);
-      glowColor.set(THEME.phase[f.phase]);
+      const pc = phaseColors[f.phase];
+      ball.position.y = Math.max(BALL_R, py);
+      ball.visible = !ghost && f.phase !== 'sync';
+      ball.scale.setScalar(f.phase === 'loss' ? 1 + 0.18 * Math.sin(f.phaseT * Math.PI) : 1);
+      ballMat.color.copy(pc);
+      ballMat.emissive.copy(pc);
       const heat = f.heatmap && sim ? THEME.bottleneck[sim.bottleneck.dominant] : null;
       const sigma = Math.max(m.spacing * 3, H * 0.05);
       for (let i = 0; i < m.slabs; i++) {
@@ -184,12 +196,12 @@ function buildTower(spec: TowerSpec): BuiltTower {
         let g = 0;
         if (f.phase === 'forward' || f.phase === 'backward') {
           const d = (y - py) / sigma;
-          g = Math.exp(-d * d) * 0.9;
-        } else if (f.phase === 'sync') g = 0.25 + 0.2 * Math.sin(f.time * 5 + i * 0.35);
-        else g = 0.15 * f.phaseT;
+          g = Math.exp(-d * d) * 0.65;
+        } else if (f.phase === 'sync') g = 0.18 + 0.14 * Math.sin(f.time * 5 + i * 0.35);
+        else g = 0.12 * f.phaseT;
         tmpC.copy(baseColors[i]!);
         if (heat) tmpC.lerp(tmpC2.set(heat), 0.55);
-        tmpC.lerp(glowColor, Math.min(0.85, g));
+        tmpC.lerp(pc, Math.min(0.65, g));
         slabs.setColorAt(i, tmpC);
       }
       if (slabs.instanceColor) slabs.instanceColor.needsUpdate = true;
@@ -203,7 +215,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
   };
 }
 
-/** Scene-built "Model Stack" tower: nLayers slabs coloured by pipeline stage. */
+/** Scene-built "Model Stack" tower: clay slabs per layer group, coloured by pipeline stage, on a plinth. */
 export function StackTower() {
   const scene = useScene();
   const config = useStore((s) => s.configs[scene.side]);
@@ -242,6 +254,8 @@ export function StackTower() {
         o.raycast = () => {};
       });
     }
+    // After the ghost pass, so the translucent overlay neither casts nor receives.
+    enableShadows(t.group);
     h.add(t.group);
     built.current = t;
     return () => {
@@ -267,7 +281,7 @@ export function StackTower() {
       : [];
 
   return (
-    <group position={VIEW_ORIGIN.stack as unknown as [number, number, number]}>
+    <group position={[VIEW_ORIGIN.stack[0], VIEW_ORIGIN.stack[1] + RAISE, VIEW_ORIGIN.stack[2]]}>
       <group
         ref={holder}
         onClick={
@@ -302,13 +316,13 @@ export function StackTower() {
             </div>
           </SceneHtml>
           {stageLabels.map((l) => (
-            <SceneHtml key={l.s} position={[-m.width / 2 - 0.6, l.y, 0]} pointerEvents="none">
+            <SceneHtml key={l.s} position={[-m.width / 2 - STAGE_JOG - 0.6, l.y, 0]} pointerEvents="none">
               <div className="lb-stage-label" style={{ ['--c' as string]: STAGE_PALETTE[l.s % STAGE_PALETTE.length] }}>
                 PP{l.s} · L{l.first}–{l.last}
               </div>
             </SceneHtml>
           ))}
-          <SceneHtml position={[-1.4, -0.2, m.depth / 2 + 0.8]} center pointerEvents="none">
+          <SceneHtml position={[-1.4, PLINTH_TOP - PLINTH_H / 2, m.depth / 2 + 1.7]} center pointerEvents="none">
             <div className="lb-legend-mini">
               <span style={{ background: spec.attnColor }} /> attn <span style={{ background: spec.ffnColor }} /> {spec.moe ? 'experts' : 'ffn'}
             </div>

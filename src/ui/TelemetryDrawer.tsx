@@ -7,15 +7,39 @@ import { useActiveSim, getSimError } from '@/state/sim';
 import { clock } from '@/state/clock';
 import { CommBreakdown, Roofline, StepBar, VramBar } from './charts';
 import { Section } from './controls';
-import { fmtBytes, fmtCount, fmtDays, fmtPct, fmtRate, fmtSeconds, fmtTflops, fmtUsd } from './format';
+import { fmtBytes, fmtCount, fmtDays, fmtPct, fmtRate, fmtSeconds, fmtTflops, fmtUsd, splitUnit } from './format';
 import { Icon } from './icons';
 
 function Tile({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: 'good' | 'bad' | 'warn' }) {
+  const [v, unit] = typeof value === 'string' ? splitUnit(value) : [value, ''];
   return (
     <div className={`lb-tile ${tone ? `is-${tone}` : ''}`}>
       <div className="lb-kicker">{label}</div>
-      <div className="lb-tile-v lb-mono">{value}</div>
+      <div className="lb-tile-v">
+        {v}
+        {unit && <span className="lb-tile-unit">{unit}</span>}
+      </div>
       {sub && <div className="lb-tile-sub">{sub}</div>}
+    </div>
+  );
+}
+
+/**
+ * Headline figure: a large value with its unit set small beside it and the caption to the right,
+ * the way the KPI tiles read in the Soft 3D language.
+ */
+function Kpi({ label, value, unit, sub, tone }: { label: string; value: ReactNode; unit?: string; sub?: ReactNode; tone?: 'good' | 'bad' }) {
+  const [v, u] = typeof value === 'string' && unit === undefined ? splitUnit(value) : [value, unit ?? ''];
+  return (
+    <div className={`lb-kpi-row ${tone ? `is-${tone}` : ''}`}>
+      <div className="lb-kpi-row-l">{label}</div>
+      <div className="lb-kpi-row-b">
+        <span className="lb-kpi-row-v">
+          {v}
+          {u && <span className="lb-kpi-row-u">{u}</span>}
+        </span>
+        {sub && <span className="lb-kpi-row-sub">{sub}</span>}
+      </div>
     </div>
   );
 }
@@ -53,13 +77,20 @@ function MfuTile({ sim }: { sim: SimulationResult }) {
   const bf16Eq = bf16Peak > 0 ? achievedTflopsPerGpu / bf16Peak : NaN;
   const badBelow = dtype === 'fp4' ? 0.12 : 0.2;
   return (
-    <Tile
+    <Kpi
       label={`MFU (vs ${dtype.toUpperCase()})`}
       value={fmtPct(mfu)}
       sub={
         <>
-          {dtype !== 'bf16' && Number.isFinite(bf16Eq) && <span title="Achieved TFLOP/s ÷ BF16 dense peak">BF16-eq {fmtPct(bf16Eq)} · </span>}
-          HFU {fmtPct(hfu)} · {fmtTflops(achievedTflopsPerGpu)}
+          {dtype !== 'bf16' && Number.isFinite(bf16Eq) && (
+            <>
+              <span title="Achieved TFLOP/s ÷ BF16 dense peak">BF16-eq {fmtPct(bf16Eq)}</span>
+              <br />
+            </>
+          )}
+          HFU {fmtPct(hfu)}
+          <br />
+          {fmtTflops(achievedTflopsPerGpu)}
         </>
       }
       tone={mfu >= 0.4 ? 'good' : mfu < badBelow ? 'bad' : undefined}
@@ -72,11 +103,42 @@ function Body({ sim }: { sim: SimulationResult }) {
   const kv = sim.kvCache;
   return (
     <>
-      <div className="lb-tiles">
-        <Tile label="Throughput" value={fmtRate(sim.throughput.tokensPerSec)} sub={`${fmtRate(sim.throughput.tokensPerSecPerGpu)} / GPU`} />
+      <div className="lb-kpi-rows">
+        <Kpi
+          label="Throughput"
+          value={fmtRate(sim.throughput.tokensPerSec)}
+          sub={
+            <>
+              {fmtRate(sim.throughput.tokensPerSecPerGpu)}
+              <br />
+              per GPU
+            </>
+          }
+        />
         <MfuTile sim={sim} />
-        <Tile label="Step time" value={fmtSeconds(sim.timing.stepTimeS)} sub={`${fmtCount(sim.context.derived.tokensPerStep)} tokens / step`} />
-        <Tile label="Tokens trained (sim)" value={<LiveTokens sim={sim} />} sub={`of ${fmtCount(sim.context.training.totalTokens)}`} />
+        <Kpi
+          label="Step time"
+          value={fmtSeconds(sim.timing.stepTimeS)}
+          sub={
+            <>
+              {fmtCount(sim.context.derived.tokensPerStep)} tokens
+              <br />
+              per step
+            </>
+          }
+        />
+        <Kpi
+          label="Tokens trained (sim)"
+          value={<LiveTokens sim={sim} />}
+          unit=""
+          sub={
+            <>
+              of {fmtCount(sim.context.training.totalTokens)}
+              <br />
+              tokens
+            </>
+          }
+        />
       </div>
 
       <Section

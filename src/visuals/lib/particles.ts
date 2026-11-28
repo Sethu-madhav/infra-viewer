@@ -11,8 +11,9 @@ export interface StreamOptions extends ParticleMatOptions {
 }
 
 /**
- * Instanced GPU particle stream (single Points draw). Rises on forward, sinks on backward,
- * swirls during loss/sync; colour follows the phase. Zero per-frame CPU work.
+ * Stream of small matte clay balls (single Points draw, each sprite shaded as a sphere). Rises on
+ * forward, sinks on backward, swirls during loss/sync; colour leans toward the phase. Opaque and
+ * depth-writing so the balls sit in the diorama like the other clay. Zero per-frame CPU work.
  */
 export function particleStream(kit: Kit, o: StreamOptions): Points {
   const n = Math.max(1, kit.low ? Math.ceil(o.count * 0.5) : o.count);
@@ -30,7 +31,10 @@ export function particleStream(kit: Kit, o: StreamOptions): Points {
   const geo = kit.bag.add(new BufferGeometry());
   geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
   geo.setAttribute('aSeed', new Float32BufferAttribute(seed, 4));
-  const pts = new Points(geo, particleMat(kit, o));
+  const mat = particleMat(kit, o);
+  mat.transparent = false;
+  mat.depthWrite = true;
+  const pts = new Points(geo, mat);
   pts.frustumCulled = false;
   pts.renderOrder = 3;
   return pts;

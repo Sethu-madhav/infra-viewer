@@ -1,12 +1,16 @@
 import { FX_APPLY, FX_UNIFORMS } from './common';
 
 /**
- * Luminous fibre / laser beam on TubeGeometry (uv.x runs along the curve).
- * Dashed pulses travel along the tube. Defines:
- *   USE_FLOW   — pulses follow the training-phase flow (uFlow) instead of uTime
- *   USE_ACTIVE — per-tube on/off via `aIdx` attribute indexing uniform uActive[64] (MoE top-k)
- *   JITTER     — noisy, flickering pulses (lossy Ethernet / RoCE look)
- * Attribute `aRand` (per tube, merged geometry) offsets pulse phases.
+ * Solid clay pipe / cable on TubeGeometry (uv.x runs along the curve), Soft 3D look: matte clay
+ * shading in the pipe colour with painted bands that travel along it (cream tinted toward the phase
+ * colour). Nothing adds light. Defines:
+ *   USE_FLOW   — bands follow the training-phase flow (uFlow) instead of uTime
+ *   USE_ACTIVE — per-tube on/off via `aIdx` attribute indexing uniform uActive[64] (MoE top-k);
+ *                off tubes are discarded, partly-on tubes show a fainter band
+ *   JITTER     — stuttering bands (lossy Ethernet / RoCE look)
+ * Attribute `aRand` (per tube, merged geometry) offsets band phases.
+ * uIntensity sets how boldly the band is painted (callers boost it for busy phases); uBase is kept
+ * for API compatibility and unused.
  */
 export const beamVertex = /* glsl */ `
 ${FX_UNIFORMS}
@@ -57,16 +61,25 @@ void main() {
 #endif
   float u = vU;
 #ifdef JITTER
-  u += 0.04 * sin(uTime * 23.0 + vRand * 40.0 + vU * 31.0);
+  u += 0.03 * sin(uTime * 23.0 + vRand * 40.0 + vU * 31.0);
 #endif
   float s = fract(u * uDash - clock * uSpeed + vRand);
-  float dash = smoothstep(0.0, 0.12, s) * (1.0 - smoothstep(0.12, 0.55, s));
+  // A short painted band with soft edges, not a glowing dash.
+  float band = smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.16, 0.22, s));
 #ifdef JITTER
-  dash *= 0.55 + 0.45 * step(0.35, hash11(floor(uTime * 14.0) + vRand * 91.0));
+  band *= 0.3 + 0.7 * step(0.35, hash11(floor(uTime * 14.0) + vRand * 91.0));
 #endif
-  float core = pow(abs(dot(normalize(vN), normalize(vV))), 1.4);
-  vec3 c = mix(uColor, uPhaseColor, uPhaseMix * uActivity);
-  float k = (uBase + dash * 2.2 * (0.3 + 0.7 * uActivity)) * (0.35 + 0.9 * core) * vActive;
-  gl_FragColor = vec4(fxApply(c * uIntensity * k), fxAlpha(clamp(k, 0.0, 1.0)));
+  vec3 n = normalize(vN);
+  if (!gl_FrontFacing) n = -n;
+  // Same view-space clay shading as the crystal shader: key from the upper left + hemisphere fill.
+  float key = max(dot(n, normalize(vec3(-0.5, 0.75, 0.45))), 0.0);
+  float hemi = mix(0.62, 1.0, n.y * 0.5 + 0.5);
+  float rim = pow(1.0 - abs(dot(n, normalize(vV))), 3.0);
+  float light = hemi * 0.8 + key * 0.42;
+  vec3 body = uColor * light * mix(0.8, 1.0, vActive) + vec3(rim * 0.05);
+  vec3 paint = mix(vec3(0.91, 0.86, 0.79), uPhaseColor / 1.8, clamp(uPhaseMix * uActivity, 0.0, 1.0)) * light;
+  float k = band * clamp(uIntensity, 0.0, 2.0) * 0.6 * (0.35 + 0.65 * uActivity) * vActive;
+  vec3 col = mix(body, paint, clamp(k, 0.0, 0.9));
+  gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
 }
 `;

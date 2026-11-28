@@ -5,6 +5,7 @@ import type { ModuleSelection, SlotId, Vec3, VisualBuildContext, VisualHandle, Z
 import { registry } from '@/core/registry';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from '@/visuals/theme';
+import { enableShadows } from '@/visuals/lib/shadows';
 import { useStore } from '@/state/store';
 import { registerMounted, unregisterMounted } from './mounted';
 import { useScene, type RuntimeEntry } from './sceneContext';
@@ -77,6 +78,7 @@ export function SlotVisual({ slot, selection, view, position, depsKey = '' }: Pr
     }
     handle.object.userData.slot = slot;
     if (scene.ghost) ghostify(handle);
+    enableShadows(handle.object);
     g.add(handle.object);
     const entry: RuntimeEntry = { side: scene.side, slot, handle, ghost: scene.ghost };
     scene.entries.add(entry);

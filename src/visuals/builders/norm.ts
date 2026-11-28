@@ -1,63 +1,62 @@
-import { BoxGeometry, CylinderGeometry, TorusGeometry } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit } from '../lib/kit';
-import { crystalMat, glassMat, glowMat } from '../lib/materials';
+import { clayMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { normSiteYs, qkNormRings } from '../lib/normSites';
+import { ballGeo, CREAM, washerGeo } from './clay-attn';
 
-const RING_R = 3.4;
+const RING_IN = 3.05;
 
 /**
- * RMSNorm (single cobalt collar) / LayerNorm (dual mean + variance caliper). Anchored at the layer
- * origin; places its own collars from ctx.anchors per `placement` (pre / post / sandwich) and adds
- * small Q/K rings at the attention core when `qkNorm` (both via lib/normSites, shared with DyT).
+ * Normalisation collars: flat clay washers just outside the attention / FFN plinths, one per site
+ * from ctx.anchors per `placement` (pre / post / sandwich), plus two small Q/K rings over the
+ * attention diorama when `qkNorm` (both via lib/normSites, shared with DyT). The cream balls riding
+ * a collar count its reductions: RMSNorm is one cobalt washer with one ball (the RMS); LayerNorm is
+ * a stepped pair (ice under teal) with a ball on each step (the mean, then the variance). DyT has
+ * no reduction, so it has no ball.
  */
 export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext, kind: 'rms' | 'layer'): VisualHandle {
   const kit = createKit(theme, ctx, kind === 'rms' ? 'rmsnorm' : 'layernorm');
   const A = ctx.anchors;
   const ys = normSiteYs(params, A);
   const color = kind === 'rms' ? theme.accent.cobalt : theme.accent.ice;
-  const seg = kit.seg(128, 64);
-  const ringGeo = kit.bag.add(new TorusGeometry(RING_R, 0.045, 8, seg));
-  ringGeo.rotateX(Math.PI / 2);
-  const perSite = kind === 'rms' ? 1 : 2;
-  const rings = instanced(kit, ringGeo, glowMat(kit, color, 2.6), ys.length * perSite, 'norm-rings');
-  // Glass collar band.
-  const bandGeo = kit.bag.add(new CylinderGeometry(RING_R + 0.02, RING_R + 0.02, kind === 'rms' ? 0.16 : 0.34, seg, 1, true));
-  const bands = instanced(kit, bandGeo, glassMat(kit, color, { opacity: 0.18, emissiveIntensity: 0.6 }), ys.length, 'norm-bands');
-  ys.forEach((y, s) => {
-    setTRS(bands, s, 0, y, 0);
-    if (kind === 'rms') setTRS(rings, s, 0, y, 0);
-    else {
-      setTRS(rings, s * 2, 0, y - 0.15, 0, 0, 0, 0, 0.985, 1, 0.985); // mean
-      setTRS(rings, s * 2 + 1, 0, y + 0.15, 0, 0, 0, 0, 1.03, 1, 1.03); // variance
-    }
+  // [outer radius, height, y offset, colour, ball radius] per step of the collar.
+  const steps: [number, number, number, string, number][] =
+    kind === 'rms'
+      ? [[3.55, 0.2, 0, theme.accent.cobalt, 0.17]]
+      : [
+          [3.75, 0.16, -0.08, theme.accent.ice, 0.14],
+          [3.4, 0.16, 0.08, theme.accent.teal, 0.13],
+        ];
+  const balls = instanced(kit, ballGeo(kit), clayMat(kit, CREAM, { roughness: 0.55 }), ys.length * steps.length, 'norm-balls');
+  steps.forEach(([rOut, h], k) => {
+    const rings = instanced(kit, washerGeo(kit, RING_IN, rOut, h), clayMat(kit, steps[k][3], { roughness: 0.75 }), ys.length, k === 0 ? 'norm-rings' : 'norm-rings-upper');
+    ys.forEach((y, s) => setTRS(rings, s, 0, y + steps[k][2], 0));
+    commit(rings);
+    kit.root.add(rings);
   });
-  commit(rings);
-  commit(bands);
-  kit.root.add(bands, rings);
-  // LayerNorm caliper jaws bridging the mean/variance rings; RMSNorm gets fine scale ticks.
-  const jawsPer = kind === 'layer' ? 8 : 16;
-  const jawGeo = kit.bag.add(kind === 'layer' ? new BoxGeometry(0.1, 0.42, 0.22) : new BoxGeometry(0.04, 0.22, 0.12));
-  const jaws = instanced(kit, jawGeo, crystalMat(kit, { color: kind === 'layer' ? theme.accent.teal : theme.accent.cobalt, intensity: 2, opacity: 0.75, base: -0.21, height: 0.42 }), ys.length * jawsPer, 'calipers');
-  kit.root.add(jaws);
-  // QK-norm mini rings at the attention core.
-  const qkRings = qkNormRings(kit, params, A, theme.accent.violet);
-  const place = (rot: number) => {
+  kit.root.add(balls);
+  // Each ball rides the exposed ledge of its step: on LayerNorm the lower washer sticks out past
+  // the upper one, so both balls stay visible.
+  const ledgeR = steps.map(([rOut], k) => (k + 1 < steps.length ? (rOut + steps[k + 1][0]) / 2 : (RING_IN + rOut) / 2));
+  const qkRings = qkNormRings(kit, params, A, kind === 'rms' ? color : theme.accent.teal);
+  const place = (t: number, flow: number) => {
     ys.forEach((y, s) => {
-      for (let j = 0; j < jawsPer; j++) {
-        const a = (j / jawsPer) * Math.PI * 2 + rot * (s % 2 === 0 ? 1 : -1);
-        setTRS(jaws, s * jawsPer + j, Math.cos(a) * (RING_R + 0.03), y, Math.sin(a) * (RING_R + 0.03), 0, -a, 0);
-      }
+      steps.forEach(([, h, dy, , r], k) => {
+        // Mean and variance circle in opposite directions so the two passes read as two.
+        const a = flow * 0.6 * (k === 0 ? 1 : -1) + s * Math.PI * 0.75 + k * Math.PI;
+        const bob = 0.015 * Math.sin(t * 2.4 + s + k);
+        setTRS(balls, s * steps.length + k, Math.cos(a) * ledgeR[k], y + dy + h / 2 + r * 0.85 + bob, Math.sin(a) * ledgeR[k], 0, 0, 0, r);
+      });
     });
-    commit(jaws);
+    commit(balls);
   };
-  place(0);
+  place(0, 0);
   return finishKit(kit, {
-    radius: RING_R + 0.3,
-    halo: { radius: RING_R + 0.45, y: ys[0] - 0.05, color },
+    radius: 3.9,
+    halo: { radius: RING_IN + 0.85, y: ys[0] - 0.12, color },
     update(a) {
-      place(a.t * 0.15);
+      place(a.t, a.flow);
       qkRings?.update(a.t);
     },
   });

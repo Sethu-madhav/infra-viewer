@@ -48,9 +48,8 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       <header className="lb-inspect-head">
         <div>
           <div className="lb-kicker">
-            <span>{String(def.tier).padStart(2, '0')}</span>
-            <span aria-hidden="true">·</span>
-            <span>{def.label}</span>
+            <span className="lb-index lb-mono">{String(def.tier).padStart(2, '0')}</span>
+            {def.tierLabel} · {def.label}
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
           </div>
           <h3>{mod?.meta.name ?? sel.moduleId}</h3>

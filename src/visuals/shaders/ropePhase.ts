@@ -1,9 +1,11 @@
 import { FX_APPLY, FX_UNIFORMS, INSTANCE_HELPERS } from './common';
 
 /**
- * RoPE phase-angle rainbow rings. Torus uv.x runs around the ring; hue = θ_i·pos + angle,
- * where θ_i is the per-ring rotary frequency (instanced attribute `aFreq`, or uniform uFreq).
- * Rings precess slightly (wobble) in the vertex shader — zero CPU cost per frame.
+ * RoPE phase rings as painted clay: a pale cream body with matte bands of colour around the ring.
+ * Torus uv.x runs around the ring; band phase = θ_i·pos + angle, where θ_i is the per-ring rotary
+ * frequency (instanced attribute `aFreq`, or uniform uFreq) and pos follows the training flow, so
+ * faster rings scroll their bands faster and the bands reverse in backward. Rings precess slightly
+ * (wobble) in the vertex shader at zero CPU cost per frame.
  */
 export const ropeVertex = /* glsl */ `
 ${FX_UNIFORMS}
@@ -52,13 +54,23 @@ varying float vF;
 varying vec3 vN;
 varying vec3 vV;
 void main() {
-  float pos = uTime * uSpeed;
+  vec3 n = normalize(vN);
+  if (!gl_FrontFacing) n = -n;
+  float pos = uFlow * uSpeed;
   float ph = vU * uCycles + pos * vF;
-  vec3 rgb = hsv2rgb(vec3(fract(ph + uHueShift), uSat, 1.0));
-  float stripe = 0.55 + 0.45 * sin(ph * 6.2831853 * 2.0);
-  float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
-  float pulse = 0.6 + 0.4 * uActivity;
-  vec3 c = rgb * uIntensity * (0.35 + 0.65 * stripe) * pulse + rgb * fres * 1.2 + uPhaseColor * fres * 0.6 * uActivity;
-  gl_FragColor = vec4(fxApply(c), fxAlpha(0.75 + 0.25 * fres));
+  // Two painted bands per cycle with soft (not glowing) edges; hue still encodes the phase angle.
+  float s = fract(ph * 2.0);
+  float band = smoothstep(0.08, 0.16, s) * (1.0 - smoothstep(0.42, 0.5, s));
+  vec3 paint = hsv2rgb(vec3(fract(ph + uHueShift), uSat, 0.86));
+  vec3 cream = vec3(0.957, 0.937, 0.902);
+  vec3 base = mix(cream, paint, band * clamp(uIntensity, 0.4, 1.0));
+  // Same view-space clay lighting as the crystal shader: warm key from the upper left plus a
+  // sky/ground hemisphere fill, so the rings sit with the rest of the lit clay.
+  float key = max(dot(n, normalize(vec3(-0.5, 0.75, 0.45))), 0.0);
+  float hemi = mix(0.62, 1.0, n.y * 0.5 + 0.5);
+  vec3 col = base * (hemi * 0.78 + key * 0.38);
+  // During activity the phase colour washes faintly over the cream, never added as light.
+  col = mix(col, uPhaseColor / 1.8, (1.0 - band) * 0.18 * uActivity);
+  gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
 }
 `;

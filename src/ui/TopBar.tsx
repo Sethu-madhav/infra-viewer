@@ -1,11 +1,14 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore, shareUrl, currentShared, type AbMode } from '@/state/store';
+import type { ZoomLevel } from '@/core/types';
+import { registry } from '@/core/registry';
+import { useStore, shareUrl, currentShared, ZOOM_LEVELS, type AbMode } from '@/state/store';
+import { useActiveSim } from '@/state/sim';
 import { PRESETS } from '@/state/presets';
 import { downloadJson, parseImported } from '@/state/url';
 import { fetchHfConfig, hfConfigToArch, hfPreset, parseHfRepoId } from '@/data/huggingface';
+import { fmtCount, fmtInt } from './format';
 import { Icon, LogoGlyph } from './icons';
-import { setThemeMode, useThemeMode } from './theme';
 import { toggleGuide } from './guide';
 
 const ADD_HF = '__add-hf__';
@@ -178,7 +181,7 @@ function AbControls() {
     <div className="lb-ab">
       <div className="lb-seg lb-seg--top" role="radiogroup" aria-label="A/B diff mode (B)">
         {modes.map((m) => (
-          <button type="button" key={m.id} className={abMode === m.id ? 'is-on' : ''} onClick={() => setAbMode(m.id)} title="Toggle A/B (B)">
+          <button type="button" aria-pressed={abMode === m.id} key={m.id} className={abMode === m.id ? 'is-on' : ''} onClick={() => setAbMode(m.id)} title="Toggle A/B (B)">
             {m.label}
           </button>
         ))}
@@ -190,20 +193,79 @@ function AbControls() {
         <>
           <div className="lb-seg lb-seg--top" aria-label="Editing side">
             {(['a', 'b'] as const).map((s) => (
-              <button type="button" key={s} className={`lb-side-btn lb-side-btn--${s} ${activeSide === s ? 'is-on' : ''}`} onClick={() => setActiveSide(s)} title={`Edit config ${s.toUpperCase()}`}>
+              <button type="button" key={s} className={`lb-side-btn lb-side-btn--${s} ${activeSide === s ? 'is-on' : ''}`} aria-pressed={activeSide === s} onClick={() => setActiveSide(s)} title={`Edit config ${s.toUpperCase()}`}>
                 Edit {s.toUpperCase()}
               </button>
             ))}
           </div>
-          <button type="button" className="lb-icon-btn" title="Swap A and B" onClick={swapAB}>
+          <button type="button" className="lb-icon-btn" title="Swap A and B" aria-label="Swap A and B" onClick={swapAB}>
             <Icon name="swap" />
           </button>
-          <button type="button" className="lb-icon-btn" title="Copy A → B" onClick={copyAtoB}>
+          <button type="button" className="lb-icon-btn" title="Copy A → B" aria-label="Copy A → B" onClick={copyAtoB}>
             <Icon name="copy" />
           </button>
         </>
       )}
     </div>
+  );
+}
+
+const ZOOM_NAV: Record<ZoomLevel, { label: string; long: string }> = {
+  cluster: { label: 'Cluster', long: 'Cluster' },
+  stack: { label: 'Model', long: 'Model stack' },
+  layer: { label: 'Layer', long: 'Layer' },
+  micro: { label: 'Kernel', long: 'Micro-kernel' },
+};
+
+/**
+ * Zoom levels as text links with a superscript count: GPUs in the cluster, layers in the model,
+ * parameters per layer, and the attention kernel. The current level is underlined and marked
+ * aria-current; the keys 1–4 do the same as the links.
+ */
+function ZoomNav() {
+  const zoom = useStore((s) => s.zoom);
+  const setZoom = useStore((s) => s.setZoom);
+  const nLayers = useStore((s) => s.configs[s.activeSide].model.nLayers);
+  const kernel = useStore((s) => s.configs[s.activeSide].slots.kernel);
+  const sim = useActiveSim();
+  const version = kernel.params.version;
+  const kernelName = typeof version === 'string' && version !== 'auto' ? version.toUpperCase() : (registry.get(kernel.moduleId)?.meta.shortName ?? kernel.moduleId);
+  const sup: Record<ZoomLevel, { v: string; what: string }> = {
+    cluster: { v: sim ? fmtInt(sim.context.cluster.gpuCount) : '—', what: 'GPUs' },
+    stack: { v: String(nLayers), what: 'layers' },
+    layer: { v: sim ? fmtCount(sim.params.perLayer) : '—', what: 'parameters per layer' },
+    micro: { v: kernelName, what: 'attention kernel' },
+  };
+  return (
+    <nav className="lb-zoomnav" aria-label="Zoom level">
+      {ZOOM_LEVELS.map((z, i) => (
+        <button
+          type="button"
+          aria-current={zoom === z ? 'true' : undefined}
+          key={z}
+          className={zoom === z ? 'is-on' : ''}
+          onClick={() => setZoom(z)}
+          title={`${ZOOM_NAV[z].long} (${i + 1})`}
+          aria-label={`${ZOOM_NAV[z].long}, ${sup[z].v} ${sup[z].what}`}
+          aria-keyshortcuts={String(i + 1)}
+        >
+          {ZOOM_NAV[z].label}
+          <sup className="lb-mono">{sup[z].v}</sup>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** Play / pause the training loop: the one solid ink button in the bar. */
+function RunButton() {
+  const playing = useStore((s) => s.playing);
+  const togglePlay = useStore((s) => s.togglePlay);
+  return (
+    <button type="button" className="lb-btn lb-btn--primary lb-run" onClick={togglePlay} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'} title="Play / pause (Space)">
+      <Icon name={playing ? 'pause' : 'play'} size={12} />
+      <span>{playing ? 'Pause' : 'Run'}</span>
+    </button>
   );
 }
 
@@ -266,8 +328,6 @@ export function TopBar() {
   const telemetryOpen = useStore((s) => s.telemetryOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
-  const themeMode = useThemeMode();
-  const nextTheme = themeMode === 'dark' ? 'light' : 'dark';
 
   const share = async () => {
     const url = shareUrl();
@@ -291,32 +351,31 @@ export function TopBar() {
         <LogoGlyph />
         <span className="lb-wordmark">LatentBlocks</span>
       </div>
+      <ZoomNav />
       <div className="lb-topbar-mid">
         <PresetPicker onAddHf={() => setAddingHf(true)} />
         <AbControls />
       </div>
       <div className="lb-topbar-right">
-        <button type="button" className="lb-btn" onClick={share} title="Copy share link">
+        <RunButton />
+        <button type="button" className="lb-btn lb-btn--quiet" onClick={share} title="Copy share link">
           <Icon name="share" />
-          <span className="lb-hide-sm">Share</span>
+          <span className="lb-hide-md">Share</span>
         </button>
-        <button type="button" className="lb-icon-btn" onClick={exportJson} title="Export JSON">
+        <button type="button" className="lb-icon-btn" onClick={exportJson} title="Export JSON" aria-label="Export JSON">
           <Icon name="download" />
         </button>
-        <button type="button" className="lb-icon-btn" onClick={() => setImporting(true)} title="Import JSON / link">
+        <button type="button" className="lb-icon-btn" onClick={() => setImporting(true)} title="Import JSON / link" aria-label="Import JSON / link">
           <Icon name="upload" />
-        </button>
-        <button type="button" className="lb-icon-btn" onClick={() => setThemeMode(nextTheme)} title={`Switch to ${nextTheme} theme`} aria-label={`Switch to ${nextTheme} theme`}>
-          <Icon name={themeMode === 'dark' ? 'sun' : 'moon'} />
         </button>
         <button type="button" className="lb-icon-btn" onClick={toggleGuide} title="Field guide (?)" aria-label="Field guide">
           <Icon name="help" />
         </button>
         <span className="lb-divider" />
-        <button type="button" className={`lb-icon-btn ${sidebarOpen ? 'is-on' : ''}`} onClick={() => setSidebarOpen(!sidebarOpen)} title="Module swapper">
+        <button type="button" aria-pressed={sidebarOpen} className={`lb-icon-btn ${sidebarOpen ? 'is-on' : ''}`} onClick={() => setSidebarOpen(!sidebarOpen)} title="Module swapper" aria-label="Module swapper">
           <Icon name="layers" />
         </button>
-        <button type="button" className={`lb-icon-btn ${telemetryOpen ? 'is-on' : ''}`} onClick={() => setTelemetryOpen(!telemetryOpen)} title="Telemetry">
+        <button type="button" aria-pressed={telemetryOpen} className={`lb-icon-btn ${telemetryOpen ? 'is-on' : ''}`} onClick={() => setTelemetryOpen(!telemetryOpen)} title="Telemetry" aria-label="Telemetry">
           <Icon name="chart" />
         </button>
       </div>
