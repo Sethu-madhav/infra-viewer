@@ -12,7 +12,7 @@ export default defineModule({
     slot: 'norm',
     category: 'Normalization',
     tags: ['llama', 'deepseek', 'cheap'],
-    description: 'Root-mean-square normalisation with a learned gain; ~10–40% cheaper than LayerNorm and equally stable.',
+    description: 'Root-mean-square normalisation with a learned gain: no mean subtraction or bias. ~10–40% faster than LayerNorm in eager mode; memory-bandwidth-bound (similar speed) when compiled. Equally stable.',
     paperCitation: { label: 'Zhang & Sennrich 2019 — RMSNorm (arXiv:1910.07467)', url: 'https://arxiv.org/abs/1910.07467' },
     color: '#2dd4bf',
     order: 0,

@@ -45,7 +45,10 @@ import { fmtBytes, fmtPct } from './format';
  *    al. 2205.05198 (sequence-parallel TP sharding, PP first stage holds `pp` micro-batches, selective/full
  *    recompute), interleaved factor (1 + (p−1)/(p·v)).
  *  - Collectives / roofline: scaling-book (ring all-reduce 2(n−1)/n·B/bw; AG/RS (n−1)/n; ridge = peak/bw).
- *  - Pipeline bubble (p−1)/(v·m) of ideal time (Narayanan et al. 2104.04473).
+ *  - Pipeline bubble (p−1)/(v·m) of ideal time (Narayanan et al. 2104.04473); DualPipe
+ *    (p/2 − 1)(F&B + B − 3W) (DeepSeek-V3 Table 2).
+ *  - Looped / recurrent-depth stacks: `nLayers` unique layers, L_eff unrolled forward layers,
+ *    L_bwd backpropagated layers (truncated BPTT); weights count once, FLOPs / activations / KV per pass.
  */
 export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultRegistry): SimulationResult {
   const issues: Issue[] = [];
@@ -99,6 +102,22 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
 
   /* ── 5. aggregate ────────────────────────────────────────────────────── */
   const L = model.nLayers;
+  /*
+   * Looped / recurrent-depth transformers: layers [loopStart, loopEnd) run `loopPasses` times.
+   * L = unique (parameter-holding) layers, Leff = unrolled forward layers, Lbwd = layers the
+   * backward pass runs through (truncated BPTT backpropagates only the last `backpropPasses`),
+   * Lkv = layers holding a KV slot. All collapse to L for a plain stack.
+   */
+  const loopPasses = model.loopPasses && model.loopPasses > 1 ? Math.round(model.loopPasses) : 1;
+  const loopStart = Math.max(0, Math.min(L, Math.round(model.loopStart ?? 0)));
+  const loopEnd = Math.max(loopStart, Math.min(L, Math.round(model.loopEnd ?? (loopPasses > 1 ? L : 0))));
+  const loopWidth = loopPasses > 1 ? loopEnd - loopStart : 0;
+  const Leff = L + (loopPasses - 1) * loopWidth;
+  const bwdPasses = Math.min(loopPasses, Math.max(1, Math.round(model.backpropPasses ?? loopPasses)));
+  const Lbwd = L + (bwdPasses - 1) * loopWidth;
+  const Lkv = model.shareLoopKv ? L : Leff;
+  /** Forward + backward layer-passes per token (3·L for a plain stack). */
+  const Ltrain = Leff + 2 * Lbwd;
   const d = model.dModel;
   const s = training.seqLen;
   const T = training.globalBatchSeqs * s;
@@ -141,6 +160,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const kvReplPL = sum((c) => c.kvTpReplicatedElemsPerTokenPerLayer);
   const windows = STRUCTURE_SLOTS.map((sl) => fin(contributions[sl.id].attentionWindow)).filter((w) => w > 0);
   const window = windows.length ? Math.min(...windows) : 0;
+  // Interleaved local/global stacks: fraction of layers on the window, from the slot setting the window.
+  const windowSlot = STRUCTURE_SLOTS.map((sl) => contributions[sl.id]).find((c) => window > 0 && fin(c.attentionWindow) === window);
+  const localFrac = window > 0 ? clamp01(windowSlot?.attentionLocalFraction ?? 1) : 1;
   const attnPL = sum((c) => c.attnFlopsPerTokenPerLayer);
   const globalFlops = sum((c) => c.globalFlopsPerToken);
   const kvPL = sum((c) => c.kvCacheElemsPerTokenPerLayer);
@@ -148,6 +170,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const quadPL = sum((c) => c.quadraticActivationElemsPerTokenPerLayer);
   const a2aPL = sum((c) => c.a2aElemsPerTokenPerLayer);
   const globalActBytes = sum((c) => ext(c).globalActivationBytesPerToken);
+  // Modern selective recompute (norm outputs, FFN nonlinearities, MLA up-projections): dropped elements / re-run FLOPs.
+  const selElemsPL = Math.min(actPL, sum((c) => c.selectiveRecomputeElemsPerTokenPerLayer));
+  const selFlopsPL = sum((c) => c.selectiveRecomputeFlopsPerTokenPerLayer);
 
   const params = {
     total: L * perLayer + globalParams,
@@ -155,21 +180,31 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     embedding: globalParams,
     perLayer,
     activePerLayer,
+    effectiveActive: Leff * activePerLayer + globalActive,
+    effectiveLayers: Leff,
   };
 
   /* FLOPs (whole model, per step) */
-  const layerFwdPerToken = L * (matmulPL + attnPL);
-  const perTokenFwd = layerFwdPerToken + globalFlops;
-  const modelFlopsPerStep = 3 * perTokenFwd * T;
-  // HFU numerator: + capacity padding (fwd + bwd) + recomputed forward work.
-  const wastedPerToken = 3 * L * padPL + rf * L * (matmulPL + padPL) + rfAttn * L * attnPL;
+  const perTokenFwd = Leff * (matmulPL + attnPL) + globalFlops;
+  // Forward over Leff layers, backward (2× forward) over the Lbwd backpropagated layers → 3·perTokenFwd·T for a plain stack.
+  const modelFlopsPerStep = (Ltrain * (matmulPL + attnPL) + 3 * globalFlops) * T;
+  /*
+   * HFU numerator adds work that runs on hardware but is not model FLOPs: capacity padding (fwd + bwd),
+   * checkpoint recompute (full: re-run a fraction of every layer; selective: eager attention core and/or
+   * the modules' selectively-recomputed ops), and the fused-attention backward's on-chip S = QKᵀ recompute
+   * (an extra 0.5× of the attention forward on every backpropagated layer, independent of checkpointing).
+   */
+  const fusedRecomp = ctx.kernel.fusedAttention ? K.FLASH_ATTN_RECOMPUTE_FRACTION * Lbwd * attnPL : 0;
+  const selRecomp = mode === 'selective' ? Lbwd * selFlopsPL : 0;
+  const wastedPerToken = Ltrain * padPL + rf * Lbwd * (matmulPL + padPL) + rfAttn * Lbwd * attnPL + selRecomp + fusedRecomp;
   const hardwareFlopsPerStep = modelFlopsPerStep + wastedPerToken * T;
   const flops = {
     perTokenFwd,
     modelFlopsPerStep,
     hardwareFlopsPerStep,
-    attentionFraction: perTokenFwd > 0 ? (L * attnPL) / perTokenFwd : 0,
-    sixNDPerStep: 6 * params.active * T,
+    attentionFraction: perTokenFwd > 0 ? (Leff * attnPL) / perTokenFwd : 0,
+    // 2·N per forward pass over Leff layers + 4·N per backward pass over Lbwd layers (= 6·N_active·T for a plain stack).
+    sixNDPerStep: (2 * params.effectiveActive + 4 * (Lbwd * activePerLayer + globalActive)) * T,
   };
 
   /* Memory per GPU (worst pipeline stage) */
@@ -179,25 +214,36 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const dpShard = dp * cp;
   const edp = Math.max(1, (dp * cp) / ep);
   const shardP = (stage: number) => (zero >= stage ? Wd / dpShard + We / edp : Wd + We);
-  // DualPipe runs two pipelines in opposite directions: every rank holds two stages' parameters.
+  // DualPipe runs two pipelines in opposite directions: every rank holds two stages' parameters —
+  // and with them two stages' gradients, optimizer states and master weights (DeepSeek-V3 Table 2: 2×).
   const paramCopies = dualpipe ? 2 : 1;
   const mem = {
     weights: shardP(3) * wb * paramCopies,
     gradients: shardP(2) * gb * paramCopies,
-    optimizer: shardP(1) * ctx.optimizer.stateBytesPerParam,
-    masterWeights: shardP(1) * num.masterWeightBytes,
+    optimizer: shardP(1) * ctx.optimizer.stateBytesPerParam * paramCopies,
+    masterWeights: shardP(1) * num.masterWeightBytes * paramCopies,
   };
   const fullElems = actPL + quadPL;
-  const storedElems = mode === 'none' ? fullElems : mode === 'selective' ? actPL : rf * d + (1 - rf) * fullElems;
+  // Selective: drop the quadratic scores plus whatever the modules mark as cheap to recompute (≥ the layer input).
+  const selectiveElems = selElemsPL > 0 ? Math.max(d, actPL - selElemsPL) : actPL;
+  const storedElems = mode === 'none' ? fullElems : mode === 'selective' ? selectiveElems : rf * d + (1 - rf) * fullElems;
   const perLayerMb = (tokMb * storedElems * ab) / tp;
+  // Every backpropagated layer-pass (all BPTT loop passes) holds its activations until backward.
+  const bwdLayersStage = Lbwd / pp;
   // 1F1B: the first stage holds min(m, p) micro-batches; DualPipe holds p + 1 (DeepSeek-V3 Table 2).
   const inflight = pp > 1 ? Math.min(m, dualpipe ? pp + 1 : pp) : 1;
   const interleave = pp > 1 && v > 1 ? 1 + (pp - 1) / (pp * v) : 1;
-  const working = mode === 'full' && rf > 0 ? (tokMb * fullElems * ab) / tp : 0;
+  // Working buffer of the one layer being recomputed in backward.
+  const working =
+    mode === 'full' && rf > 0
+      ? (tokMb * fullElems * ab) / tp
+      : mode === 'selective' && selElemsPL > 0
+        ? (tokMb * selElemsPL * ab) / tp
+        : 0;
   const logits = (tokMb * globalActBytes) / tp;
   const embedOut = (tokMb * d * ab) / tp;
-  const firstStage = perLayerMb * layersStage * inflight * interleave + working + embedOut * inflight;
-  const lastStage = perLayerMb * layersStage + working + logits;
+  const firstStage = perLayerMb * bwdLayersStage * inflight * interleave + working + embedOut * inflight;
+  const lastStage = perLayerMb * bwdLayersStage + working + logits;
   const activations = pp > 1 ? Math.max(firstStage, lastStage) : firstStage + logits;
   const zero3Buffer = zero >= 3 ? (2 * (perLayer - expertPL + expertPL / ep) * wb) / tp : 0;
   const subtotal = mem.weights + mem.gradients + mem.optimizer + mem.masterWeights + activations;
@@ -209,14 +255,16 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     issues.push({ severity: 'error', slot: 'hardware', message: `Out of memory: ${fmtBytes(total)} needed per device vs ${fmtBytes(capacity)} HBM` });
 
   /* KV cache (inference view) */
+  // Looped stacks keep a separate KV slot per loop pass unless `shareLoopKv`.
   const kvBytesPL = kvPL * num.kvBytes;
-  const mhaBytesPerToken = L * 2 * model.nHeads * model.headDim * num.kvBytes;
-  const kvBytesPerToken = L * kvBytesPL;
+  const mhaBytesPerToken = Lkv * 2 * model.nHeads * model.headDim * num.kvBytes;
+  const kvBytesPerToken = Lkv * kvBytesPL;
+  // Sliding window: local layers keep a ring buffer of the last W tokens, global layers the full context.
+  const effSeqKv = window > 0 ? localFrac * Math.min(s, window) + (1 - localFrac) * s : s;
   const kvCache = {
     bytesPerTokenPerLayer: kvBytesPL,
     bytesPerToken: kvBytesPerToken,
-    // Sliding window: a ring buffer of the last W tokens.
-    bytesPerSequence: kvBytesPerToken * (window > 0 ? Math.min(s, window) : s),
+    bytesPerSequence: kvBytesPerToken * effSeqKv,
     mhaBytesPerToken,
     reductionVsMha: mhaBytesPerToken > 0 ? 1 - kvBytesPerToken / mhaBytesPerToken : 0,
   };
@@ -249,34 +297,49 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     const gf = fin(c.globalFlopsPerToken);
     const at = fin(c.attnFlopsPerTokenPerLayer);
     const act = fin(c.activationElemsPerTokenPerLayer);
-    const mmTok = L * mm + gf;
+    // Forward / training GEMM FLOPs per token (training = 3× forward for a plain stack).
+    const mmTok = Leff * mm + gf;
+    const mmTrain = Ltrain * mm + 3 * gf;
+    // Activation write (every forward layer-pass) + read (every backpropagated one), averaged per layer-pass.
+    const ioLayers = (Leff + Lbwd) / 2;
+    // Forward FLOPs this slot re-runs under modern selective recompute; booked on its first compute component.
+    let selFlops = mode === 'selective' ? Lbwd * fin(c.selectiveRecomputeFlopsPerTokenPerLayer) * tokShare : 0;
     if (mmTok > 0) {
       const pc = fin(c.paramsPerLayer);
       const ec = Math.min(pc, fin(ext(c).expertParamsPerLayer));
-      const localW = ((L * (pc - ec) + fin(c.globalParams)) / tp + (L * ec) / (ep * tp)) / pp;
-      const wBytes = localW * (2 * wb + gb + rf * wb) * m;
+      const layerW = (L * (pc - ec)) / tp / pp + (L * ec) / (ep * tp * pp);
+      // The LM head (V·d) lives on the last stage only; otherwise globals split across first/last stage.
+      const globalW = c.lmHeadParams !== undefined ? fin(c.lmHeadParams) / tp : fin(c.globalParams) / tp / pp;
+      // Looped core weights are re-read on every pass: forward over Leff, dgrad/wgrad (+ recompute) over Lbwd.
+      const wBytes = (layerW * ((Leff / L) * wb + (Lbwd / L) * (wb + gb + rf * wb)) + globalW * (2 * wb + gb + rf * wb)) * m;
       // GEMM operand traffic: weights per micro-batch + input/output rows (fwd, dgrad, wgrad)
-      const ioBytes = (mmTok / Math.max(1, d)) * ab * 6 * tokShare;
-      const rec = rf * L * (mm + pad) * tokShare;
-      const padFlops = 3 * L * pad * tokShare;
-      addComp(sl.id, shortName, false, 3 * mmTok * tokShare + padFlops + rec, wBytes + ioBytes, peakCompute, mmEff, rec, padFlops);
+      const ioBytes = (mmTrain / 3 / Math.max(1, d)) * ab * 6 * tokShare;
+      const rec = rf * Lbwd * (mm + pad) * tokShare + selFlops;
+      const padFlops = Ltrain * pad * tokShare;
+      const slotMmEff = mmEff * Math.min(1, Math.max(0.01, c.groupedGemmEfficiency ?? 1));
+      addComp(sl.id, shortName, false, mmTrain * tokShare + padFlops + rec, wBytes + ioBytes, peakCompute, slotMmEff, rec, padFlops);
+      selFlops = 0;
     }
     if (mmTok > 0 || at > 0) {
       // Unfused elementwise kernels around the GEMMs (activation fn, residual, casts, norm-in-epilogue
       // misses) stream every saved activation ACT_TRAFFIC_PASSES times; they serialise with the GEMMs.
-      const ewElems = (L * act + fin(ext(c).globalActivationBytesPerToken) / Math.max(1, ab)) * tokShare * (1 + rf / 3);
+      const ewElems = (ioLayers * act + fin(ext(c).globalActivationBytesPerToken) / Math.max(1, ab)) * tokShare * (1 + rf / 3);
       if (ewElems > 0)
         addComp(sl.id, `${shortName} (elementwise)`, false, ewElems * K.ELEMENTWISE_FLOPS_PER_ELEM, ewElems * ab * K.ACT_TRAFFIC_PASSES, peakAttn, 1, 0);
     }
     if (at > 0) {
       const ioElems = 2 * d + fin(c.kvCacheElemsPerTokenPerLayer);
-      const bytes = L * (ioElems * ab * K.ACT_TRAFFIC_PASSES + fin(c.extraHbmBytesPerTokenPerLayer) * 3) * tokShare;
-      const rec = rfAttn * L * at * tokShare;
-      addComp(sl.id, `${shortName} core`, true, 3 * L * at * tokShare + rec, bytes, peakAttn, attnEff, rec);
+      const bytes = (ioLayers * ioElems * ab * K.ACT_TRAFFIC_PASSES + Ltrain * fin(c.extraHbmBytesPerTokenPerLayer)) * tokShare;
+      const rec = rfAttn * Lbwd * at * tokShare + selFlops;
+      // Fused (Flash) backward recomputes S = QKᵀ on-chip: +0.5× forward attention per backpropagated layer.
+      const fusedAttnRec = ctx.kernel.fusedAttention ? K.FLASH_ATTN_RECOMPUTE_FRACTION * Lbwd * at * tokShare : 0;
+      addComp(sl.id, `${shortName} core`, true, Ltrain * at * tokShare + rec + fusedAttnRec, bytes, peakAttn, attnEff, rec);
+      selFlops = 0;
     }
-    if (mmTok === 0 && at === 0 && act > 0) {
-      const elems = L * act * tokShare;
-      addComp(sl.id, `${shortName} (elementwise)`, false, 3 * elems * K.ELEMENTWISE_FLOPS_PER_ELEM, elems * ab * K.ACT_TRAFFIC_PASSES, peakAttn, 1, 0);
+    if (mmTok === 0 && at === 0 && (act > 0 || selFlops > 0)) {
+      const flopElems = Ltrain * act * tokShare;
+      const byteElems = ioLayers * act * tokShare;
+      addComp(sl.id, `${shortName} (elementwise)`, false, flopElems * K.ELEMENTWISE_FLOPS_PER_ELEM + selFlops, byteElems * ab * K.ACT_TRAFFIC_PASSES, peakAttn, 1, selFlops);
     }
   }
   const optParams = shardP(1);
@@ -326,7 +389,8 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   let tpComm = none;
   if (tp > 1) {
     const size = tokMb * d * cb;
-    const count = m * layersStage * (4 + 2 * rf);
+    // 2 collectives per layer-pass forward (Leff) and backward (Lbwd), + 2·rf per recomputed backward layer.
+    const count = m * ((2 * (Leff + Lbwd)) / pp + (2 * rf * Lbwd) / pp);
     const link = linkFor(tp, tp);
     const t = count * allReduceTime(tp, size, link);
     tpComm = { bytesPerStep: count * allReduceBytes(tp, size), timeS: t, exposedS: t * K.TP_EXPOSED_FRACTION, link: link.kind };
@@ -336,8 +400,11 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
     // MLA's shared latent is replicated across TP ranks, not sharded.
     const chunk = tokMb * cb * ((kvPL - kvReplPL) / tp + kvReplPL);
     // Sliding window: a chunk only needs KV from the ⌈W / (s/cp)⌉ preceding ranks.
-    const steps = window > 0 ? Math.min(cp - 1, Math.ceil(window / (s / cp))) : cp - 1;
-    const sends = m * layersStage * (3 + rfAttn) * steps;
+    // Interleaved local/global: global layers still ring over all cp − 1 peers.
+    const localSteps = Math.min(cp - 1, Math.ceil(window / (s / cp)));
+    const steps = window > 0 ? localFrac * localSteps + (1 - localFrac) * (cp - 1) : cp - 1;
+    // One KV pass per forward layer-pass; KV + dKV (+ recompute) per backpropagated one.
+    const sends = (m * (Leff + (2 + rfAttn) * Lbwd) * steps) / pp;
     const link = linkFor(tp * cp, cp);
     const t = (sends * chunk) / link.bw + sends * link.latency;
     cpComm = { bytesPerStep: sends * chunk, timeS: t, exposedS: Math.max(0, t - K.CP_OVERLAP * attnCoreS), link: link.kind };
@@ -345,7 +412,7 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   let epComm = none;
   if (ep > 1 && a2aPL > 0) {
     const size = (tokMb / tp) * a2aPL * (num.a2aBytes ?? cb);
-    const count = m * layersStage * (4 + 2 * rf);
+    const count = m * ((2 * (Leff + Lbwd)) / pp + (2 * rf * Lbwd) / pp);
     const link = linkFor(tp * ep, ep);
     const t = count * shardedCollectiveTime(ep, size, link);
     const overlap = dualpipe ? K.EP_OVERLAP_DUALPIPE : K.EP_OVERLAP;
@@ -386,6 +453,9 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
       for (const p of [rs(dpShard, pD), rs(edp, pE)]) parts.push([p[0] * gathers, p[1] * gathers]);
       window = busyS;
     }
+    // Distributed optimizers that need whole matrices (e.g. Muon's Newton–Schulz) gather them across DP first.
+    const gatherB = fin(ctx.optimizer.dpGatherBytesPerParam);
+    if (zero >= 1 && gatherB > 0) parts.push(rs(dpShard, Wd * gatherB), rs(edp, We * gatherB));
     const t = parts.reduce((a, p) => a + p[0], 0);
     const bytes = parts.reduce((a, p) => a + p[1], 0);
     const floor = zero <= 1 ? t / (layersStage + 1) : 0.05 * t;
@@ -396,12 +466,15 @@ export function simulate(config: ArchConfig, registry: ModuleRegistry = defaultR
   const comm = { tp: tpComm, pp: ppComm, dp: dpComm, ep: epComm, cp: cpComm, totalExposedS };
 
   /* Timing */
-  // 1F1B / interleaved: (p−1)/(v·m) of the ideal step; DualPipe: (p/2 − 1)/m (DeepSeek-V3 Table 2).
-  const bubbleFrac = pp <= 1 ? 0 : dualpipe ? Math.max(0, pp / 2 - 1) / m : (pp - 1) / (v * m);
+  // 1F1B / interleaved: (p−1)/(v·m) of the ideal step. DualPipe: (p/2 − 1)(F&B + B − 3W) (DeepSeek-V3
+  // Table 2) — zero-bubble W splitting fills most of the naive (p/2 − 1)/m bubble.
+  const bubbleFrac =
+    pp <= 1 ? 0 : dualpipe ? (Math.max(0, pp / 2 - 1) * K.DUALPIPE_BUBBLE_FACTOR) / m : (pp - 1) / (v * m);
   const bubbleS = (busyS + mbExposed) * bubbleFrac;
   const stepTimeS = Math.max(1e-9, busyS + totalExposedS + bubbleS + optimizerS);
   const work = busyS + mbExposed + bubbleS;
-  const fwdFrac = 1 / (3 + rf);
+  // Forward share of the layer-passes: Leff forward vs (2 + rf)·Lbwd backward (1 / (3 + rf) for a plain stack).
+  const fwdFrac = Leff / (Leff + (2 + rf) * Lbwd);
   const headS = comps.filter((c) => c.slot === 'embedding').reduce((a, c) => a + Math.max(c.tF, c.tB), 0);
   const loss = Math.min(headS / 3, work * fwdFrac * 0.5);
   const forward = work * fwdFrac - loss;
@@ -565,7 +638,15 @@ function sanitizeConfig(config: ArchConfig, issues: Issue[]): ArchConfig {
     bad = true;
     return fb;
   };
-  const model = { nLayers: pos(m.nLayers, 1), dModel: pos(m.dModel, 64), nHeads: pos(m.nHeads, 1), headDim: pos(m.headDim, 64) };
+  const model: ArchConfig['model'] = { nLayers: pos(m.nLayers, 1), dModel: pos(m.dModel, 64), nHeads: pos(m.nHeads, 1), headDim: pos(m.headDim, 64) };
+  // Optional looped-transformer fields: clamped and kept only when present, so plain configs stay identical.
+  const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+  const clampInt = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(x)));
+  if (num(m.loopStart)) model.loopStart = clampInt(m.loopStart!, 0, model.nLayers);
+  if (num(m.loopEnd)) model.loopEnd = clampInt(m.loopEnd!, 0, model.nLayers);
+  if (num(m.loopPasses)) model.loopPasses = clampInt(m.loopPasses!, 1, 64);
+  if (num(m.backpropPasses)) model.backpropPasses = clampInt(m.backpropPasses!, 1, 64);
+  if (typeof m.shareLoopKv === 'boolean') model.shareLoopKv = m.shareLoopKv;
   const seqLen = pos(t.seqLen, 1);
   const globalBatchSeqs = pos(t.globalBatchSeqs, 1);
   const microBatchSeqs = Math.min(globalBatchSeqs, pos(t.microBatchSeqs, 1));

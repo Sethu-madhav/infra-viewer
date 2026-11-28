@@ -81,7 +81,7 @@ export function parallelIssues(ctx: SimContext, p: ParallelParams, zeroStage: nu
   if (p.schedule === 'dualpipe') {
     if (p.pp > 1 && p.pp % 2 !== 0) out.push({ severity: 'warning', message: `DualPipe needs an even PP (got ${p.pp})` });
     if (p.pp > 1 && p.virtualStages > 1) out.push({ severity: 'info', message: 'DualPipe ignores virtual stages (its two chunks per rank run in opposite directions)' });
-    if (p.pp > 1) out.push({ severity: 'info', message: 'DualPipe keeps two copies of each stage’s parameters (weights + grads ×2 per rank)' });
+    if (p.pp > 1) out.push({ severity: 'info', message: 'DualPipe keeps two copies of each stage’s parameters (weights + grads + optimizer + master ×2 per rank)' });
   }
   if (globalBatchSeqs % (dp * microBatchSeqs) !== 0)
     out.push({ severity: 'warning', message: `Global batch ${globalBatchSeqs} not divisible by dp·micro-batch = ${dp * microBatchSeqs}` });
@@ -121,7 +121,7 @@ export function parallelInspect(zeroStage: 0 | 1 | 2 | 3) {
       MEMORY_EQ[zeroStage]!,
       COMM_EQ[zeroStage]!,
       ctx.parallel.schedule === 'dualpipe'
-        ? 'bubble = (p/2 − 1) / m   (DualPipe, bidirectional; 2× params per rank)'
+        ? 'bubble = (p/2 − 1)(F&B + B − 3W)   (DualPipe, DeepSeek-V3 Table 2; W split fills most of the naive (p/2 − 1)/m; 2× params per rank)'
         : 'bubble = (p − 1) / (v · m)   of ideal step time (1F1B, interleaved)',
       'TP: 4 × all-reduce([b·s/cp, d]) per layer (2 fwd + 2 bwd)',
     ],

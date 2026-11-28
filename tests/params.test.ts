@@ -16,13 +16,31 @@ describe('parameter counts match published models', () => {
       expect(Math.abs(total / expected - 1)).toBeLessThanOrEqual(tol);
     });
 
-  it('DeepSeek-V3 active ≈ 37B (±6%)', () => {
+  it('DeepSeek-V3 active ≈ 36.6B (within ±2% of the published 36.7B; untied input lookup excluded)', () => {
     const active = run('deepseek-v3').params.active;
-    expect(Math.abs(active / 37e9 - 1)).toBeLessThanOrEqual(0.06);
+    expect(Math.abs(active / 36.7e9 - 1)).toBeLessThanOrEqual(0.02);
+    expect(active / 1e9).toBeCloseTo(36.6, 1);
   });
 
-  it('dense models have active = total', () => {
-    const r = run('llama3-70b');
-    expect(r.params.active).toBe(r.params.total);
+  /*
+   * Active params count the LM head (a V·d matmul per token) but not the input embedding, which is a
+   * one-row table lookup. Tied models share one V·d matrix (it *is* the head) → active = total; untied
+   * dense models carry a second V·d table that is never multiplied → active = total − V·d.
+   */
+  it('tied-embedding dense models have active = total', () => {
+    for (const id of ['gpt3-175b', 'minimal-1b']) {
+      const r = run(id);
+      expect(r.context.config.slots.embedding.params.tied, id).toBe(true);
+      expect(r.params.active, id).toBe(r.params.total);
+    }
+  });
+
+  it('untied-embedding dense models have active = total − vocab·d_model (input lookup is inactive)', () => {
+    for (const id of ['llama3-70b', 'llama3-405b']) {
+      const r = run(id);
+      const emb = r.context.config.slots.embedding.params;
+      expect(emb.tied, id).toBe(false);
+      expect(r.params.active, id).toBe(r.params.total - (emb.vocabSize as number) * r.context.model.dModel);
+    }
   });
 });

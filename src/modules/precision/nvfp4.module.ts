@@ -32,6 +32,7 @@ export default defineModule({
     bf16LayerPct: { type: 'float', label: 'Layers kept in BF16 (%)', default: 15, min: 0, max: 50, step: 1, unit: '%' },
     hadamard: { type: 'bool', label: 'Random Hadamard transform (Wgrad)', default: true },
     stochasticRounding: { type: 'bool', label: 'Stochastic rounding (grads)', default: true, advanced: true },
+    fp8KvCache: { type: 'bool', label: 'FP8 KV cache (inference)', description: 'Quantise inference KV cache to FP8 (1 B); off = BF16 (2 B)', default: false },
   },
   computeMetrics: (ctx, p) => {
     const acc = ctx.cluster.accelerator;
@@ -40,8 +41,21 @@ export default defineModule({
     const e4 = FP4_REL_EFF - (p.hadamard ? 0.03 : 0) - (p.stochasticRounding ? 0.01 : 0);
     const ratio = peakTflopsFor(acc, dtype) / peakTflopsFor(acc, 'bf16');
     const efficiency = dtype === 'fp4' ? 1 / ((1 - b) / e4 + b * ratio) : (FALLBACK_EFF[dtype] ?? 1);
+    // Saved GEMM inputs follow the dtype actually used: FP4 (+ block scales) ≈ 1.25 B, FP8 fallback 1.5 B, BF16 2 B.
+    const activationBytes = dtype === 'fp4' ? 1.25 : dtype === 'fp8' ? 1.5 : 2;
     return {
-      numerics: { computeDtype: dtype, weightBytes: 2, gradBytes: 2, activationBytes: 1.25, masterWeightBytes: 4, commBytes: 2, kvBytes: 1, efficiency },
+      numerics: {
+        computeDtype: dtype,
+        weightBytes: 2,
+        gradBytes: 2,
+        activationBytes,
+        masterWeightBytes: 4,
+        commBytes: 2,
+        kvBytes: p.fp8KvCache ? 1 : 2,
+        // MoE all-to-all: low-precision dispatch + BF16 combine when GEMMs run in FP4 / FP8.
+        a2aBytes: dtype === 'fp4' || dtype === 'fp8' ? 1.5 : 2,
+        efficiency,
+      },
     };
   },
   compatibility: (ctx) => {

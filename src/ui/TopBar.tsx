@@ -280,9 +280,11 @@ function ZoomNav() {
       ? version.toUpperCase()
       : (registry.get(micro.moduleId)?.meta.shortName ?? micro.moduleId);
   const tpu = sim?.context.cluster.accelerator.vendor === 'Google';
+  const effLayers = sim?.params.effectiveLayers;
+  const looped = !!effLayers && effLayers > nLayers;
   const sup: Record<ZoomLevel, { v: string; what: string }> = {
     cluster: { v: sim ? fmtInt(sim.context.cluster.gpuCount) : '—', what: tpu ? 'TPU chips' : 'GPUs' },
-    stack: { v: String(nLayers), what: 'layers' },
+    stack: { v: looped ? `${nLayers}→${effLayers}` : String(nLayers), what: looped ? 'unique → unrolled layers' : 'layers' },
     layer: { v: sim ? fmtCount(sim.params.perLayer) : '—', what: 'parameters per layer' },
     micro: { v: microName, what: slotDef(microSlot).label.toLowerCase() },
   };

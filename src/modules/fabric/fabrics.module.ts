@@ -47,7 +47,7 @@ function makeFabric(spec: FabricSpec, i: number): AtomicModule {
     }),
     compatibility: (ctx) => fabricIssues(spec, ctx),
     inspect: (p, ctx, r) => ({
-      tensorIO: [{ label: 'Per device', shape: `${p.nicsPerGpu} × ${spec.perDeviceBandwidthGBs} GB/s ÷ ${p.oversubscription} = ${ctx.fabric.fabric.perDeviceBandwidthGBs.toFixed(0)} GB/s` }],
+      tensorIO: [{ label: 'Per device', shape: `${p.nicsPerGpu} × ${spec.perDeviceBandwidthGBs} GB/s ÷ ${p.oversubscription} = ${Number(ctx.fabric.fabric.perDeviceBandwidthGBs.toFixed(1))} GB/s` }],
       equations: ['T_allreduce = 2(n−1)/n · B / bw + 2·log₂(n)·α', 'T_allgather = T_reducescatter = (n−1)/n · B / bw + log₂(n)·α'],
       notes: [
         ctx.cluster.accelerator.iciTorusDims

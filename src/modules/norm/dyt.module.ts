@@ -22,11 +22,12 @@ export default defineModule({
     ...NORM_SCHEMA,
     alpha: { type: 'float', label: 'Init α (slope)', default: 0.5, min: 0.1, max: 4.0, step: 0.1 },
   },
-  computeMetrics: (ctx, p) => normMetrics(ctx, p, 2), // γ and β per channel (α is one scalar)
+  // γ and β per channel, plus one learnable scalar α per DyT site (incl. the final norm unless post-norm).
+  computeMetrics: (ctx, p) => normMetrics(ctx, p, 2, 1),
   compatibility: (ctx, p) => normIssues(ctx, p),
   inspect: (p, ctx, r) => {
     const info = normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r);
-    return { ...info, equations: [...info.equations, `α = ${p.alpha.toFixed(1)}   (init; one learnable scalar per layer)`], visualKey: normKey('dyt', p) };
+    return { ...info, equations: [...info.equations, `α = ${p.alpha.toFixed(1)}   (init; one learnable scalar per DyT site)`], visualKey: normKey('dyt', p) };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
   createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),

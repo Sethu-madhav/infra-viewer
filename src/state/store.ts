@@ -3,6 +3,7 @@ import type { ArchConfig, ModelDims, ParamValue, SlotId, TrainingConfig, ZoomLev
 import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
 import { carryOverParams, defaultsOf, normalizeParams } from '@/core/defineModule';
+import { acceleratorById } from '@/data/registries/accelerators';
 import { AB_DEMO, DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
 import { sanitizeConfig } from './sanitize';
 import { loadUserPresets, saveUserPresets } from './userPresets';
@@ -188,12 +189,25 @@ export const useStore = create<AppState>()((set, get) => {
         get().pushToast('error', `Unknown module "${moduleId}"`);
         return;
       }
+      let fabricNote: string | null = null;
       edit(side, (c) => {
         const old = c.slots[slot];
         if (old?.moduleId === moduleId) return c;
         const params = old ? carryOverParams(mod.schema, old.params) : defaultsOf(mod.schema);
-        return withSlot(c, slot, moduleId, params);
+        if (slot !== 'hardware') return withSlot(c, slot, moduleId, params);
+        // A preset's $/hr override belongs to its accelerator — the new one starts on its registry price.
+        let next = withSlot(c, slot, moduleId, normalizeParams(mod.schema, { ...params, pricePerHour: 0 }));
+        // Follow the accelerator's native scale-out fabric (keeping NICs / oversubscription).
+        const fabId = acceleratorById(moduleId)?.defaultFabricId;
+        const fabMod = fabId ? registry.get(fabId) : undefined;
+        if (fabId && fabMod && fabMod.meta.slot === 'fabric' && c.slots.fabric?.moduleId !== fabId) {
+          const fabParams = c.slots.fabric ? carryOverParams(fabMod.schema, c.slots.fabric.params) : defaultsOf(fabMod.schema);
+          next = withSlot(next, 'fabric', fabId, fabParams);
+          fabricNote = `Switched fabric to ${fabMod.meta.name}`;
+        }
+        return next;
       });
+      if (fabricNote) get().pushToast('info', fabricNote);
     },
 
     setParam(side, slot, key, value) {

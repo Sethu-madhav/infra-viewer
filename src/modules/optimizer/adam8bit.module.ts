@@ -20,9 +20,12 @@ export default defineModule({
   schema: {
     blockSize: { type: 'int', label: 'Quantisation block', default: 2048, min: 64, max: 8192, scale: 'pow2' },
   },
-  computeMetrics: (_ctx, p) => {
+  computeMetrics: (ctx, p) => {
     const sb = 2 + (2 * 4) / p.blockSize;
-    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 24, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
+    // read g, states, master; write states, master, low-precision weights (bytes from the precision policy)
+    const { weightBytes: wb, gradBytes: gb, masterWeightBytes: mb } = ctx.numerics;
+    const bytesPerParam = gb + 2 * sb + (mb > 0 ? 2 * mb + wb : 2 * wb);
+    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 24, bytesPerParam } };
   },
   inspect: (p, ctx, r) => ({
     ...optimizerInspect(r, [{ label: 'State', shape: `m, v ∈ int8^Ψ + absmax ∈ ℝ^(Ψ/${p.blockSize}) × 2` }], [

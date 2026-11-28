@@ -56,8 +56,9 @@ export const FABRICS: FabricSpec[] = [
     kind: 'ici',
     // Inside a pod, collectives ride the chip's ICI torus, modelled from the accelerator spec
     // (100 GB/s per link, 200 GB/s per axis, per direction). This entry is the scale-out part:
-    // the data-centre network between pods / slices, ≈ 12.5–25 GB/s per chip per direction.
-    perDeviceBandwidthGBs: 25,
+    // the data-centre network between pods / slices. Official per-chip DCN egress: v5p 50 Gbps
+    // (6.25 GB/s); v6e & v7 100 Gbps (12.5 GB/s). Modelled at the v6e/v7 figure.
+    perDeviceBandwidthGBs: 12.5,
     latencyUs: 8,
     sources: [
       { label: 'Cloud TPU v5p docs (ICI bandwidth)', url: 'https://docs.cloud.google.com/tpu/docs/v5p' },

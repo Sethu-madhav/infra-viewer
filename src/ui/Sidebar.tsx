@@ -6,7 +6,7 @@ import { registry } from '@/core/registry';
 import { useStore } from '@/state/store';
 import { useActiveSim } from '@/state/sim';
 import { getSimError } from '@/state/sim';
-import { ModuleChips, NumberSlider, ParamControls, Section, SeverityChip } from './controls';
+import { ModuleChips, NumberSlider, ParamControl, ParamControls, Section, SeverityChip } from './controls';
 import { fmtCount, fmtDays, fmtPct, fmtSeconds, fmtTokens } from './format';
 import { Icon } from './icons';
 
@@ -29,7 +29,18 @@ const DIMS = {
   globalBatchSeqs: num('Global batch (seqs)', 1, 65536, 'log'),
   microBatchSeqs: num('Micro-batch (seqs)', 1, 64, 'log'),
   totalTokens: num('Training tokens', 1e9, 1e14, 'log', 'float'),
+  loopPasses: {
+    ...num('Loop passes', 1, 32),
+    description: 'Recurrent depth: times the core block [start, end) runs per token (1 = plain stack)',
+  },
 };
+
+const SHARE_LOOP_KV = {
+  type: 'bool',
+  label: 'Share KV across loops',
+  description: 'All loop passes reuse one KV cache slot instead of one per pass',
+  default: false,
+} as const;
 
 /** Head dim snapped to a multiple of 8 within the slider range. */
 const snapHeadDim = (v: number) => Math.min(DIMS.headDim.max, Math.max(DIMS.headDim.min, Math.round(v / 8) * 8));
@@ -45,6 +56,20 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
   const onHeads = (v: number) => setModel(side, lockD ? { nHeads: v, headDim: snapHeadDim(model.dModel / v) } : { nHeads: v });
   const onHeadDim = (v: number) =>
     setModel(side, lockD ? { headDim: v, nHeads: Math.min(DIMS.nHeads.max, Math.max(1, Math.round(model.dModel / v))) } : { headDim: v });
+  const loopPasses = model.loopPasses ?? 1;
+  const looped = loopPasses > 1;
+  const loopStart = Math.min(model.loopStart ?? 0, model.nLayers);
+  const loopEnd = Math.max(loopStart, Math.min(model.loopEnd ?? model.nLayers, model.nLayers));
+  const effLayers = looped ? model.nLayers + (loopPasses - 1) * Math.max(0, (model.loopEnd ?? model.nLayers) - (model.loopStart ?? 0)) : model.nLayers;
+  const onLayers = (v: number) =>
+    setModel(side, looped ? { nLayers: v, loopStart: Math.min(loopStart, v), loopEnd: Math.min(loopEnd, v) } : { nLayers: v });
+  const onLoopPasses = (v: number) => {
+    if (v <= 1) setModel(side, { loopPasses: undefined, loopStart: undefined, loopEnd: undefined, backpropPasses: undefined, shareLoopKv: undefined });
+    else if (!looped) setModel(side, { loopPasses: v, loopStart: 0, loopEnd: model.nLayers });
+    else setModel(side, { loopPasses: v, ...(model.backpropPasses !== undefined && model.backpropPasses > v ? { backpropPasses: v } : {}) });
+  };
+  const coreStart = { ...num('Core start', 0, model.nLayers), description: 'First layer of the looped core block (0-indexed)' };
+  const coreEnd = { ...num('Core end', loopStart, model.nLayers), description: 'Exclusive end layer of the looped core block' };
   return (
     <Section
       title={
@@ -57,12 +82,24 @@ function ModelAndTraining({ forceOpen }: { forceOpen: boolean }) {
       forceOpen={forceOpen}
       right={
         <span className="lb-section-summary lb-mono" title="layers · d_model · context">
-          {model.nLayers}L · d{model.dModel} · {fmtTokens(training.seqLen)}
+          {looped ? `${model.nLayers}L (${effLayers} eff)` : `${model.nLayers}L`} · d{model.dModel} · {fmtTokens(training.seqLen)}
         </span>
       }
     >
       <div className="lb-params">
-        <NumberSlider def={DIMS.nLayers} value={model.nLayers} onChange={(v) => setModel(side, { nLayers: v })} />
+        <NumberSlider def={DIMS.nLayers} value={model.nLayers} onChange={onLayers} />
+        <NumberSlider def={DIMS.loopPasses} value={loopPasses} format={(v) => (v > 1 ? `×${v}` : 'off')} onChange={onLoopPasses} />
+        {looped && (
+          <Fragment>
+            <NumberSlider
+              def={coreStart}
+              value={loopStart}
+              onChange={(v) => setModel(side, { loopStart: v, loopEnd: Math.max(v, loopEnd) })}
+            />
+            <NumberSlider def={coreEnd} value={loopEnd} onChange={(v) => setModel(side, { loopEnd: v })} />
+            <ParamControl def={SHARE_LOOP_KV} value={model.shareLoopKv ?? false} onChange={(v) => setModel(side, { shareLoopKv: v === true })} />
+          </Fragment>
+        )}
         <div className="lb-lock-row">
           <NumberSlider def={DIMS.dModel} value={model.dModel} disabled={lockD} onChange={(v) => setModel(side, { dModel: Math.max(128, Math.round(v / 128) * 128) })} />
           <button

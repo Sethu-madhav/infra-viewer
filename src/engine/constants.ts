@@ -46,6 +46,11 @@ export const EP_OVERLAP = 0.4;
 export const EP_OVERLAP_DUALPIPE = 0.96;
 /** SMs reserved for communication kernels under DualPipe: 20 of 132 on H800 ≈ 15% of GEMM throughput. */
 export const DUALPIPE_SM_RESERVE = 0.15;
+/**
+ * DualPipe bubble relative to the naive (p/2 − 1)/m: DeepSeek-V3 Table 2 gives (p/2 − 1)(F&B + B − 3W);
+ * zero-bubble weight-gradient splitting (W runs in the bubble) shrinks it well below the naive count.
+ */
+export const DUALPIPE_BUBBLE_FACTOR = 0.35;
 /** Fraction of the eligible compute window that hides DP gradient reduce-scatter / param all-gather [UP]. */
 export const DP_OVERLAP = 0.8;
 /** Baseline exposed fraction of pipeline P2P sends (plus the bubble fraction). */
@@ -61,6 +66,12 @@ export const ACT_TRAFFIC_PASSES = 2;
  * device's `attentionSpeedup`: faster exp units stop helping once the tensor cores saturate.
  */
 export const ATTENTION_EFF_CAP = 0.8;
+/**
+ * Extra attention-core forward work re-run in backward by fused (Flash) attention kernels: the
+ * backward recomputes S = QKᵀ on-chip → 5 matmuls instead of 4 = 2.5× fwd in backward, 3.5× fwd
+ * total hardware FLOPs (FlashAttention-2 §3.1 / FA3 / FA4).
+ */
+export const FLASH_ATTN_RECOMPUTE_FRACTION = 0.5;
 /** Arithmetic work per element for elementwise kernels (norms, activations, residual adds). */
 export const ELEMENTWISE_FLOPS_PER_ELEM = 6;
 /** Fraction of BF16 peak achievable by the optimizer step (mostly elementwise / NS matmuls). */

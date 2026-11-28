@@ -85,12 +85,62 @@ function textConfig(raw: Json): Json {
   return raw;
 }
 
-function ropeInfo(c: Json): { theta: number; scaling: Json | undefined } {
+function ropeInfo(c: Json): { theta: number; scaling: Json | undefined; explicit: boolean } {
   // transformers ≥ 4.56 moved RoPE settings into `rope_parameters`.
   const params = isObj(c.rope_parameters) ? c.rope_parameters : undefined;
   const scaling = isObj(c.rope_scaling) ? c.rope_scaling : params;
-  const theta = num(c.rope_theta) ?? num(params?.rope_theta) ?? num(c.rotary_emb_base) ?? 10000;
-  return { theta, scaling };
+  const explicit = num(c.rope_theta) ?? num(c.rope_base) ?? num(params?.rope_theta) ?? num(c.rotary_emb_base);
+  return { theta: explicit ?? 10000, scaling, explicit: explicit !== undefined };
+}
+
+/**
+ * Looped / recurrent-depth schemas → [start, end) core block run `passes` times. Recognised by field shape:
+ * A) `loop_config { core_start, core_end, num_passes }` (or flat `loop_layer_index_*` / `loop_num_passes`);
+ * B) Universal-Transformer `total_ut_steps` (whole stack looped);
+ * C) prelude / recurrent block / coda with `mean_recurrence` (+ truncated `mean_backprop_depth`).
+ */
+function loopInfo(c: Json, nLayers: number): { start: number; end: number; passes: number; backprop?: number } | undefined {
+  const clamp = (n: number) => Math.max(0, Math.min(nLayers, Math.round(n)));
+  const lc = isObj(c.loop_config) ? c.loop_config : {};
+  const aStart = num(lc.core_start) ?? num(c.loop_layer_index_start);
+  const aEnd = num(lc.core_end) ?? num(c.loop_layer_index_end);
+  const aPasses = num(lc.num_passes) ?? num(c.loop_num_passes);
+  if (aPasses !== undefined && aPasses > 1 && (aStart !== undefined || aEnd !== undefined)) {
+    const start = clamp(aStart ?? 0);
+    const end = Math.max(start, clamp(aEnd ?? nLayers));
+    if (end > start) return { start, end, passes: Math.round(aPasses) };
+  }
+  const ut = num(c.total_ut_steps);
+  if (ut !== undefined && ut > 1) return { start: 0, end: nLayers, passes: Math.round(ut) };
+  const rec = num(c.n_layers_in_recurrent_block);
+  const mean = num(c.mean_recurrence);
+  if (rec !== undefined && rec > 0 && mean !== undefined && mean > 1) {
+    const start = clamp(num(c.n_layers_in_prelude) ?? 0);
+    const end = Math.max(start, clamp(start + rec));
+    const passes = Math.round(mean);
+    const bp = num(c.mean_backprop_depth);
+    if (end > start) return { start, end, passes, backprop: bp ? Math.max(1, Math.min(passes, Math.round(bp))) : undefined };
+  }
+  return undefined;
+}
+
+/**
+ * Share of layers that use local (sliding / chunked) attention, from whichever interleaving schema is present.
+ * 1 = every layer local (plain SWA), 0 = explicit schema says no layer is local.
+ */
+function localFraction(c: Json, nLayers: number, modelType: string): number {
+  if (Array.isArray(c.local_layer_ids)) return c.local_layer_ids.length / nLayers;
+  if (Array.isArray(c.layer_types) && c.layer_types.length > 0)
+    return c.layer_types.filter((t) => /sliding|local|chunk/i.test(String(t))).length / c.layer_types.length;
+  const pattern = num(c.sliding_window_pattern);
+  if (pattern !== undefined && pattern >= 1) return (Math.round(pattern) - 1) / Math.round(pattern);
+  if (Array.isArray(c.no_rope_layers) && c.no_rope_layers.length > 0)
+    return c.no_rope_layers.filter((v) => v === 1 || v === true).length / c.no_rope_layers.length;
+  // Library defaults when the config omits the pattern.
+  if (/^gemma3/.test(modelType)) return 5 / 6;
+  if (/^llama4/.test(modelType)) return 3 / 4;
+  if (/^(gemma2|cohere2|gpt_oss)/.test(modelType)) return 0.5;
+  return 1;
 }
 
 export interface HfImport {
@@ -119,28 +169,53 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
 
   const kvLoraRank = num(c.kv_lora_rank);
   const isMla = kvLoraRank !== undefined && kvLoraRank > 0;
+  // MLA: `headDim` is the V head dim (matches the built-in DeepSeek-V3 preset, so the MHA KV baseline lines up);
+  // the MLA module itself uses nope + rope for Q·Kᵀ and vHeadDim for V.
   const headDim = isMla
-    ? (num(c.qk_nope_head_dim) ?? 128) + (num(c.qk_rope_head_dim) ?? 64)
-    : (num(c.head_dim) ?? Math.round(dModel / nHeads));
+    ? (num(c.v_head_dim) ?? num(c.qk_nope_head_dim) ?? 128)
+    : (firstNum(c, 'head_dim', 'attention_head_dim') ?? Math.round(dModel / nHeads));
   const model: ModelDims = { nLayers, dModel, nHeads, headDim };
+
+  /* ── Looped / recurrent-depth core ── */
+  const loop = loopInfo(c, nLayers);
+  if (loop) {
+    model.loopStart = loop.start;
+    model.loopEnd = loop.end;
+    model.loopPasses = loop.passes;
+    if (loop.backprop !== undefined) model.backpropPasses = loop.backprop;
+    model.shareLoopKv = false;
+    const eff = nLayers + (loop.passes - 1) * (loop.end - loop.start);
+    notes.push(
+      `Looped transformer: ${nLayers} physical layers (core ${loop.start}–${loop.end} × ${loop.passes} passes = ${eff} effective layers; ` +
+        `${loop.backprop !== undefined && loop.backprop < loop.passes ? `backprop through the last ${loop.backprop} passes; ` : ''}separate KV cache per pass).`,
+    );
+  }
 
   const spec: SlotSpec = {};
 
   /* ── Embedding ── */
   const vocabSize = firstNum(c, 'vocab_size', 'padded_vocab_size') ?? 32000;
   const tiedDefault = /^(gemma|gpt2|gpt_neo$|opt|bloom|phi$|falcon|mpt)/.test(modelType);
-  const tied = typeof c.tie_word_embeddings === 'boolean' ? c.tie_word_embeddings : tiedDefault;
+  const tied = typeof c.tie_word_embeddings === 'boolean' ? c.tie_word_embeddings : typeof c.tie_embeddings === 'boolean' ? c.tie_embeddings : tiedDefault;
   spec.embedding = ['embedding', { vocabSize, tied }];
 
   /* ── Positional encoding ── */
-  const maxPos = firstNum(c, 'max_position_embeddings', 'n_positions', 'max_seq_len', 'seq_length') ?? 4096;
+  const maxPos = firstNum(c, 'max_position_embeddings', 'model_max_length', 'n_positions', 'max_seq_len', 'seq_length', 'block_size') ?? 4096;
   const attnCfg = isObj(c.attn_config) ? c.attn_config : {};
   const usesAlibi = c.alibi === true || attnCfg.alibi === true || modelType === 'bloom';
   const learnedAbs = /^(gpt2|gpt_bigcode|opt|gpt_neo$|biogpt)/.test(modelType) || c.position_embedding_type === 'absolute';
-  const { theta, scaling } = ropeInfo(c);
+  const { theta, scaling, explicit: explicitRope } = ropeInfo(c);
   const ropeType = str(scaling?.rope_type) ?? str(scaling?.type);
+  const dRel = num(c.d_rel);
+  const relExtent = num(c.rel_extent);
+  const relBias = (dRel !== undefined || relExtent !== undefined) && !explicitRope;
   if (usesAlibi) spec.posenc = 'alibi';
   else if (learnedAbs) spec.posenc = ['learned-absolute', { maxPositions: maxPos }];
+  else if (relBias) {
+    // NoPE rather than ALiBi so ALiBi's long-context distance-penalty warning doesn't fire spuriously.
+    spec.posenc = 'nope';
+    notes.push(`RoPE-free relative position bias (d_rel=${dRel ?? '—'}, extent=${relExtent ?? '—'}) is approximated as NoPE/relative bias.`);
+  }
   else if (ropeType === 'yarn') {
     spec.posenc = [
       'yarn',
@@ -151,16 +226,22 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
     spec.posenc = ['rope', { theta, rotaryPct }];
     if (ropeType && ropeType !== 'default') notes.push(`RoPE scaling "${ropeType}" is modelled as plain RoPE (θ=${theta.toLocaleString()}).`);
   }
+  if (Array.isArray(c.no_rope_layers) && c.no_rope_layers.length > 0) {
+    const ropeLayers = c.no_rope_layers.filter((v) => v === 1 || v === true).length;
+    if (ropeLayers > 0 && ropeLayers < c.no_rope_layers.length)
+      notes.push(`Hybrid iRoPE/NoPE: ${ropeLayers} of ${c.no_rope_layers.length} layers use RoPE, the rest are NoPE — modelled as ${spec.posenc === 'nope' ? 'NoPE' : 'RoPE'} on every layer.`);
+  }
 
   /* ── Norm ── */
   const layerNorm = /^(gpt2|gpt_neox|gpt_neo$|gptj|opt|bloom|phi$|falcon|starcoder2|stablelm|gpt_bigcode|mpt|cohere)/.test(modelType) && num(c.rms_norm_eps) === undefined;
-  const sandwich = /^(gemma2|gemma3)/.test(modelType);
-  const qkNorm = /^(qwen3|olmo2|gemma3|chameleon)/.test(modelType) || c.qk_layernorm === true || c.use_qk_norm === true;
+  const sandwich = /^(gemma2|gemma3)/.test(modelType) || !!str(c.block_class_name)?.toLowerCase().includes('sandwich');
+  const qkNorm =
+    /^(qwen3|olmo2|gemma3|chameleon)/.test(modelType) || c.qk_layernorm === true || c.use_qk_norm === true || num(c.qk_l2_clip_threshold) !== undefined;
   spec.norm = [layerNorm ? 'layernorm' : 'rmsnorm', { placement: sandwich ? 'sandwich' : 'pre', qkNorm }];
   if (modelType === 'olmo2') notes.push('OLMo 2’s reordered norm (x + Norm(F(x))) is modelled as pre-norm.');
 
   /* ── Attention ── */
-  const qkvBias = c.attention_bias === true || c.qkv_bias === true || /^(qwen2|gpt2|opt|bloom|phi$|gpt_neox|starcoder2)/.test(modelType);
+  const qkvBias = c.attention_bias === true || c.qkv_bias === true || c.qk_bias === true || /^(qwen2|gpt2|opt|bloom|phi$|gpt_neox|starcoder2)/.test(modelType);
   if (isMla) {
     spec.attention = [
       'mla',
@@ -175,12 +256,17 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
   } else {
     let kv = firstNum(c, 'num_key_value_heads', 'n_head_kv', 'num_kv_heads', 'multi_query_group_num') ?? nHeads;
     if (c.multi_query === true) kv = 1;
-    const window = num(c.sliding_window);
-    const interleaved = Array.isArray(c.layer_types) || num(c.sliding_window_pattern) !== undefined || /^(gemma2|gemma3|cohere2|gpt_oss)/.test(modelType);
-    if (window && window > 0 && c.use_sliding_window !== false && !interleaved && window < maxPos) {
-      spec.attention = ['swa', { numKvHeads: kv, window }];
+    const window = firstNum(c, 'sliding_window', 'sliding_window_size', 'attention_chunk_size');
+    const frac = localFraction(c, nLayers, modelType);
+    if (window !== undefined && window > 0 && c.use_sliding_window !== false && window < maxPos && frac > 0) {
+      const localLayerFraction = Math.round(Math.min(1, Math.max(0.05, frac)) * 100) / 100;
+      // Only pass the share when interleaved, so plain SWA (Mistral) keeps the schema default of 1.
+      spec.attention = ['swa', localLayerFraction < 1 ? { numKvHeads: kv, window, localLayerFraction } : { numKvHeads: kv, window }];
+      if (localLayerFraction < 1)
+        notes.push(`Interleaved local/global attention: ${Math.round(localLayerFraction * 100)}% of layers use a ${window.toLocaleString()}-token window.`);
+      if (num(c.attention_chunk_size) === window && num(c.sliding_window) === undefined)
+        notes.push('Chunked local attention is modelled as a sliding window of the same size.');
     } else {
-      if (window && interleaved) notes.push(`Interleaved local/global attention (window ${window.toLocaleString()}) is modelled as full attention on every layer.`);
       spec.attention = kv >= nHeads ? ['mha', { qkvBias }] : kv === 1 ? 'mqa' : ['gqa', { numKvHeads: kv, qkvBias }];
     }
   }
@@ -191,13 +277,30 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
   const act = (str(c.hidden_activation) ?? str(c.hidden_act) ?? str(c.activation_function) ?? (gated ? 'silu' : 'gelu')).toLowerCase();
   const gelu = act.startsWith('gelu');
   const ffnDim = firstNum(c, 'intermediate_size', 'n_inner', 'ffn_hidden_size', 'ffn_dim') ?? 4 * dModel;
+  // Dense-layer FFN width in MoE stacks (Llama 4 splits `intermediate_size_mlp` dense vs `intermediate_size` expert).
+  const denseFfnDim = firstNum(c, 'intermediate_size_mlp') ?? ffnDim;
   const numExperts = firstNum(c, 'n_routed_experts', 'num_local_experts', 'num_experts', 'moe_num_experts') ?? 0;
   const isMoe = numExperts > 1;
   if (isMoe) {
     const expertDim = firstNum(c, 'moe_intermediate_size', 'expert_intermediate_size') ?? ffnDim;
     const sharedDim = num(c.shared_expert_intermediate_size);
-    const numShared = num(c.n_shared_experts) ?? (sharedDim ? Math.max(1, Math.round(sharedDim / expertDim)) : 0);
-    const denseLayers = num(c.first_k_dense_replace) ?? num(c.first_k_dense) ?? (Array.isArray(c.mlp_only_layers) ? c.mlp_only_layers.length : 0);
+    // Llama 4's MoE block always carries one shared expert of the expert width.
+    const implicitShared = /^llama4/.test(modelType) && num(c.n_shared_experts) === undefined && sharedDim === undefined ? 1 : undefined;
+    const numShared = num(c.n_shared_experts) ?? implicitShared ?? (sharedDim ? Math.max(1, Math.round(sharedDim / expertDim)) : 0);
+    let denseLayers = num(c.first_k_dense_replace) ?? num(c.first_k_dense) ?? (Array.isArray(c.mlp_only_layers) ? c.mlp_only_layers.length : 0);
+    // Periodic MoE (Jamba `expert_layer_period`, Llama 4 `interleave_moe_layer_step`, Qwen-MoE `decoder_sparse_step`):
+    // fold into dense + MoE layer counts so total / active params aren't inflated.
+    const jambaPeriod = num(c.expert_layer_period);
+    const period = jambaPeriod ?? num(c.interleave_moe_layer_step) ?? num(c.decoder_sparse_step) ?? 1;
+    if (period > 1 && denseLayers === 0) {
+      const p = Math.round(period);
+      // Jamba: MoE where i % p === offset; Llama 4 / Qwen-MoE: MoE where (i + 1) % p === 0.
+      const offset = jambaPeriod !== undefined ? Math.round(num(c.expert_layer_offset) ?? 1) % p : p - 1;
+      let moeLayers = 0;
+      for (let i = 0; i < nLayers; i++) if (i % p === offset) moeLayers++;
+      denseLayers = nLayers - moeLayers;
+      notes.push(`Periodic MoE (every ${p} layers) is folded into ${denseLayers} dense + ${moeLayers} MoE layers.`);
+    }
     spec.ffn = [
       'moe',
       {
@@ -207,7 +310,7 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
         expertDim,
         capacityFactor: 1,
         denseLayers,
-        denseFfnDim: ffnDim,
+        denseFfnDim,
         nodeLimit: num(c.topk_group) ?? 0,
       },
     ];
@@ -218,6 +321,22 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
     spec.ffn = ['relu-mlp', { ffnDim, activation: gelu ? 'gelu' : 'relu', bias: typeof c.bias === 'boolean' ? c.bias : c.mlp_bias !== false }];
   }
 
+  /* ── Components the simulator doesn't model: say so rather than silently mislead ── */
+  const layerTypes = Array.isArray(c.layer_types) ? c.layer_types.map((t) => String(t).toLowerCase()) : [];
+  const hybrid =
+    typeof c.hybrid_override_pattern === 'string' ||
+    num(c.attn_layer_period) !== undefined ||
+    num(c.full_attention_interval) !== undefined ||
+    num(c.ssm_state_size) !== undefined ||
+    num(c.mamba_d_state) !== undefined ||
+    num(c.linear_key_head_dim) !== undefined ||
+    layerTypes.some((t) => /mamba|linear_attention|ssm|recurrent/.test(t));
+  if (hybrid)
+    notes.push('Hybrid SSM / linear-attention layers detected (not yet supported in the simulator) — all layers are approximated as transformer attention, so param counts and KV cache will be overestimated.');
+  if (isObj(raw.vision_config) || isObj(c.vision_config)) notes.push('Vision encoder is excluded — only the text decoder is modelled.');
+  if (isObj(raw.mtp_config) || isObj(c.mtp_config) || (num(c.num_nextn_predict_layers) ?? 0) > 0) notes.push('Multi-token-prediction (MTP) layers are excluded.');
+  if (num(c.sconv_kernel_size) !== undefined) notes.push('Short-convolution layers and their states are excluded.');
+
   /* ── Training run (not in config.json): context, batch, tokens, cluster ── */
   const seqLen = Math.min(8192, Math.max(1024, pow2Ceil(Math.min(maxPos, num(scaling?.original_max_position_embeddings) ?? maxPos))));
   const training: TrainingConfig = { seqLen, globalBatchSeqs: Math.max(64, Math.round(4_194_304 / seqLen)), microBatchSeqs: 1, totalTokens: 1e12 };
@@ -225,7 +344,8 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
 
   // Size the cluster: Chinchilla-ish token budget, then the smallest standard mesh that fits in memory.
   const probe = simulate(makeConfig(name, model, training, { ...spec, ...policy, hardware: ['h100', { gpuCount: 8 }], parallelism: ['zero1', { tp: 1, pp: 1 }] }));
-  training.totalTokens = Math.min(1e16, Math.max(1e10, Number((20 * probe.params.active).toPrecision(2))));
+  // Looped models: budget on effective (unrolled) active params, since each pass costs compute like a real layer.
+  training.totalTokens = Math.min(1e16, Math.max(1e10, Number((20 * (probe.params.effectiveActive ?? probe.params.active)).toPrecision(2))));
   // Largest power of two ≤ 8 that splits the experts evenly.
   const ep = isMoe ? ([8, 4, 2].find((e) => numExperts % e === 0) ?? 1) : 1;
   const divides = (pp: number) => nLayers % pp === 0;
@@ -263,6 +383,11 @@ export function hfConfigToArch(raw: Json, repoId: string): HfImport {
   }
   const config = chosen ?? build({ gpus: 16384, tp: 8, pp: [16, 8, 4, 2, 1].find(divides) ?? 1, recompute: 'recompute-full' });
   if (!chosen) notes.push('No standard H100 mesh fits this model in memory — adjust parallelism in the sidebar.');
+  // The MoE schema caps leading dense layers; flag when periodic-MoE folding was clamped (params then overcounted).
+  const wantDense = isObj(spec.ffn?.[1]) ? num(spec.ffn[1].denseLayers) : undefined;
+  const gotDense = num(config.slots.ffn.params.denseLayers);
+  if (wantDense !== undefined && gotDense !== undefined && gotDense < wantDense)
+    notes.push(`MoE dense-layer count was capped at ${gotDense} (wanted ${wantDense}), so expert params are overcounted by ${wantDense - gotDense} layers.`);
   notes.push(`Training run is illustrative: ${seqLen.toLocaleString()}-token context, ~4M-token batches, ${fmtTokens(training.totalTokens)} tokens (≈20 per active param), BF16 + AdamW on ${(config.slots.hardware.params.gpuCount as number).toLocaleString()}× H100.`);
 
   return { config, notes };
@@ -289,8 +414,20 @@ export function hfPreset(repoId: string, imp: HfImport): Preset {
 function describe(cfg: ArchConfig): string {
   const s = cfg.slots;
   const p = (slot: keyof typeof s): Params => s[slot].params;
+  const local = s.attention.moduleId === 'swa' ? (p('attention').localLayerFraction as number | undefined) : undefined;
   const attn =
-    s.attention.moduleId === 'gqa' ? `GQA-${p('attention').numKvHeads}` : s.attention.moduleId === 'swa' ? `SWA ${p('attention').window}` : s.attention.moduleId.toUpperCase();
+    s.attention.moduleId === 'gqa'
+      ? `GQA-${p('attention').numKvHeads}`
+      : s.attention.moduleId === 'swa'
+        ? `SWA ${p('attention').window}${local !== undefined && local < 1 ? ` on ${Math.round(local * 100)}% of layers` : ''}`
+        : s.attention.moduleId.toUpperCase();
   const ffn = s.ffn.moduleId === 'moe' ? `MoE ${p('ffn').numExperts}×top-${p('ffn').topK}` : s.ffn.moduleId.toUpperCase();
-  return `${cfg.model.nLayers} layers, d=${cfg.model.dModel}, ${cfg.model.nHeads} heads, ${attn}, ${ffn}, ${s.posenc.moduleId}`;
+  const m = cfg.model;
+  let layers = `${m.nLayers} layers`;
+  if (m.loopPasses && m.loopPasses > 1) {
+    const start = m.loopStart ?? 0;
+    const end = m.loopEnd ?? m.nLayers;
+    layers += ` (core ${start}–${end} looped ×${m.loopPasses} = ${m.nLayers + (m.loopPasses - 1) * (end - start)} effective)`;
+  }
+  return `${layers}, d=${m.dModel}, ${m.nHeads} heads, ${attn}, ${ffn}, ${s.posenc.moduleId}`;
 }

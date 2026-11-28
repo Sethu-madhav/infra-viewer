@@ -28,10 +28,12 @@ export default defineModule({
       ],
     },
   },
-  computeMetrics: (_ctx, p) => {
+  computeMetrics: (ctx, p) => {
     const sb = p.stateDtype === 'bf16' ? 4 : 8;
-    // read g, m, v, master; write m, v, master, low-precision weights
-    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 14, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
+    // read g, m, v, master; write m, v, master, low-precision weights (bytes from the precision policy)
+    const { weightBytes: wb, gradBytes: gb, masterWeightBytes: mb } = ctx.numerics;
+    const bytesPerParam = gb + 2 * sb + (mb > 0 ? 2 * mb + wb : 2 * wb);
+    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 14, bytesPerParam } };
   },
   inspect: (p, ctx, r) => ({
     ...optimizerInspect(r, [{ label: 'State', shape: 'm, v ∈ ℝ^Ψ (sharded under ZeRO ≥ 1)' }], [

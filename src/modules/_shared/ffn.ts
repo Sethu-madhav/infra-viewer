@@ -7,8 +7,11 @@ export const ffnDimParam = (def: number) =>
 
 /**
  * Dense FFN accounting. Gated (SwiGLU/GeGLU): W_gate, W_up ∈ ℝ^{d×f}, W_down ∈ ℝ^{f×d} → 3·d·f params.
- * Plain MLP: 2·d·f. Saved activations (Korthikanti-style, no dropout): input d + gate f + up f + product f
- * for gated (d + 3f); input d + pre-act f + post-act f for plain (d + 2f).
+ * Plain MLP: 2·d·f. Saved activations (no dropout): input d + gate f + up f + act(gate) f + product f
+ * for gated (d + 4f, matching the Ultra-Scale Playbook's (2·s·b·h + 8·s·b·h_ff)/t in 16-bit);
+ * input d + pre-act f + post-act f for plain (d + 2f).
+ * Selective recompute (Megatron `--recompute-modules=mlp_act`) drops the nonlinearity outputs —
+ * act(gate) + product (2f) gated, post-act (f) plain — and re-runs them at negligible FLOPs.
  */
 export function denseFfnMetrics(ctx: SimContext, ffnDim: number, gated: boolean, bias: boolean): MetricContribution {
   const d = ctx.model.dModel;
@@ -19,7 +22,8 @@ export function denseFfnMetrics(ctx: SimContext, ffnDim: number, gated: boolean,
     paramsPerLayer: params,
     activeParamsPerLayer: params,
     matmulFlopsPerTokenPerLayer: 2 * matmulParams,
-    activationElemsPerTokenPerLayer: d + (gated ? 3 : 2) * ffnDim,
+    activationElemsPerTokenPerLayer: d + (gated ? 4 : 2) * ffnDim,
+    selectiveRecomputeElemsPerTokenPerLayer: gated ? 2 * ffnDim : ffnDim,
     layerFraction: 1,
   };
 }

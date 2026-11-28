@@ -24,7 +24,10 @@ export default defineModule({
   computeMetrics: (ctx, p) => {
     const v = p.factored ? 8 / ctx.model.dModel : 4;
     const sb = v + (p.momentum ? 2 : 0);
-    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 16, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
+    // read g, states, master; write states, master, low-precision weights (bytes from the precision policy)
+    const { weightBytes: wb, gradBytes: gb, masterWeightBytes: mb } = ctx.numerics;
+    const bytesPerParam = gb + 2 * sb + (mb > 0 ? 2 * mb + wb : 2 * wb);
+    return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 16, bytesPerParam } };
   },
   inspect: (p, ctx, r) => ({
     ...optimizerInspect(r, [{ label: 'State', shape: p.factored ? `R ∈ ℝ^{n_rows}, C ∈ ℝ^{n_cols}  (≈ 2/${ctx.model.dModel} per param)` : 'V ∈ ℝ^Ψ' }], [

@@ -888,7 +888,7 @@ describe('cluster layout / accelerators / fabrics / traffic', () => {
     expect(new Set(arches.map((p) => p.pts[0][0].toFixed(2))).size).toBe(4);
   });
 
-  it('NVL72 racks keep 27 slots when part-filled; GB300 cables vs Rubin midplane + dual coolant', () => {
+  it('NVL72 racks keep 27 slots when part-filled; GB300 cables vs Rubin midplane + dual coolant; NVLink pulse tracks 3.0 vs 1.8 TB/s', () => {
     const half = hw('gb300-nvl72', 36, (h) => ({
       switches: total('scale-up-bus')(h),
       shelves: total('tray-shelves')(h),
@@ -911,7 +911,9 @@ describe('cluster layout / accelerators / fabrics / traffic', () => {
     }));
     expect(rubin).toMatchObject({ blades: 27, midplane: true, cables: false, supply: true, ret: true, reticles: 144 });
     const gbRate = hw('gb300-nvl72', 72, (h) => (h.object.getObjectByName('scale-up-bus') as Mesh).userData.pulseRate as number);
-    expect(rubin.rate / gbRate).toBeCloseTo(2, 2);
+    // Scale-up pulse rate ∝ NVLink bandwidth: Rubin NVLink 6 ships at 3000 GB/s per GPU (Oct 2026 production
+    // spec, down from the 3.6 TB/s CES figure) vs GB300's NVLink 5 at 1800 GB/s → 3000 / 1800 ≈ 1.667×.
+    expect(rubin.rate / gbRate).toBeCloseTo(3000 / 1800, 2);
   });
 
   it('a part-filled HGX tray keeps its 8-slot chassis with dark sockets', () => {

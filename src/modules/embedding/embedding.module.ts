@@ -7,6 +7,7 @@ import { embeddingKey } from '@/visuals/visualKeys';
 /**
  * Token embedding E ∈ ℝ^{V×d} and LM head W_out ∈ ℝ^{d×V} (shared when tied).
  * LM head forward = 2·V·d FLOPs per token; the loss materialises FP32 logits [tokens, V/tp].
+ * Active params count only the head (V·d): the input lookup touches one row per token.
  */
 export default defineModule({
   meta: {
@@ -29,6 +30,10 @@ export default defineModule({
     const vd = p.vocabSize * ctx.model.dModel;
     const c: ExtendedContribution = {
       globalParams: p.tied ? vd : 2 * vd,
+      // Only the LM head runs a matmul per token; the input embedding is a one-row table lookup.
+      globalActiveParams: vd,
+      // The head's V·d weights are read once, on the last pipeline stage.
+      lmHeadParams: vd,
       globalFlopsPerToken: 2 * vd,
       globalActivationBytesPerToken: 4 * p.vocabSize,
     };

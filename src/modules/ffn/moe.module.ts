@@ -30,7 +30,7 @@ export default defineModule({
     numShared: { type: 'int', label: 'Shared experts', default: 1, min: 0, max: 8 },
     expertDim: { type: 'int', label: 'Expert hidden dim f_e', default: 1408, min: 128, max: 65536, step: 64, scale: 'log' },
     capacityFactor: { type: 'float', label: 'Capacity factor', description: 'Expert buffer padding (1.0 = dropless)', default: 1.25, min: 1, max: 2, step: 0.05 },
-    denseLayers: { type: 'int', label: 'Leading dense layers', default: 1, min: 0, max: 16 },
+    denseLayers: { type: 'int', label: 'Dense layers (non-MoE)', default: 1, min: 0, max: 256 },
     denseFfnDim: { type: 'int', label: 'Dense-layer FFN dim', default: 10944, min: 256, max: 131072, step: 128, scale: 'log' },
     nodeLimit: { type: 'int', label: 'Node-limited routing (0 = off)', description: 'Max nodes a token is dispatched to; IB traffic is deduplicated per node', default: 0, min: 0, max: 16, advanced: true },
   },
@@ -44,7 +44,15 @@ export default defineModule({
     const router = d * p.numExperts;
     const dense = 3 * d * p.denseFfnDim;
     const avg = (denseVal: number, moeVal: number) => (dl * denseVal + moeL * moeVal) / L;
-    const fanout = p.nodeLimit > 0 ? Math.min(k, p.nodeLimit) : k;
+    // Node-limited routing only dedups traffic when the EP group spans scale-up domains (matches compatibility()).
+    const interNode = ctx.parallel.ep * ctx.parallel.tp > ctx.cluster.accelerator.scaleUpDomain;
+    const fanout = interNode && p.nodeLimit > 0 ? Math.min(k, p.nodeLimit) : k;
+    /*
+     * Fine-grained grouped GEMMs (many narrow experts) lose efficiency to token permutation / dispatch
+     * and narrow-N tiles compared with one dense GEMM: a smooth width term f_e / (f_e + 320) times a
+     * mild expert-count penalty (≤ 6% at E ≥ 256). Dense layers run at full efficiency.
+     */
+    const moeGemmEff = (p.expertDim / (p.expertDim + 320)) * (1 - 0.06 * Math.min(1, Math.log2(Math.max(2, p.numExperts)) / 8));
     const c: ExtendedContribution = {
       paramsPerLayer: avg(dense, (p.numExperts + p.numShared) * expert + router),
       activeParamsPerLayer: avg(dense, (k + p.numShared) * expert + router),
@@ -52,9 +60,13 @@ export default defineModule({
       // Useful FLOPs only (MFU numerator); capacity padding is reported separately (HFU / step time).
       matmulFlopsPerTokenPerLayer: avg(2 * dense, 2 * (k * expert + p.numShared * expert + router)),
       paddingFlopsPerTokenPerLayer: avg(0, 2 * k * (p.capacityFactor - 1) * expert),
-      activationElemsPerTokenPerLayer: avg(d + 3 * p.denseFfnDim, d + 2 * p.numExperts + k * p.capacityFactor * (d + 3 * p.expertDim) + p.numShared * 3 * p.expertDim),
+      // SwiGLU saves input + gate + up + act(gate) + product per expert visit (d + 4·f).
+      activationElemsPerTokenPerLayer: avg(d + 4 * p.denseFfnDim, d + 2 * p.numExperts + k * p.capacityFactor * (d + 4 * p.expertDim) + p.numShared * 4 * p.expertDim),
+      // Selective recompute drops the SwiGLU nonlinearity outputs (act(gate) + product = 2·f per expert visit).
+      selectiveRecomputeElemsPerTokenPerLayer: avg(2 * p.denseFfnDim, k * p.capacityFactor * 2 * p.expertDim + p.numShared * 2 * p.expertDim),
       a2aElemsPerTokenPerLayer: frac * d * p.capacityFactor * fanout,
       layerFraction: frac,
+      groupedGemmEfficiency: avg(1, moeGemmEff),
     };
     return c;
   },
@@ -92,6 +104,7 @@ export default defineModule({
         'Switch Transformer (arXiv:2101.03961) introduced top-1 routing and capacity factors; DeepSeekMoE splits experts finely and isolates shared experts.',
         'All-to-all volume per token per MoE layer = K·d (dispatch) + K·d (combine), ×2 for backward. With FP8 activations, dispatch is FP8 and combine BF16 (1.5 B average).',
         'MFU counts 2·(K + S)·3·d·f_e + 2·d·E useful FLOPs; the (C − 1)·K expert slots of padding are hardware FLOPs only.',
+        `Grouped-GEMM efficiency ≈ f_e/(f_e + 320)·(1 − 0.06·min(1, log₂E/8)) = ${fmtPct((p.expertDim / (p.expertDim + 320)) * (1 - 0.06 * Math.min(1, Math.log2(Math.max(2, p.numExperts)) / 8)))} of a dense GEMM (permutation + narrow expert tiles).`,
       ],
       stats: [
         { label: 'Total / active params', value: `${fmtCount(r.params.total)} / ${fmtCount(r.params.active)}` },
