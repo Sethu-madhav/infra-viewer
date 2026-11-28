@@ -1,103 +1,106 @@
 # LatentBlocks
 
-**A real-time 3D visualizer for LLM architectures and distributed training.** Swap any building
-block of a transformer or its training setup (RoPE → NoPE, MHA → MLA, dense → MoE, BF16 → NVFP4,
-H200 → B300) and the 3D scene and the training telemetry update instantly: tokens/s, step time,
-MFU, VRAM breakdown, KV cache, communication bottleneck, training days, power and cost.
+**A real-time 3D visualizer and analytical simulator for LLM architectures and distributed training.** Swap any building block of a transformer or its training setup (RoPE → NoPE, MHA → MLA, dense → MoE, BF16 → NVFP4, H200 → B300) or import a model directly from Hugging Face, and both the 3D diorama and the training telemetry update instantly: tokens/s, step time, MFU/HFU, VRAM breakdown, roofline, KV cache, communication bottleneck, training days, power and cost.
 
 Built with Vite · React 19 · TypeScript (strict) · three.js · @react-three/fiber · zustand · Tailwind 4.
 
 ```bash
 pnpm install
 pnpm dev          # http://localhost:5173
-pnpm test         # Vitest: engine math, calibration against published runs, visual disposal
+pnpm test         # Vitest: engine math, calibration, HF import, visual disposal
+pnpm typecheck    # TypeScript check
 pnpm build        # typecheck + production bundle
 ```
 
-## What you can do
+## Features
 
-- **Hot-swap 53 atomic modules across 12 slots.** The sidebar (collapsible tiers with a one-line summary each, a search filter and a mini KPI strip) and the click-to-inspect card list every option in each slot:
+### 53 atomic modules across 12 slots
 
-  | Slot | Modules |
-  |---|---|
-  | Embedding | token embedding + LM head |
-  | Positional encoding | RoPE, YaRN, ALiBi, NoPE, learned absolute |
-  | Normalization | RMSNorm, LayerNorm, DyT |
-  | Attention | MHA, GQA, MQA, MLA, SWA |
-  | Attention kernel | FlashAttention (FA2 / FA3 / FA4, optional FP8 attention), eager |
-  | FFN | SwiGLU, GeGLU, ReLU/GeLU MLP, MoE |
-  | Precision | FP32, BF16, FP8, NVFP4 |
-  | Optimizer | AdamW, 8-bit Adam, Muon, Adafactor |
-  | Activation checkpointing | none, selective, full |
-  | Parallelism | DDP, ZeRO-1/2/3 × TP / PP / CP / EP |
-  | Accelerators | NVIDIA H100, H800, H200, B200, B300, GB300 NVL72, Vera Rubin NVL72 · AMD MI300X, MI325X, MI355X · Google TPU v5p, v6e, v7 (Ironwood) |
-  | Fabrics | InfiniBand NDR / XDR, RoCE 400G / 800G (Spectrum-X800), TPU ICI + DCN |
+Hot-swap any architectural or runtime block from the left sidebar (collapsible taxonomy tiers with live summaries, a search filter and a mini KPI strip) or directly from a module's inspect card. Shared parameters (`numKvHeads`, `ffnDim`, `tp`, `gpuCount`, …) carry over across swaps, and switching accelerators automatically follows their native scale-out fabric.
 
-  Shared parameters (`numKvHeads`, `ffnDim`, `tp`, …) carry over when you swap.
-- **Four zoom levels** (keys `1`–`4`):
-  - **Cluster**: nodes, GPUs and animated PP / DP / EP traffic. Double-click a node to drop into the model stack.
-  - **Model stack**: the layer tower.
-  - **Layer**: one transformer block with every module's geometry.
-  - **Micro-kernel**: close-ups of the attention, positional-encoding, kernel and FFN modules.
-- **Animated training loop.** Forward, loss, backward and gradient-sync phases play at a speed proportional to the simulated step time.
-- **Bottleneck heatmap** (`H`). Tints each module by its share of step time, coloured by kind: compute, HBM, communication or pipeline bubble.
-- **Click to inspect** any module. The card shows tensor shapes, equations, live stats, the source paper and the swap controls; attention, positional-encoding, kernel and FFN cards have a button that zooms into their micro-kernel view.
-- **Share and save.** The configuration lives in a compact URL hash (default params stripped; older links still open), with JSON export/import. **Reset** in the sidebar header reverts edits to the loaded preset.
+| Slot | Modules |
+|---|---|
+| **Embedding & LM head** | Token embedding + LM head (tied or untied) |
+| **Positional encoding** | RoPE, YaRN, ALiBi, NoPE, Learned absolute |
+| **Normalization** | RMSNorm, LayerNorm, DyT (pre, post, or sandwich norm; optional QK-Norm) |
+| **Attention** | MHA, GQA, MQA, MLA, SWA (sliding-window & interleaved local/global) |
+| **Attention kernel** | FlashAttention (auto / FA2 / FA3 / FA4, optional FP8 attention core), Eager |
+| **FFN / MLP** | SwiGLU, GeGLU, ReLU/GeLU MLP, MoE (routed + shared experts, dense layers, node-limited routing) |
+| **Precision** | FP32, BF16, FP8 (tensor-wise / block-wise), NVFP4 |
+| **Optimizer** | AdamW, 8-bit Adam, Muon, Adafactor |
+| **Activation checkpointing** | None, Selective, Full (configurable checkpointed %) |
+| **Parallelism** | DDP, ZeRO-1 / ZeRO-2 / ZeRO-3 × TP / PP / CP / EP (1F1B, interleaved 1F1B, DualPipe) |
+| **Accelerators** | NVIDIA H100, H800, H200, B200, B300, GB300 NVL72, Vera Rubin NVL72 · AMD MI300X, MI325X, MI355X · Google TPU v5p, v6e (Trillium), v7 (Ironwood) |
+| **Scale-out fabrics** | InfiniBand NDR 400G / XDR 800G, RoCEv2 400G / 800G (Spectrum-X800), Google TPU ICI pod + DCN |
+
+The **Model & training** tier controls layer count, `d_model` (with an optional lock that trades off head count and head dim), context length (up to 1M), batch sizes, token budget, and **looped / recurrent-depth** parameters (loop passes, core layer span, shared vs per-pass KV cache).
+
+### Four zoom levels (`1`–`4`)
+
+- **`1` Cluster** — Nodes, accelerators and animated TP / PP / DP / EP collective traffic over the scale-up domain and scale-out fabric. Double-click a node to drop into the model stack.
+- **`2` Model stack** — The full layer tower colored by pipeline stage, with attention and dense/MoE inlays and an animated forward/backward pulse rail. Click the tower to drop into a layer.
+- **`3` Layer** — A single dissected Transformer block on a plinth (Embedding → repeated `[Attention bay, ⊕, FFN bay, ⊕]` × N with an animated residual highway and context-docked positional encoding → Final norm → LM head) fronted by a low **runtime bench** holding the four policy instruments (Precision, Checkpointing, Optimizer, Parallelism) and their live service lanes.
+- **`4` Micro-kernel** — Close-up procedural visuals for six slots: **Embedding**, **Positional encoding**, **Normalization**, **Attention**, **Attention kernel**, and **FFN**. Pressing `4` while one of those slots is selected opens its close-up directly, or switch subjects from the timeline bar.
+
+### Inspection, telemetry and playback
+
+- **Click to inspect** any 3D block for a visual reading key, tensor I/O shapes, equations, live stats, bottleneck notes, source paper/datasheet links, inline swap/parameter controls, and a micro-kernel jump button.
+- **Animated training loop & timeline** — Forward, loss, backward and gradient-sync phases play at a configurable speed (`0.5×`–`16×`) with a scrubbable phase bar, live step counter, and context-aware phase narration describing what the current config is doing at the active zoom level.
+- **Bottleneck heatmap (`H`)** — Tints each module by its share of step time, colored by bottleneck kind (compute, HBM memory, interconnect, or OOM).
+- **Telemetry drawer** — Live throughput (cluster and per-GPU), MFU (against compute dtype peak, plus BF16-equivalent for FP8/FP4) and HFU, step time, VRAM breakdown vs HBM capacity, step-time breakdown, interactive **roofline plot** (click any kernel point to focus its slot), exposed vs overlapped communication breakdown, inference KV cache sizing (per token, per sequence, and reduction vs MHA), and full run estimates (days, GPU-hours, cost, MW/MWh, total/active/effective parameters).
+- **Presets & Hugging Face Hub import** — Ships with 7 reference presets (*Llama-3 70B*, *Llama-3.1 405B*, *DeepSeek-V3 671B*, *GPT-3 175B*, *Minimal 1B*, *Frontier Showcase*, *Classic Baseline*). Click **`+ HF`** in the top bar to import any Hugging Face decoder model by `org/model` or URL (with optional read token for gated repos, or by pasting `config.json` directly); LatentBlocks maps its architecture (including MLA, MoE, interleaved sliding-window attention and looped/recurrent-depth configs) onto the slots, sizes a fitting H100 mesh, notes any approximations, and saves it as a local preset.
+- **Share, export & appearance** — State syncs to a compact URL hash (default parameters stripped; older links remain readable), with JSON export/import and one-click **Reset** to the active preset. The timeline bar includes a light/dark HUD toggle and 3D stage tone swatches (`Auto`, `Sky`, `Sage`, `Grey`, `Night`).
 
 ## How the numbers are computed
 
-`src/engine/simulate.ts` is a pure function `ArchConfig → SimulationResult` that runs in under 1 ms.
-Each module contributes either additive per-layer quantities (params, FLOPs, KV cache, activations)
-or a policy (accelerator, numerics, optimizer state, recompute, kernel, parallel layout). The engine
-then derives:
+`src/engine/simulate.ts` is a pure function `ArchConfig → SimulationResult` that runs in under 1 ms. Policy slots resolve first (hardware → fabric → precision → optimizer → recompute → kernel → parallelism), followed by additive structure slots (embedding, positional encoding, normalization, attention, FFN) and cross-slot compatibility checks. The engine then derives:
 
-- **Memory per GPU**: weights, gradients, optimizer state and master weights sharded by ZeRO stage and TP/PP/EP (×2 parameters under DualPipe). Activations follow the Korthikanti et al. 2022 accounting, adjusted for recompute and FlashAttention. Sizes are shown in binary units (GiB); vendor capacities are decimal GB, so an "80 GB" H100 reads 74.5 GiB.
-- **Step time**: a roofline of compute vs HBM time per GPU at a calibrated achievable fraction of peak (low-precision recipes apply their relative efficiency once; MoE capacity-factor padding costs time but is excluded from MFU). Collectives (TP all-reduce, PP p2p, DP reduce-scatter/all-gather, EP all-to-all, CP ring) are timed with α–β models over NVLink, TPU ICI (per torus axis; DCN between pods) or the scale-out fabric, with overlap, plus the 1F1B / interleaved / DualPipe pipeline bubble.
-- **Outputs**: throughput, MFU / HFU, training days, GPU-hours, energy and cost from the accelerator TDP and $/hr.
+- **Parameters & FLOPs**: Total and active parameters (distinguishing MoE and looped/recurrent-depth stacks with unique vs effective unrolled layers and truncated BPTT), plus `6·N·D` + causal attention FLOPs and hardware FLOPs including capacity-factor padding, activation recomputation, and fused-attention on-chip backward recompute.
+- **Memory per GPU**: Weights, gradients, optimizer state and FP32 master weights sharded by ZeRO stage and TP/PP/EP (×2 parameter copies under DualPipe), plus worst-stage activations following Korthikanti et al. (2022) adjusted for selective/full recomputation, interleaved PP and FlashAttention. Displayed in binary units (GiB) against decimal-GB vendor HBM capacities (e.g. an "80 GB" H100 reads 74.5 GiB).
+- **Roofline & step time**: Per-component compute vs HBM roofline at calibrated achievable peak fractions (incorporating low-precision recipe efficiency, grouped-GEMM efficiency, Blackwell Ultra / Rubin attention speedup, and pipeline stage imbalance). Collectives (TP all-reduce, PP p2p, DP reduce-scatter/all-gather, EP all-to-all, CP ring) use α–β models over NVLink / Infinity Fabric, TPU ICI (per torus axis, falling back to DCN across pods) or scale-out fabrics with overlap, plus 1F1B / interleaved / DualPipe pipeline bubbles.
+- **Run economics**: Throughput, MFU / HFU, training days, GPU-hours, cluster power (with PUE and node overhead), energy and cost from accelerator TDP and $/hr.
 
-Formulas follow the Hugging Face *Ultra-Scale Playbook* and the JAX *How to Scale Your Model* book.
-Each module cites its paper, and every accelerator spec cites a vendor datasheet.
+Formulas follow the Hugging Face *Ultra-Scale Playbook* and the JAX *How to Scale Your Model* book. Every module cites its paper and every accelerator/fabric entry cites vendor datasheets or technical reports.
 
-**Calibration against published runs** (`tests/simulate.test.ts`; `REPORT=1 pnpm vitest run tests/report.test.ts` prints the full table):
+### Calibration against published runs
+
+Checked in [`tests/simulate.test.ts`](tests/simulate.test.ts); run `REPORT=1 pnpm vitest run tests/report.test.ts` to print full numbers for every preset.
 
 | Preset | Simulated | Published |
 |---|---|---|
-| Llama-3.1 405B, 16K H100, TP8·PP16 | 41.0 % MFU | 38–43 % (Llama 3 paper §3.3) |
-| DeepSeek-V3 671B, 2,048 H800, FP8, EP64, DualPipe | 1.53 M GPU-hours | 2.664 M (DeepSeek-V3 report) |
-| Llama-3 70B, 4K H100 | 49 % MFU, 39 days | — (illustrative layout) |
+| Llama-3.1 405B · 16,384× H100 · TP8 · PP16 · BF16 | **39.6% MFU** | 38–43% (Llama 3 paper §3.3) |
+| DeepSeek-V3 671B · 2,048× H800 · FP8 · PP16 DualPipe · EP64 | **2.14M GPU-hours** | 2.664M (DeepSeek-V3 report) |
+| Llama-3 70B · 4,096× H100 · TP8 · PP4 · BF16 | **48.8% MFU · 39.4 days** | — (illustrative layout) |
 
-The DeepSeek-V3 estimate is about 0.57× the published figure. With near-perfect DualPipe overlap of the
-expert all-to-all, FP8 GEMMs and no fudge factor, the model has no term for the remaining real-world
-losses (routing imbalance, MTP head, the batch-size ramp, restarts), so it is optimistic for that run.
-The test band is 0.4–2.5×.
+The DeepSeek-V3 estimate is ~0.80× the published figure; the remaining gap comes from real-world factors the analytical model omits (expert routing imbalance, the 14B MTP head, batch-size ramp, checkpointing and restarts). The automated test band is 0.4–2.5×.
 
-These figures are first-order estimates for comparing designs, not a replacement for profiling.
+These figures are first-order analytical estimates for comparing architectures and cluster tradeoffs, not a replacement for profiling.
 
 ## Project layout
 
-```
-src/core/       contracts (types.ts), slot table, module registry, defineModule
-src/engine/     simulate() + collectives, hardware, memoisation
-src/data/       accelerator & fabric registries (with sources), presets
-src/modules/    one folder per slot; every *.module.ts is auto-registered
-src/visuals/    procedural geometry toolkit, shaders, per-module builders
-src/scene/      R3F scene: zoom views, stack tower, cluster traffic, labels, popovers
-src/ui/         HUD: top bar, module swapper, telemetry drawer, timeline
-src/state/      zustand store, URL hash, sanitising imports
-tests/          engine math, calibration, robustness sweep
+```text
+src/app/        root App shell and global keyboard shortcuts
+src/core/       contracts (types.ts), slot & layout tables, auto-registry, defineModule
+src/engine/     simulate() + collectives, hardware helpers, constants, memoisation
+src/data/       accelerator & fabric registries (with citations), built-in presets, HF importer
+src/modules/    one folder per slot; every *.module.ts is auto-discovered via Vite glob
+src/visuals/    procedural Soft 3D clay toolkit, shaders, visual keys, per-module builders
+src/scene/      R3F viewport: 4 zoom views, layer plinth/bench, stack tower, traffic, popovers
+src/ui/         HUD: top bar, HF/JSON dialogs, sidebar, telemetry drawer, charts, timeline
+src/state/      zustand store, training clock, URL hash codec, user presets, sanitisation
+tests/          engine math, calibration, HF import, KV cache, URL codec, visual & UX checks
 ```
 
 ## Adding a module
 
-Drop one `*.module.ts` file into `src/modules/<slot>/`. You don't need any core, engine or UI changes.
-[EXTENDING.md](EXTENDING.md) walks through a complete 47-line module (Dynamic Tanh normalization,
-which ships in the app) and documents the contract.
+Drop one `*.module.ts` file into `src/modules/<slot>/` — no core, engine, registry or UI edits are required. [EXTENDING.md](EXTENDING.md) walks through a complete module (Dynamic Tanh normalization, which ships in the app) and documents the module contract, shared visual toolkit and verification checklist.
 
-## Keyboard
+## Keyboard shortcuts
 
 | Key | Action |
 |---|---|
 | `1` `2` `3` `4` | Cluster / Model stack / Layer / Micro-kernel |
-| `Space` | play / pause the training loop |
-| `H` | bottleneck heatmap |
-| `Esc` | deselect and reframe |
+| `Space` | Play / pause the training loop |
+| `H` | Toggle bottleneck heatmap |
+| `?` | Toggle field guide |
+| `Esc` | Deselect and reframe (or close field guide) |
