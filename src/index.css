@@ -41,8 +41,6 @@
   --tl-h: 68px;
   --side-w: 316px;
   --drawer-w: 344px;
-  /* Callout stems (scene labels, tooltips) and the inspect leader. */
-  --stem: 22px;
 }
 
 /*
@@ -51,7 +49,7 @@
  * which is why the whole set is re-declared (not inherited) where --ink changes.
  */
 :root,
-.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader, .lb-callout-leader, .lb-callout-pin) {
   --bg: #161c1a;
   --bg-deep: #0f1312;
   --surface: #161c1a;
@@ -79,7 +77,7 @@
 }
 
 :root[data-theme='light'],
-.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-legend-mini, .lb-leader, .lb-callout-leader, .lb-callout-pin) {
   --bg: #f0f0ee;
   --bg-deep: #e6e6e2;
   --surface: #f0f0ee;
@@ -1981,8 +1979,9 @@ button:disabled {
 }
 
 /*
- * Slot callouts: an anchor dot, a thin leader, then the card (index · slot name, module in bold).
- * The anchor is the card's start edge (left, or right for --right), so the card sits a stem away.
+ * Slot callouts: a pin on the module's surface, a thin ink leader, then the card (index · slot
+ * name, module in bold). The wrapper's origin is the card's near edge (left, or right for --right);
+ * SlotLabel stretches the leader from there to the projected pin every frame.
  */
 .lb-scene-label {
   --c: var(--ink-3);
@@ -1991,7 +1990,7 @@ button:disabled {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  transform: translate(var(--stem), -50%);
+  transform: translate(0, -50%);
   padding: 6px 11px 7px 10px;
   white-space: nowrap;
   text-align: left;
@@ -2000,42 +1999,33 @@ button:disabled {
     background var(--m-out) var(--ease),
     color var(--m-out) var(--ease);
 }
-.lb-scene-label::before,
-.lb-scene-label::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  pointer-events: none;
-}
-.lb-scene-label::before {
-  right: 100%;
-  width: var(--stem);
-  height: 1px;
-  margin-right: 1px;
-  background: color-mix(in srgb, var(--ink) 60%, transparent);
-}
-.lb-scene-label::after {
-  right: calc(100% + var(--stem) - 4px);
-  width: 8px;
-  height: 8px;
-  margin-top: -4px;
-  border-radius: 50%;
-  background: var(--ink);
-  box-shadow: 0 0 0 2px var(--surface-2);
-}
 .lb-scene-label--right {
-  transform: translate(calc(-100% - var(--stem)), -50%);
+  transform: translate(-100%, -50%);
   align-items: flex-end;
   text-align: right;
 }
-.lb-scene-label--right::before {
-  right: auto;
-  left: 100%;
-  margin: 0 0 0 1px;
+.lb-callout-leader,
+.lb-callout-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
 }
-.lb-scene-label--right::after {
-  right: auto;
-  left: calc(100% + var(--stem) - 4px);
+.lb-callout-leader {
+  height: 1px;
+  margin-top: -0.5px;
+  transform-origin: 0 50%;
+  background: var(--ink);
+  /* A hairline halo in the card colour keeps the leader legible over pale clay and the dark stage alike. */
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+.lb-callout-pin {
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--surface-2);
 }
 .lb-scene-label:hover {
   border-color: var(--ink);

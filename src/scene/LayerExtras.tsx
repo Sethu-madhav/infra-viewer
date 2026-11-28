@@ -23,9 +23,9 @@ import { enableShadows } from '@/visuals/lib/shadows';
 import { makeClayMaterial } from '@/visuals/lib/materials';
 import { ClockIntegrator } from '@/visuals/lib/kit';
 import { useStore } from '@/state/store';
-import { SPINE_X } from './views';
+import { SPINE_X, VIEW_ORIGIN } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
-import { SlotLabel } from './SceneLabels';
+import { SlotLabel, useSurfacePin } from './SceneLabels';
 import { SceneHtml } from './SceneHtml';
 import {
   ADD_R,
@@ -33,6 +33,7 @@ import {
   BENCH_X,
   HERO_DECK,
   LANE_R,
+  LAYER_EYE,
   LANE_Z,
   LAYER_FRAME as F,
   PIPE_R,
@@ -50,6 +51,7 @@ import {
   layerTagSpots,
   roundedPath,
   tagText,
+  type LabelSpot,
   type TagSpot,
 } from './layerLayout';
 
@@ -387,6 +389,12 @@ function ScaffoldTag({ position, color, side, children }: { position: Vec3; colo
   );
 }
 
+/** A slot callout whose pin is resolved onto the mounted visual's surface. */
+function LayerCallout({ spot }: { spot: LabelSpot }) {
+  const pin = useSurfacePin(spot.slot, spot.aim, LAYER_EYE, VIEW_ORIGIN.layer);
+  return <SlotLabel slot={spot.slot} card={spot.card} pin={pin} align={spot.align} />;
+}
+
 /**
  * Layer plinth and runtime bench, residual highway with riding balls, connected skip branches and ⊕
  * collars, the repeated-layer frame with its service lanes, the posenc cradle, and the floating
@@ -396,6 +404,7 @@ export function LayerExtras() {
   const scene = useScene();
   const posencId = useStore((s) => s.config.slots.posenc.moduleId);
   const nLayers = useStore((s) => s.config.model.nLayers);
+  const normParams = useStore((s) => s.config.slots.norm.params);
   const holder = useRef<Group>(null);
   const built = useRef<Built | null>(null);
 
@@ -417,8 +426,8 @@ export function LayerExtras() {
   return (
     <>
       <group ref={holder} />
-      {layerLabelSpots(posencId).map((l) => (
-        <SlotLabel key={l.slot} slot={l.slot} position={l.position} align={l.align} />
+      {layerLabelSpots(posencId, normParams).map((l) => (
+        <LayerCallout key={l.slot} spot={l} />
       ))}
       {/* Passive callouts naming the scaffold itself (not clickable, clear of every slot label). */}
       {layerTagSpots().map((t) => (
