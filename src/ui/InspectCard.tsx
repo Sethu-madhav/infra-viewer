@@ -58,6 +58,18 @@ export function InspectCard({ slot }: { slot: SlotId }) {
         </button>
       </header>
 
+      {/* Adjustable first: swap, params and the kernel jump sit right under the name. */}
+      <div className="lb-inspect-controls">
+        <div className="lb-kicker lb-kicker--rule">Swap module</div>
+        <ModuleChips slot={slot} />
+        <ParamControls slot={slot} />
+        {microSlot && zoom !== 'micro' && (
+          <button type="button" className="lb-btn lb-zoom-micro" onClick={zoomMicro} title="Open the close-up kernel view for this module">
+            Open micro-kernel view <kbd>4</kbd>
+          </button>
+        )}
+      </div>
+
       <div className="lb-inspect-meta">
         <SeverityChip b={sim?.bottleneck.bySlot[slot]} />
         {mod?.meta.paperCitation && (
@@ -67,11 +79,6 @@ export function InspectCard({ slot }: { slot: SlotId }) {
         )}
       </div>
       {mod?.meta.description && <p className="lb-inspect-desc">{mod.meta.description}</p>}
-      {microSlot && zoom !== 'micro' && (
-        <button type="button" className="lb-btn lb-zoom-micro" onClick={zoomMicro} title="Open the close-up kernel view for this module">
-          Open micro-kernel view <kbd>4</kbd>
-        </button>
-      )}
       {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}
 
       {info?.visualKey && info.visualKey.length > 0 && (
@@ -129,12 +136,6 @@ export function InspectCard({ slot }: { slot: SlotId }) {
         </p>
       ))}
       {!info && <p className="lb-inspect-note lb-muted">{sim ? 'No inspect payload for this module.' : 'Simulator not ready — metrics unavailable.'}</p>}
-
-      <div className="lb-inspect-block">
-        <div className="lb-kicker lb-kicker--rule">Swap module</div>
-        <ModuleChips slot={slot} />
-      </div>
-      <ParamControls slot={slot} />
     </div>
   );
 }
