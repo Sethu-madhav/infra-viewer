@@ -106,6 +106,37 @@ function Scrubber() {
         onPointerMove={(e) => {
           if (e.buttons & 1) scrub(e.clientX);
         }}
+        onKeyDown={(e) => {
+          const st = useStore.getState();
+          const step = (dir: number) => {
+            st.setPlaying(false);
+            clock.scrubTo(clock.sides[sideRef.current].stepT + dir * (e.shiftKey ? 0.1 : 0.02));
+          };
+          switch (e.key) {
+            case 'ArrowLeft':
+              step(-1);
+              break;
+            case 'ArrowRight':
+              step(1);
+              break;
+            case 'Home':
+              st.setPlaying(false);
+              clock.scrubTo(0);
+              break;
+            case 'End':
+              st.setPlaying(false);
+              clock.scrubTo(0.999);
+              break;
+            case ' ':
+            case 'Enter':
+              st.togglePlay();
+              break;
+            default:
+              return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+        }}
       >
         {/* A thick bar in the phase colours with each phase named under its segment. */}
         <div className="lb-scrub-bar">
@@ -168,10 +199,15 @@ export function Timeline() {
   const zoom = useStore((s) => s.zoom);
   const heatmap = useStore((s) => s.heatmap);
   const toggleHeatmap = useStore((s) => s.toggleHeatmap);
+  const playing = useStore((s) => s.playing);
+  const togglePlay = useStore((s) => s.togglePlay);
 
   return (
     <footer className="lb-timeline lb-glass">
       <div className="lb-transport">
+        <button type="button" className="lb-icon-btn lb-play-btn" onClick={togglePlay} title={playing ? 'Pause (Space)' : 'Play (Space)'} aria-label={playing ? 'Pause' : 'Play'} aria-pressed={playing}>
+          <Icon name={playing ? 'pause' : 'play'} />
+        </button>
         <button type="button" className="lb-icon-btn" onClick={() => clock.reset()} title="Reset step counter" aria-label="Reset step counter">
           <Icon name="reset" />
         </button>

@@ -1,12 +1,13 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { ZoomLevel } from '@/core/types';
 import { registry } from '@/core/registry';
-import { useStore, shareUrl, currentShared, ZOOM_LEVELS, type AbMode } from '@/state/store';
+import { slotDef } from '@/core/slots';
+import { useStore, shareUrl, currentShared, goToZoom, ZOOM_LEVELS, type AbMode } from '@/state/store';
 import { useActiveSim } from '@/state/sim';
 import { PRESETS } from '@/state/presets';
 import { downloadJson, parseImported } from '@/state/url';
-import { fetchHfConfig, hfConfigToArch, hfPreset, parseHfRepoId } from '@/data/huggingface';
+import { fetchHfConfig, hfConfigToArch, hfPreset, parseHfRepoId, type HfImport } from '@/data/huggingface';
 import { fmtCount, fmtInt } from './format';
 import { Icon, LogoGlyph } from './icons';
 import { toggleGuide } from './guide';
@@ -73,30 +74,42 @@ function HfImportDialog({ onClose }: { onClose: () => void }) {
   const [manual, setManual] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<HfImport | null>(null);
+  const ctrl = useRef<AbortController | null>(null);
   const side = useStore((s) => s.activeSide);
   const addUserPreset = useStore((s) => s.addUserPreset);
   const pushToast = useStore((s) => s.pushToast);
   const repoId = parseHfRepoId(repo);
+  // Abort an in-flight Hub request when the dialog closes.
+  useEffect(() => () => ctrl.current?.abort(), []);
 
   const submit = async () => {
     if (!repoId) return;
     setBusy(true);
     setError(null);
+    ctrl.current?.abort();
+    const ac = new AbortController();
+    ctrl.current = ac;
     try {
       let raw: Record<string, unknown>;
       if (manual) {
         const parsed: unknown = JSON.parse(pasted);
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('Pasted text is not a JSON object.');
         raw = parsed as Record<string, unknown>;
-      } else raw = await fetchHfConfig(repoId, token.trim() || undefined);
+      } else raw = await fetchHfConfig(repoId, token.trim() || undefined, ac.signal);
+      if (ac.signal.aborted) return;
       const imp = hfConfigToArch(raw, repoId);
       addUserPreset(hfPreset(repoId, imp), side);
       pushToast('success', `Added "${imp.config.name}" from Hugging Face`);
-      onClose();
+      // Keep the mapping notes on screen: they say what was approximated or defaulted.
+      if (imp.notes.length > 0) setDone(imp);
+      else onClose();
     } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
       setError(e instanceof SyntaxError ? 'Pasted text is not valid JSON.' : (e as Error).message);
     } finally {
-      setBusy(false);
+      if (ctrl.current === ac) ctrl.current = null;
+      if (!ac.signal.aborted) setBusy(false);
     }
   };
   const stop = (e: KeyboardEvent) => {
@@ -104,16 +117,48 @@ function HfImportDialog({ onClose }: { onClose: () => void }) {
     if (e.key === 'Escape') onClose();
   };
 
+  if (done)
+    return (
+      <div className="lb-modal-backdrop" onClick={onClose}>
+        <div className="lb-glass lb-modal" onClick={(e) => e.stopPropagation()} onKeyDown={stop} role="dialog" aria-modal="true" aria-label={`Imported ${done.config.name}`}>
+          <header className="lb-inspect-head">
+            <div>
+              <div className="lb-kicker">Hugging Face</div>
+              <h3>Imported {done.config.name}</h3>
+            </div>
+            <button type="button" className="lb-icon-btn" onClick={onClose} aria-label="Close">
+              <Icon name="close" />
+            </button>
+          </header>
+          <div className="lb-inspect-block">
+            <div className="lb-kicker lb-kicker--rule">Approximations &amp; sized defaults</div>
+            <ul className="lb-import-notes">
+              {done.notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          </div>
+          <div className="lb-modal-actions">
+            <button type="button" className="lb-btn lb-btn--primary" autoFocus onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   return (
     <div className="lb-modal-backdrop" onClick={onClose}>
       <form
         className="lb-glass lb-modal"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={stop}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
         role="dialog"
+        aria-modal="true"
         aria-label="Add model from Hugging Face"
       >
         <header className="lb-inspect-head">
@@ -224,17 +269,22 @@ const ZOOM_NAV: Record<ZoomLevel, { label: string; long: string }> = {
  */
 function ZoomNav() {
   const zoom = useStore((s) => s.zoom);
-  const setZoom = useStore((s) => s.setZoom);
   const nLayers = useStore((s) => s.configs[s.activeSide].model.nLayers);
-  const kernel = useStore((s) => s.configs[s.activeSide].slots.kernel);
+  const microSlot = useStore((s) => s.microSlot);
+  const micro = useStore((s) => s.configs[s.activeSide].slots[s.microSlot]);
   const sim = useActiveSim();
-  const version = kernel.params.version;
-  const kernelName = typeof version === 'string' && version !== 'auto' ? version.toUpperCase() : (registry.get(kernel.moduleId)?.meta.shortName ?? kernel.moduleId);
+  // The close-up's subject: the FlashAttention generation when pinned, else the module's short name.
+  const version = micro.params.version;
+  const microName =
+    microSlot === 'kernel' && micro.moduleId === 'flash-attention' && typeof version === 'string' && version !== 'auto'
+      ? version.toUpperCase()
+      : (registry.get(micro.moduleId)?.meta.shortName ?? micro.moduleId);
+  const tpu = sim?.context.cluster.accelerator.vendor === 'Google';
   const sup: Record<ZoomLevel, { v: string; what: string }> = {
-    cluster: { v: sim ? fmtInt(sim.context.cluster.gpuCount) : '—', what: 'GPUs' },
+    cluster: { v: sim ? fmtInt(sim.context.cluster.gpuCount) : '—', what: tpu ? 'TPU chips' : 'GPUs' },
     stack: { v: String(nLayers), what: 'layers' },
     layer: { v: sim ? fmtCount(sim.params.perLayer) : '—', what: 'parameters per layer' },
-    micro: { v: kernelName, what: 'attention kernel' },
+    micro: { v: microName, what: slotDef(microSlot).label.toLowerCase() },
   };
   return (
     <nav className="lb-zoomnav" aria-label="Zoom level">
@@ -244,7 +294,7 @@ function ZoomNav() {
           aria-current={zoom === z ? 'true' : undefined}
           key={z}
           className={zoom === z ? 'is-on' : ''}
-          onClick={() => setZoom(z)}
+          onClick={() => goToZoom(z)}
           title={`${ZOOM_NAV[z].long} (${i + 1})`}
           aria-label={`${ZOOM_NAV[z].long}, ${sup[z].v} ${sup[z].what}`}
           aria-keyshortcuts={String(i + 1)}
@@ -285,7 +335,17 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="lb-modal-backdrop" onClick={onClose}>
-      <div className="lb-glass lb-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Import configuration">
+      <div
+        className="lb-glass lb-modal"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation(); // keep typed characters out of the global shortcuts
+          if (e.key === 'Escape') onClose();
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Import configuration"
+      >
         <header className="lb-inspect-head">
           <div>
             <div className="lb-kicker">Configuration</div>
@@ -296,7 +356,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
           </button>
         </header>
         <p className="lb-muted">Paste exported JSON, a single ArchConfig, or a share link.</p>
-        <textarea className="lb-textarea" value={text} onChange={(e) => setText(e.target.value)} placeholder='{"a": {...}, "b": {...}}' rows={9} onKeyDown={(e) => e.stopPropagation()} />
+        <textarea className="lb-textarea" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder='{"a": {...}, "b": {...}}' rows={9} />
         <div className="lb-modal-actions">
           <input
             ref={fileRef}
@@ -354,6 +414,9 @@ export function TopBar() {
       <ZoomNav />
       <div className="lb-topbar-mid">
         <PresetPicker onAddHf={() => setAddingHf(true)} />
+        <button type="button" className="lb-btn" onClick={() => setAddingHf(true)} title="Import model config.json from Hugging Face Hub">
+          + HF
+        </button>
         <AbControls />
       </div>
       <div className="lb-topbar-right">

@@ -1,9 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AtomicModule, NumberParamDef, ParamDef, ParamValue, SlotBottleneck, SlotId } from '@/core/types';
+import { carryOverParams } from '@/core/defineModule';
 import { registry } from '@/core/registry';
 import { acceleratorById } from '@/data/registries/accelerators';
 import { THEME } from '@/visuals/theme';
 import { useStore, type Side } from '@/state/store';
+import { useSim } from '@/state/sim';
 import { fmtParamValue, fmtPct } from './format';
 
 /* ───────────────────────── Number slider (linear / log / pow2) ───────────────────────── */
@@ -36,6 +38,25 @@ function sliderBounds(def: NumberParamDef): { min: number; max: number; step: nu
   return { min: def.min, max: def.max, step: def.step ?? (def.type === 'int' ? 1 : (def.max - def.min) / 200) };
 }
 
+const BINARY: Record<string, number> = { ki: 1024, mi: 1024 ** 2, gi: 1024 ** 3, ti: 1024 ** 4 };
+const SHORT_EXP: Record<string, number> = { k: 1, m: 2, b: 3, g: 3, t: 4 };
+
+/**
+ * Parse a typed number with shorthand: commas / spaces / underscores are ignored, `Ki Mi Gi Ti` are
+ * binary, and `k m b|g t` are powers of 1024 on a pow2 slider ("8k" context → 8192) and powers of
+ * 1000 otherwise ("15T" tokens → 1.5e13, "128k" vocab → 128000). Returns NaN when unparseable.
+ */
+export function parseShorthandNumber(raw: string, scale?: NumberParamDef['scale']): number {
+  const t = raw.replace(/[,\s_]/g, '').toLowerCase();
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(ki|mi|gi|ti|k|m|b|g|t)?$/.exec(t);
+  if (!m) return NaN;
+  const n = Number(m[1]);
+  const suf = m[2];
+  if (!suf) return n;
+  if (suf in BINARY) return n * BINARY[suf]!;
+  return n * (scale === 'pow2' ? 1024 : 1000) ** SHORT_EXP[suf]!;
+}
+
 export function NumberSlider({
   def,
   value,
@@ -57,7 +78,7 @@ export function NumberSlider({
   }, [value, editing]);
   const commit = () => {
     setEditing(false);
-    const n = Number(draft);
+    const n = parseShorthandNumber(draft, def.scale);
     if (Number.isFinite(n)) {
       let v = Math.min(def.max, Math.max(def.min, n));
       if (def.type === 'int') v = Math.round(v);
@@ -179,10 +200,31 @@ export function ParamControls({ side, slot }: { side: Side; slot: SlotId }) {
 
 /* ───────────────────────── Module chips & severity ───────────────────────── */
 
+type ChipStatus = { severity: 'error' | 'warning'; message: string };
+
 export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
   const current = useStore((s) => s.configs[side].slots[slot].moduleId);
+  const params = useStore((s) => s.configs[side].slots[slot].params);
   const setModule = useStore((s) => s.setModule);
+  const sim = useSim(side);
   const mods = registry.forSlot(slot);
+  // Would each option be compatible with the rest of this config? Run its compatibility check
+  // against the live context with the params it would inherit on a swap.
+  const status = useMemo(() => {
+    const out = new Map<string, ChipStatus>();
+    if (!sim) return out;
+    for (const m of registry.forSlot(slot)) {
+      if (!m.compatibility) continue;
+      try {
+        const issues = m.compatibility(sim.context, carryOverParams(m.schema, params));
+        const hit = issues.find((i) => i.severity === 'error') ?? issues.find((i) => i.severity === 'warning');
+        if (hit) out.set(m.meta.id, { severity: hit.severity as ChipStatus['severity'], message: hit.message });
+      } catch {
+        // A check that can't run against this context says nothing.
+      }
+    }
+    return out;
+  }, [sim, slot, params]);
   if (mods.length === 0) return <div className="lb-empty">No modules registered yet</div>;
   if (slot === 'hardware') {
     // Group accelerators by vendor (NVIDIA / AMD / Google) to keep the long list scannable.
@@ -196,7 +238,7 @@ export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
         {[...groups].map(([vendor, list]) => (
           <div key={vendor} className="lb-chip-group">
             <span className="lb-chip-vendor">{vendor}</span>
-            <Chips mods={list} current={current} onPick={(id) => setModule(side, slot, id)} />
+            <Chips mods={list} current={current} status={status} onPick={(id) => setModule(side, slot, id)} />
           </div>
         ))}
       </div>
@@ -204,23 +246,36 @@ export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
   }
   return (
     <div className="lb-chips" role="radiogroup">
-      <Chips mods={mods} current={current} onPick={(id) => setModule(side, slot, id)} inline />
+      <Chips mods={mods} current={current} status={status} onPick={(id) => setModule(side, slot, id)} inline />
     </div>
   );
 }
 
-function Chips({ mods, current, onPick, inline = false }: { mods: readonly AtomicModule[]; current: string; onPick: (id: string) => void; inline?: boolean }) {
+function Chips({
+  mods,
+  current,
+  status,
+  onPick,
+  inline = false,
+}: {
+  mods: readonly AtomicModule[];
+  current: string;
+  status: Map<string, ChipStatus>;
+  onPick: (id: string) => void;
+  inline?: boolean;
+}) {
   const chips = mods.map((m) => {
     const on = m.meta.id === current;
+    const st = status.get(m.meta.id);
     return (
       <button
         type="button"
         role="radio"
         aria-checked={on}
         key={m.meta.id}
-        className={`lb-chip ${on ? 'is-on' : ''}`}
+        className={`lb-chip ${on ? 'is-on' : ''} ${st ? (st.severity === 'error' ? 'has-error' : 'has-warn') : ''}`}
         style={{ ['--c' as string]: m.meta.color }}
-        title={`${m.meta.name} — ${m.meta.description}`}
+        title={`${m.meta.name} — ${m.meta.description}${st ? `\n⚠ ${st.message}` : ''}`}
         onClick={() => onPick(m.meta.id)}
       >
         {m.meta.shortName}
@@ -255,6 +310,7 @@ export function Section({
   children,
   defaultOpen = true,
   forceOpen = false,
+  openWhen = false,
 }: {
   title: ReactNode;
   right?: ReactNode;
@@ -262,8 +318,13 @@ export function Section({
   defaultOpen?: boolean;
   /** Show the body regardless of the user's toggle (e.g. while a search matches inside). */
   forceOpen?: boolean;
+  /** Open the section whenever this turns true (the user can still collapse it afterwards). */
+  openWhen?: boolean;
 }) {
   const [userOpen, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (openWhen) setOpen(true);
+  }, [openWhen]);
   const open = forceOpen || userOpen;
   return (
     <section className="lb-section">

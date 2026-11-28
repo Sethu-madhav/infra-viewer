@@ -3,7 +3,7 @@ import type { SimulationResult } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { peakTflopsFor } from '@/engine';
 import { useStore } from '@/state/store';
-import { useActiveSim, getSimError } from '@/state/sim';
+import { useActiveSim, useSim, getSimError } from '@/state/sim';
 import { clock } from '@/state/clock';
 import { CommBreakdown, Roofline, StepBar, VramBar } from './charts';
 import { Section } from './controls';
@@ -98,7 +98,9 @@ function MfuTile({ sim }: { sim: SimulationResult }) {
   );
 }
 
-function Body({ sim }: { sim: SimulationResult }) {
+function Body({ sim, peer, side }: { sim: SimulationResult; peer: SimulationResult | null; side: 'a' | 'b' }) {
+  const focusSlot = useStore((s) => s.focusSlot);
+  const cmp = { compareSim: peer, activeLabel: side.toUpperCase(), compareLabel: side === 'a' ? 'B' : 'A' };
   const mem = sim.memory;
   const kv = sim.kvCache;
   return (
@@ -150,15 +152,15 @@ function Body({ sim }: { sim: SimulationResult }) {
           </span>
         }
       >
-        <VramBar sim={sim} />
+        <VramBar sim={sim} {...cmp} />
       </Section>
 
       <Section title="Step time breakdown" right={<span className="lb-mono lb-muted">{fmtSeconds(sim.timing.stepTimeS)}</span>}>
-        <StepBar sim={sim} />
+        <StepBar sim={sim} {...cmp} />
       </Section>
 
       <Section title="Roofline" right={<span className="lb-mono lb-muted">{fmtTflops(sim.roofline.peakTflops)} · {sim.roofline.hbmTBs} TB/s</span>}>
-        <Roofline sim={sim} />
+        <Roofline sim={sim} {...cmp} onSelectSlot={focusSlot} />
       </Section>
 
       <Section title="Communication" right={<span className="lb-mono lb-muted">exposed {fmtSeconds(sim.comm.totalExposedS)}</span>}>
@@ -200,6 +202,7 @@ export function TelemetryDrawer() {
   const sim = useActiveSim();
   const side = useStore((s) => s.activeSide);
   const abMode = useStore((s) => s.abMode);
+  const peerSim = useSim(side === 'a' ? 'b' : 'a');
   const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
   const dominant = sim?.bottleneck.dominant;
   return (
@@ -223,7 +226,7 @@ export function TelemetryDrawer() {
       </header>
       <div className="lb-panel-scroll">
         {sim ? (
-          <Body sim={sim} />
+          <Body sim={sim} peer={abMode !== 'off' ? peerSim : null} side={side} />
         ) : (
           <div className="lb-empty-state">
             <p>Simulator not available yet.</p>
