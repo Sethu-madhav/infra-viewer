@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { recomputeStats } from '../_shared/recompute';
 import { createVisual } from './recompute-full.visual';
+import { recomputeKey } from '@/visuals/visualKeys';
 
 /**
  * Full (layer-wise) checkpointing: only each checkpointed layer's input [b, s, d] is kept; the whole
@@ -26,7 +27,7 @@ export default defineModule({
   computeMetrics: (_ctx, p) => ({ recompute: { mode: 'full', extraForwardFraction: p.checkpointedPct / 100 } }),
   compatibility: (_ctx, p) =>
     p.checkpointedPct === 0 ? [{ severity: 'info' as const, message: '0% checkpointed is equivalent to no recomputation' }] : [],
-  inspect: (p, _ctx, r) => ({
+  inspect: (p, ctx, r) => ({
     tensorIO: [{ label: 'Saved / checkpointed layer', shape: '[b, s, d]  (layer input only)' }],
     equations: [
       `M_act = f·(2·s·b·h·L) + (1−f)·M_none (+ one layer's working set if f > 0),   f = ${(p.checkpointedPct / 100).toFixed(2)}`,
@@ -34,6 +35,7 @@ export default defineModule({
     ],
     notes: ['Paper: Chen et al. show √L memory with segment checkpointing; LLM stacks checkpoint every layer.'],
     stats: recomputeStats(r),
+    visualKey: recomputeKey('full', p, ctx),
   }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

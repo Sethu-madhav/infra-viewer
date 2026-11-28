@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { THEME } from '@/visuals/theme';
 import { MICRO_SLOTS, SPEEDS, useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
@@ -9,6 +9,7 @@ import { fmtInt, fmtSeconds } from './format';
 import { Appearance } from './Appearance';
 import { Icon } from './icons';
 import { tone } from './theme';
+import { phaseNarration } from './narration';
 
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
@@ -23,6 +24,17 @@ function Scrubber() {
   const stepRef = useRef<HTMLSpanElement>(null);
   const phaseRef = useRef<HTMLSpanElement>(null);
   const phaseDotRef = useRef<HTMLSpanElement>(null);
+  const narrationRef = useRef<HTMLSpanElement>(null);
+  const zoom = useStore((s) => s.zoom);
+  const microSlot = useStore((s) => s.microSlot);
+  const config = useStore((s) => s.configs[activeSide]);
+  // The four phase lines are built once per config / zoom; the RAF loop only swaps text.
+  const narration = useMemo(
+    () => Object.fromEntries(PHASES.map((p) => [p, phaseNarration(p, zoom, microSlot, config, sim)])) as Record<(typeof PHASES)[number], string>,
+    [zoom, microSlot, config, sim],
+  );
+  const narrationTable = useRef(narration);
+  narrationTable.current = narration;
   const sideRef = useRef(activeSide);
   sideRef.current = activeSide;
   const showB = abMode !== 'off';
@@ -54,6 +66,12 @@ function Scrubber() {
       if (dot && dot.dataset.phase !== out.phase) {
         dot.dataset.phase = out.phase;
         dot.style.setProperty('--c', THEME.phase[out.phase]);
+      }
+      const say = narrationRef.current;
+      const line = narrationTable.current[out.phase];
+      if (say && say.textContent !== line) {
+        say.textContent = line;
+        say.title = line;
       }
       raf = requestAnimationFrame(loop);
     };
@@ -119,6 +137,7 @@ function Scrubber() {
           </span>
           <span className="lb-muted lb-mono lb-hide-sm">{sim ? `${fmtSeconds(sim.timing.stepTimeS)} / step` : 'sim pending'}</span>
         </div>
+        <span ref={narrationRef} className="lb-phase-narration lb-hide-md" aria-live="off" />
       </div>
     </>
   );

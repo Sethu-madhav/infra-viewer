@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { recomputeStats } from '../_shared/recompute';
 import { createVisual } from './recompute-none.visual';
+import { recomputeKey } from '@/visuals/visualKeys';
 
 /** No activation checkpointing: every intermediate is kept for backward (fastest, most memory). */
 export default defineModule({
@@ -22,11 +23,12 @@ export default defineModule({
     !ctx.kernel.fusedAttention && ctx.training.seqLen >= 8192
       ? [{ severity: 'warning' as const, message: 'Eager attention without recompute stores O(s²) softmax probabilities per layer' }]
       : [],
-  inspect: (_p, _ctx, r) => ({
+  inspect: (p, ctx, r) => ({
     tensorIO: [{ label: 'Saved / layer', shape: '[b, s, d]·34 + 5·a·s²·b bytes (eager)  (Korthikanti eq. 1)' }],
     equations: ['M_act = s·b·h·L·(34 + 5·a·s/h) / t   bytes  (no SP, eager attention)', 'HFU = MFU  (no recomputed FLOPs)'],
     notes: ['With FlashAttention the 5as/h term disappears: the kernel recomputes S on the fly in SRAM.'],
     stats: recomputeStats(r),
+    visualKey: recomputeKey('none', p, ctx),
   }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

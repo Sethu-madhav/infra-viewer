@@ -3,6 +3,7 @@ import type { Issue } from '@/core/types';
 import { peakTflopsFor, resolveDtype, supportsDtype } from '@/engine/hardware';
 import { precisionInspect } from '../_shared/precision';
 import { createVisual } from './nvfp4.visual';
+import { precisionKey } from '@/visuals/visualKeys';
 
 /**
  * NVFP4 training: E2M1 values with an FP8 (E4M3) scale per 16-element block plus a per-tensor FP32 scale.
@@ -50,12 +51,14 @@ export default defineModule({
       out.push({ severity: 'error', message: `${acc.name} has no FP4 tensor cores — NVFP4 needs Blackwell-class (or MXFP4 on CDNA 4); falls back to ${resolveDtype(acc, 'fp4').toUpperCase()}` });
     return out;
   },
-  inspect: (p, ctx, r) =>
-    precisionInspect(r.context.numerics, ctx, r, [
+  inspect: (p, ctx, r) => ({
+    ...precisionInspect(r.context.numerics, ctx, r, [
       'E2M1 values ∈ {0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6}',
       'x = s_tensor(FP32) · s_block(E4M3, 16 elems) · q(E2M1)',
       p.hadamard ? 'Wgrad inputs: X′ = X·H_16 (random Hadamard) to spread outliers' : 'No Hadamard transform',
       `relative eff = 1 / ((1−b)/e₄ + b·peak₄/peak₁₆),  e₄ = 0.82 − Hadamard − SR,  b = ${p.bf16LayerPct}%`,
     ], ['NVIDIA trained a 12B model on 10T tokens in NVFP4 matching FP8 loss, keeping ~15% of layers (the final ones) in BF16.']),
+    visualKey: precisionKey('nvfp4', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

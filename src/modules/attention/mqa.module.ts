@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { attentionMetrics, attentionStats, groupedShape, modelShapeIssues } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './mqa.visual';
+import { groupedAttentionKey } from '@/visuals/visualKeys';
 
 /** Multi-query attention: all query heads share a single K/V head. */
 export default defineModule({
@@ -22,7 +23,7 @@ export default defineModule({
     ...modelShapeIssues(ctx),
     ...(ctx.parallel.tp > 1 ? [{ severity: 'info' as const, message: `MQA with TP=${ctx.parallel.tp}: the single KV head is replicated on every TP rank` }] : []),
   ],
-  inspect: (_p, ctx, r) => {
+  inspect: (p, ctx, r) => {
     const { dModel: d, nHeads: h, headDim: hd } = ctx.model;
     return {
       tensorIO: [
@@ -32,6 +33,7 @@ export default defineModule({
       equations: ['headᵢ = softmax(QᵢKᵀ / √d_h)·V   (single K, V)', `KV cache / token / layer = 2·d_h = ${2 * hd}   (= MHA / ${h})`],
       notes: ['Equivalent to GQA with n_kv = 1.'],
       stats: attentionStats(r),
+      visualKey: groupedAttentionKey('mqa', p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

@@ -2,6 +2,7 @@ import { defineModule } from '@/core/defineModule';
 import type { ExtendedContribution } from '@/engine/extensions';
 import { fmtBytes, fmtCount, fmtPct } from '@/engine/format';
 import { createMicroVisual, createVisual } from './embedding.visual';
+import { embeddingKey } from '@/visuals/visualKeys';
 
 /**
  * Token embedding E ∈ ℝ^{V×d} and LM head W_out ∈ ℝ^{d×V} (shared when tied).
@@ -59,6 +60,7 @@ export default defineModule({
         { label: 'Share of total', value: fmtPct(r.params.embedding / Math.max(1, r.params.total)) },
         { label: 'Logits / micro-batch', value: fmtBytes((4 * p.vocabSize * ctx.training.microBatchSeqs * ctx.training.seqLen) / ctx.parallel.tp) },
       ],
+      visualKey: embeddingKey(p),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

@@ -2,6 +2,7 @@ import { defineModule } from '@/core/defineModule';
 import type { Issue, SimContext } from '@/core/types';
 import { attentionMetrics, attentionStats, type AttentionShape } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './mla.visual';
+import { mlaKey } from '@/visuals/visualKeys';
 
 interface MlaParams {
   kvLoraRank: number;
@@ -88,6 +89,7 @@ export default defineModule({
       ],
       notes: ['Attention core runs with d_qk = nope + rope and d_v = v head dims (DeepSeek-V3: 192 / 128).'],
       stats: attentionStats(r),
+      visualKey: mlaKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

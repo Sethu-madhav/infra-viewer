@@ -51,7 +51,7 @@
  * which is why the whole set is re-declared (not inherited) where --ink changes.
  */
 :root,
-.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='dark'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
   --bg: #161c1a;
   --bg-deep: #0f1312;
   --surface: #161c1a;
@@ -81,7 +81,7 @@
 }
 
 :root[data-theme='light'],
-.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
+.lb-viewports[data-stage='light'] :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini, .lb-leader) {
   --bg: #f0f0ee;
   --bg-deep: #e6e6e2;
   --surface: #f0f0ee;
@@ -115,7 +115,7 @@
   color-scheme: light;
 }
 
-.lb-viewports :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini) {
+.lb-viewports :is(.lb-scene-label, .lb-caption, .lb-stage-label, .lb-scaffold-tag, .lb-tooltip, .lb-ghost-note, .lb-viewport-badge, .lb-legend-mini) {
   color: var(--ink);
 }
 
@@ -198,6 +198,7 @@ button:disabled {
 .lb-sev i,
 .lb-traffic-legend span::before,
 .lb-stage-label::before,
+.lb-scaffold-tag::before,
 .lb-side-btn::before,
 .lb-swatch::before,
 .lb-ghost-note::before,
@@ -1408,6 +1409,16 @@ button:disabled {
   font-weight: 500;
   color: var(--ink);
 }
+.lb-phase-narration {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+.lb-phase-narration:empty {
+  display: none;
+}
 .lb-timeline-right {
   display: flex;
   align-items: center;
@@ -1904,6 +1915,7 @@ button:disabled {
 .lb-caption,
 .lb-tooltip,
 .lb-stage-label,
+.lb-scaffold-tag,
 .lb-legend-mini,
 .lb-viewport-badge,
 .lb-ghost-note {
@@ -2013,6 +2025,47 @@ button:disabled {
   width: 14px;
   height: 1px;
   background: color-mix(in srgb, var(--ink) 60%, transparent);
+}
+/* Passive scaffold callout in the layer view (residual stream, residual add, policy dais). */
+.lb-scaffold-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transform: translate(-100%, -50%);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--ink-2);
+  padding: 3px 8px;
+}
+.lb-scaffold-tag--center {
+  transform: translate(-50%, -50%);
+}
+.lb-scaffold-tag::before {
+  width: 7px;
+  height: 7px;
+}
+/* Up to four "reading this visual" chips under the micro-kernel caption. */
+.lb-micro-key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  max-width: 460px;
+  margin: 4px auto 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: normal;
+}
+.lb-micro-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.lb-micro-key .lb-dot {
+  width: 7px;
+  height: 7px;
 }
 .lb-legend-mini {
   display: flex;
@@ -2282,6 +2335,31 @@ button:disabled {
   flex: 1;
   height: 1px;
   background: var(--line);
+}
+/* "Reading this 3D visual": one clay dot per part, in the part's real colour. */
+.lb-visual-key {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.lb-visual-key li {
+  display: block;
+  padding-left: 15px;
+  text-indent: -15px;
+}
+.lb-visual-key .lb-dot {
+  margin-right: 7px;
+  vertical-align: -0.5px;
+}
+.lb-visual-key b {
+  font-weight: 600;
+  color: var(--ink);
 }
 .lb-io {
   width: 100%;

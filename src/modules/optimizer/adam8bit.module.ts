@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { optimizerInspect } from '../_shared/optimizer';
 import { createVisual } from './adam8bit.visual';
+import { optimizerKey } from '@/visuals/visualKeys';
 
 /** 8-bit Adam: block-wise dynamic quantisation of both moments (1 B each + an FP32 absmax per block). */
 export default defineModule({
@@ -23,10 +24,12 @@ export default defineModule({
     const sb = 2 + (2 * 4) / p.blockSize;
     return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 24, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
   },
-  inspect: (p, _ctx, r) =>
-    optimizerInspect(r, [{ label: 'State', shape: `m, v ∈ int8^Ψ + absmax ∈ ℝ^(Ψ/${p.blockSize}) × 2` }], [
+  inspect: (p, ctx, r) => ({
+    ...optimizerInspect(r, [{ label: 'State', shape: `m, v ∈ int8^Ψ + absmax ∈ ℝ^(Ψ/${p.blockSize}) × 2` }], [
       'q = argmin_j |Qⱼ − x / absmax(block)|   (dynamic tree quantisation)',
       'x̃ = Q[q]·absmax(block)   → dequantise, update in FP32, requantise',
     ], ['Stable-embedding layer recommended for the token embedding.']),
+    visualKey: optimizerKey('adam8bit', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

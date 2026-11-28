@@ -3,6 +3,7 @@ import type { Issue } from '@/core/types';
 import { hasMicroscaling, supportsDtype } from '@/engine/hardware';
 import { precisionInspect } from '../_shared/precision';
 import { createVisual } from './fp8.visual';
+import { precisionKey } from '@/visuals/visualKeys';
 
 /**
  * FP8 (E4M3 fwd / E5M2 grads) GEMMs with BF16 storage and FP32 master weights.
@@ -63,11 +64,13 @@ export default defineModule({
     else if (p.recipe === 'mxfp8' && !hasMicroscaling(acc.family)) out.push({ severity: 'warning', message: 'MXFP8 block scaling is native only on Blackwell-class GPUs and CDNA 4; emulated on this device' });
     return out;
   },
-  inspect: (p, ctx, r) =>
-    precisionInspect(r.context.numerics, ctx, r, [
+  inspect: (p, ctx, r) => ({
+    ...precisionInspect(r.context.numerics, ctx, r, [
       'E4M3: 1·4·3 bits, max 448 (fwd)   E5M2: 1·5·2 bits, max 57344 (grads)',
       p.recipe === 'blockwise' ? 'x̂ = round(x / s_b),  s_b = amax(block)/448,  block = 1×128 (act) | 128×128 (w)' : 'x̂ = round(x / s),  s = amax_history / 448',
       'Y = (Ŝ_x·Ŝ_w)·(X̂ ⊗ Ŵ) accumulated in FP32',
     ], ['DeepSeek-V3 trained 671B in FP8 with fine-grained scaling and promoted FP32 accumulation every 128 elements.']),
+    visualKey: precisionKey('fp8', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

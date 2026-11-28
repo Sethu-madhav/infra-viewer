@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
 import { createMicroVisual, createVisual } from './dyt.visual';
+import { normKey } from '@/visuals/visualKeys';
 
 /** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
 export default defineModule({
@@ -25,7 +26,7 @@ export default defineModule({
   compatibility: (ctx, p) => normIssues(ctx, p),
   inspect: (p, ctx, r) => {
     const info = normInspect('DyT', 'y = γ ⊙ tanh(α·x) + β', p, ctx, r);
-    return { ...info, equations: [...info.equations, `α = ${p.alpha.toFixed(1)}   (init; one learnable scalar per layer)`] };
+    return { ...info, equations: [...info.equations, `α = ${p.alpha.toFixed(1)}   (init; one learnable scalar per layer)`], visualKey: normKey('dyt', p) };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
   createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),

@@ -3,6 +3,7 @@ import { defineModule } from '@/core/defineModule';
 import { FABRICS } from '@/data/registries/fabrics';
 import { fmtBytes, fmtTime } from '@/engine/format';
 import { createVisual } from './fabric.visual';
+import { fabricKey } from '@/visuals/visualKeys';
 
 const LOOK: Record<string, { short: string; color: string }> = {
   'ib-ndr': { short: 'NDR', color: '#f59e0b' },
@@ -59,6 +60,7 @@ function makeFabric(spec: FabricSpec, i: number): AtomicModule {
         { label: 'PP traffic / GPU / step', value: fmtBytes(r.comm.pp.bytesPerStep) },
         { label: 'Exposed comm / step', value: fmtTime(r.comm.totalExposedS) },
       ],
+      visualKey: fabricKey(spec, p, ctx),
     }),
     createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx, spec),
   });

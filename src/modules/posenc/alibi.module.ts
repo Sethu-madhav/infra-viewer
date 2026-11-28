@@ -1,5 +1,6 @@
 import { defineModule } from '@/core/defineModule';
 import { createMicroVisual, createVisual } from './alibi.visual';
+import { alibiKey } from '@/visuals/visualKeys';
 
 /** ALiBi: add −m_h·|i − j| to attention logits, head slopes m_h = 2^(−8h/n_h). No parameters. */
 export default defineModule({
@@ -37,6 +38,7 @@ export default defineModule({
         { label: 'Slope head 1', value: slope(1).toExponential(2) },
         { label: `Slope head ${h}`, value: slope(h).toExponential(2) },
       ],
+      visualKey: alibiKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
