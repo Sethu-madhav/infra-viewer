@@ -20,7 +20,12 @@ export type IconName =
   | 'unlock'
   | 'sun'
   | 'moon'
-  | 'help';
+  | 'help'
+  | 'grid'
+  | 'plus'
+  | 'check'
+  | 'trash'
+  | 'pencil';
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
@@ -73,6 +78,11 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       {name === 'reset' && <path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5" />}
       {name === 'search' && <path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />}
       {name === 'lock' && <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3" />}
+      {name === 'grid' && <path d="M4 4h6.5v6.5H4zm9.5 0H20v6.5h-6.5zM4 13.5h6.5V20H4zm9.5 0H20V20h-6.5z" />}
+      {name === 'plus' && <path d="M12 5v14M5 12h14" />}
+      {name === 'check' && <path d="M5 12.5l4.5 4.5L19 7.5" />}
+      {name === 'trash' && <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.5 11v5.5m3-5.5v5.5" />}
+      {name === 'pencil' && <path d="M15.5 4.5l4 4L9 19H5v-4zM13 7l4 4" />}
       {name === 'unlock' && <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2" />}
     </svg>
   );

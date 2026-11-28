@@ -11,6 +11,8 @@ import { Stage } from './Stage';
 import { CameraDirector, CameraRig, cam } from './CameraRig';
 import { ArchScene } from './ArchScene';
 import { InspectPopover } from './InspectPopover';
+import { LibraryScene } from './LibraryScene';
+import { useLibrary } from '@/state/library';
 
 /**
  * Post chain, linear in → display out. The renderer itself does no tone mapping (NoToneMapping);
@@ -50,9 +52,10 @@ interface Props {
   quality: 'high' | 'low';
 }
 
-/** WebGL canvas: stage, camera rig, architecture scene, inspect popover, post FX. */
+/** WebGL canvas: stage, camera rig, the architecture scene (or the module library), inspect popover, post FX. */
 export function SceneCanvas({ quality }: Props) {
   const select = useStore((s) => s.select);
+  const library = useLibrary((s) => s.open);
   const tone = useStageTone();
   // Adaptive resolution (drei PerformanceMonitor): drop to 1× when the measured frame rate declines,
   // restore when it recovers. Driven through the `dpr` prop, since the Canvas re-applies it on render.
@@ -73,9 +76,15 @@ export function SceneCanvas({ quality }: Props) {
       <PerformanceMonitor onDecline={() => setDegraded(true)} onIncline={() => setDegraded(false)} flipflops={3} onFallback={() => setDegraded(true)} />
       <Stage quality={quality} tone={tone} />
       <CameraRig />
-      <CameraDirector />
-      <ArchScene quality={quality} />
-      <InspectPopover />
+      {library ? (
+        <LibraryScene quality={quality} />
+      ) : (
+        <>
+          <CameraDirector />
+          <ArchScene quality={quality} />
+          <InspectPopover />
+        </>
+      )}
       <Effects quality={quality} tone={tone} />
     </Canvas>
   );

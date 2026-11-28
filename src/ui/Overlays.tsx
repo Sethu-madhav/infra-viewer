@@ -54,6 +54,7 @@ export function ChapterStatus() {
 const MORE_KEYS: { key: string; label: string }[] = [
   { key: 'Space', label: 'Play / pause' },
   { key: 'H', label: 'Bottleneck heatmap' },
+  { key: 'L', label: 'Module library' },
   { key: 'Esc', label: 'Reframe the view' },
 ];
 
