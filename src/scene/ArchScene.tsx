@@ -1,14 +1,15 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import type { FrameState, SlotBottleneck } from '@/core/types';
 import { SLOTS } from '@/core/slots';
 import { THEME } from '@/visuals/theme';
-import { useStore, type Side } from '@/state/store';
+import { SPEED_SCALE, useStore, type Side } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { clock } from '@/state/clock';
+import { useStageTone } from '@/ui/stage';
 import { SceneContext, type SceneRuntime } from './sceneContext';
 import { SlotVisual } from './SlotVisual';
-import { GHOST_OFFSET, VIEW_ORIGIN } from './views';
+import { GHOST_OFFSET, slotDepsKey, VIEW_ORIGIN } from './views';
 import { StackTower } from './StackTower';
 import { LayerExtras } from './LayerExtras';
 import { ClusterTraffic } from './ClusterTraffic';
@@ -38,6 +39,8 @@ function makeFrame(): FrameState {
 /** The single per-scene frame loop: advances the shared clock and drives every visual. */
 function FrameDriver({ runtime }: { runtime: SceneRuntime }) {
   const frame = useMemo(makeFrame, []);
+  const night = useRef(false);
+  night.current = useStageTone() === 'night';
   useFrame((state, dt) => {
     clock.tick(performance.now());
     const st = useStore.getState();
@@ -46,6 +49,9 @@ function FrameDriver({ runtime }: { runtime: SceneRuntime }) {
     clock.phaseInto(runtime.side, frame);
     frame.playing = st.playing;
     frame.heatmap = st.heatmap;
+    frame.speed = st.speed * SPEED_SCALE;
+    frame.stepRate = clock.stepRate(runtime.side);
+    frame.night = night.current;
     const bySlot = runtime.sim.current?.bottleneck.bySlot;
     const ghost = runtime.ghost;
     for (const e of runtime.entries) {
@@ -93,7 +99,6 @@ export function ArchScene({ side, ghost = false, quality }: Props) {
   runtime.sim.current = sim;
   runtime.config.current = config;
 
-  const dimsKey = useMemo(() => JSON.stringify(config.model), [config.model]);
   const clusterKey = useMemo(
     () => JSON.stringify([config.slots.hardware, config.slots.fabric, config.slots.parallelism]),
     [config.slots.hardware, config.slots.fabric, config.slots.parallelism],
@@ -115,7 +120,7 @@ export function ArchScene({ side, ghost = false, quality }: Props) {
     content = (
       <group position={VIEW_ORIGIN.layer as unknown as [number, number, number]}>
         {LAYER_SLOTS.map((s) => (
-          <SlotVisual key={s.id} slot={s.id} selection={config.slots[s.id]} view="layer" position={s.layerAnchor} depsKey={dimsKey} />
+          <SlotVisual key={s.id} slot={s.id} selection={config.slots[s.id]} view="layer" position={s.layerAnchor} depsKey={slotDepsKey(s.id, config)} />
         ))}
         {!ghost && <LayerExtras />}
       </group>
@@ -123,7 +128,7 @@ export function ArchScene({ side, ghost = false, quality }: Props) {
   } else {
     content = (
       <group position={VIEW_ORIGIN.micro as unknown as [number, number, number]}>
-        <SlotVisual key={microSlot} slot={microSlot} selection={config.slots[microSlot]} view="micro" position={[0, 0, 0]} depsKey={dimsKey} />
+        <SlotVisual key={microSlot} slot={microSlot} selection={config.slots[microSlot]} view="micro" position={[0, 0, 0]} depsKey={slotDepsKey(microSlot, config)} />
         {!ghost && <MicroCaption />}
       </group>
     );

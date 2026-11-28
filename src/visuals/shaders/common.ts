@@ -13,6 +13,7 @@ uniform float uHeat;
 uniform vec3 uHeatColor;
 uniform float uBoost;
 uniform float uGhost;
+uniform float uNight;
 `;
 
 export const FX_APPLY = /* glsl */ `
@@ -23,8 +24,20 @@ vec3 fxApply(vec3 c) {
   c = mix(c, vec3(0.85, 0.60, 0.51) * max(l, 0.8), uGhost * 0.6);
   return c * uBoost;
 }
-/** Fragment alpha scaled down in ghost mode (ShaderMaterial ignores material.opacity). */
-float fxAlpha(float a) { return a * mix(1.0, 0.3, uGhost); }
+/** Fragment alpha scaled down in ghost mode (ShaderMaterial ignores material.opacity); matches GHOST_OPACITY. */
+float fxAlpha(float a) { return a * mix(1.0, 0.24, uGhost); }
+/** World-space direction of the stage's key light (matches KEY_DIR in scene/Stage.tsx). */
+const vec3 LB_KEY_DIR = vec3(-0.4640, 0.8607, 0.2096);
+/**
+ * Matte clay lighting in world space: hemisphere fill + key light, dimmed on the night stage so
+ * shader-lit parts sit with the MeshPhysical clay instead of glowing daylight-bright.
+ */
+float lbClayLight(vec3 nW) {
+  float key = max(dot(nW, LB_KEY_DIR), 0.0);
+  float hemi = mix(0.62, 1.0, nW.y * 0.5 + 0.5);
+  float night = step(0.5, uNight);
+  return hemi * mix(0.8, 0.5, night) + key * mix(0.42, 0.36, night);
+}
 vec3 hsv2rgb(vec3 c) {
   vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
   return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);

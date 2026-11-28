@@ -1,5 +1,6 @@
-import { Color, type Curve, type InstancedMesh, Matrix4, Mesh, Vector3 } from 'three';
+import { Color, type Curve, type InstancedMesh, Mesh, Vector3 } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import { isBlackwellClass, supportsFp8Attention } from '@/engine/hardware';
 import { CLAY } from '../theme';
 import { createKit, finishKit, type Anim, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
@@ -7,33 +8,65 @@ import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { arcCurve, lineCurve } from '../lib/geo';
 import { tubeBundle } from '../lib/beams';
 import { mesh } from '../lib/meshes';
-import { ballGeo, bentCurve, CREAM, fract, phasePaint, roundBoxGeo } from './clay-attn';
+import { bool, clamp, clamp01, num, str } from '../lib/params';
+import { ballGeo, bentCurve, CLAY_IDLE, CREAM, fract, phasePaint, roundBoxGeo, instanceClay, stepEase } from '../lib/clay';
 
 /**
  * Attention kernels as a pegboard: the causal L×L score matrix is a bone board with one clay tile
- * per (query block, key block). How much of the board is raised says what is materialised: Flash
- * keeps tiles nearly flat and lifts only the tile resident in SRAM, eager raises every tile (the
- * masked upper triangle too) and feeds them through thick HBM pipes.
+ * per (query block, key block); the number of tiles follows seqLen / tileSize. How much of the
+ * board is raised says what is materialised: Flash keeps tiles nearly flat and lifts only the
+ * tiles resident in SRAM, eager raises every tile (the masked upper triangle too) and feeds them
+ * through HBM pipes whose girth grows with the sequence.
  */
 
+/** Tiles per board side: log₂ of the tile count along L, kept in a readable range. */
+function boardSide(seqLen: number, tileSize: number, micro: boolean, low: boolean): number {
+  const raw = Math.round(Math.log2(Math.max(2, seqLen / tileSize)) + (micro ? 3 : 1));
+  return clamp(raw, micro ? 6 : 4, low ? 8 : micro ? 14 : 10);
+}
+
+interface Cursor {
+  row: number;
+  col: number;
+  /** 0..1 progress through the current tile. */
+  u: number;
+  /** Linear index of the tile in the causal walk. */
+  idx: number;
+  /** Whole walks of the board completed (signed with the phase flow). */
+  cycle: number;
+}
+
 /** Causal tile walk: progress → (row, col) with col ≤ row, row-major. */
-function cursorAt(n: number, progress: number): { row: number; col: number } {
+function cursorAt(n: number, progress: number, out: Cursor): Cursor {
   const total = (n * (n + 1)) / 2;
-  let idx = Math.min(total - 1, Math.floor(fract(progress) * total));
+  const cycle = Math.floor(progress);
+  const f = fract(progress) * total;
+  let idx = Math.min(total - 1, Math.floor(f));
+  out.idx = idx;
+  out.u = f - idx;
+  out.cycle = cycle;
   let row = 0;
   while (idx > row) {
     idx -= row + 1;
     row++;
   }
-  return { row, col: idx };
+  out.row = row;
+  out.col = idx;
+  return out;
 }
 
 interface TileBoard {
   tiles: InstancedMesh;
   /** (row, col) of each tile instance. */
   cells: [number, number][];
+  /** Index of (row, col) in `cells`, −1 if absent. */
+  at(r: number, c: number): number;
   /** Writes tile k at protrusion `depth` (local +z off the board face). */
   place(k: number, depth: number): void;
+  /** Centre of tile (r, c) on the board face. */
+  centre(r: number, c: number, out: Vector3): Vector3;
+  /** Tile pitch. */
+  t: number;
 }
 
 /**
@@ -45,118 +78,256 @@ function tileBoard(kit: Kit, n: number, S: number, cx: number, cy: number, cz: n
   board.position.set(cx, cy, cz);
   kit.root.add(board);
   if (foot) {
-    const f = mesh(kit, roundBoxGeo(kit, S * 0.7, 0.2, 0.8, 0.08), clayMat(kit, CLAY.bone, { roughness: 0.85 }), `${name}-foot`);
-    f.position.set(cx, cy - (S + 0.5) / 2 - 0.1, cz);
+    // Tucked half under the board so the stand stays inside the ±2.6 layer envelope.
+    const f = mesh(kit, roundBoxGeo(kit, S * 0.7, 0.16, 0.8, 0.06), clayMat(kit, CLAY.bone, { roughness: 0.85 }), `${name}-foot`);
+    f.position.set(cx, cy - (S + 0.5) / 2 - 0.02, cz);
     kit.root.add(f);
   }
   const cells: [number, number][] = [];
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (full || c <= r) cells.push([r, c]);
+  const index = new Int32Array(n * n).fill(-1);
+  for (let r = 0; r < n; r++)
+    for (let c = 0; c < n; c++)
+      if (full || c <= r) {
+        index[r * n + c] = cells.length;
+        cells.push([r, c]);
+      }
   const t = S / n;
-  const tiles = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.18), clayMat(kit, '#ffffff', { roughness: 0.75 }), cells.length, `${name}-tiles`);
+  const tiles = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.18), instanceClay(kit, { roughness: 0.75 }), cells.length, `${name}-tiles`);
   kit.root.add(tiles);
+  const centre = (r: number, c: number, out: Vector3) => out.set(cx - S / 2 + (c + 0.5) * t, cy + S / 2 - (r + 0.5) * t, cz + 0.125);
+  const p = new Vector3();
   const place = (k: number, depth: number) => {
     const [r, c] = cells[k];
-    setTRS(tiles, k, cx - S / 2 + (c + 0.5) * t, cy + S / 2 - (r + 0.5) * t, cz + 0.125 + depth / 2, 0, 0, 0, t * 0.82, t * 0.82, depth);
+    centre(r, c, p);
+    setTRS(tiles, k, p.x, p.y, p.z + depth / 2, 0, 0, 0, t * 0.82, t * 0.82, depth);
   };
-  return { tiles, cells, place };
+  const at = (r: number, c: number) => (r >= 0 && c >= 0 && r < n && c < n ? index[r * n + c] : -1);
+  return { tiles, cells, at, place, centre, t };
 }
 
-/** Navy chip with a row of small coloured cubes on its face (SRAM banks / HBM stacks). */
-function chip(kit: Kit, w: number, h: number, x: number, y: number, z: number, cubes: number, cubeColor: string, name: string): InstancedMesh {
+/** Navy chip with a row of small clay cubes on its face (SRAM banks / HBM stacks), one colour each. */
+function chip(kit: Kit, w: number, h: number, x: number, y: number, z: number, colors: Color[], name: string): { cubes: InstancedMesh; place(i: number, proud: number): void } {
   const body = mesh(kit, roundBoxGeo(kit, w, h, 0.4, 0.1), clayMat(kit, CLAY.navy, { roughness: 0.7 }), name);
   body.position.set(x, y, z);
   kit.root.add(body);
+  const n = colors.length;
   const vertical = h >= w;
-  const cs = Math.min(vertical ? w * 0.55 : h * 0.55, ((vertical ? h : w) * 0.7) / cubes);
-  const im = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.2), clayMat(kit, cubeColor, { roughness: 0.7 }), cubes, `${name}-cubes`);
-  for (let i = 0; i < cubes; i++) {
-    const o = ((i + 0.5) / cubes - 0.5) * (vertical ? h : w) * 0.8;
-    setTRS(im, i, x + (vertical ? 0 : o), y + (vertical ? -o : 0), z + 0.2 + 0.1, 0, 0, 0, cs, cs, 0.2);
+  const cs = Math.min(vertical ? w * 0.55 : h * 0.55, ((vertical ? h : w) * 0.7) / n);
+  const cubes = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.2), instanceClay(kit, { roughness: 0.7 }), n, `${name}-cubes`);
+  const place = (i: number, proud: number) => {
+    const o = ((i + 0.5) / n - 0.5) * (vertical ? h : w) * 0.8;
+    setTRS(cubes, i, x + (vertical ? 0 : o), y + (vertical ? -o : 0), z + 0.3 + proud, 0, 0, 0, cs, cs, 0.2);
+  };
+  for (let i = 0; i < n; i++) {
+    place(i, 0);
+    setColor(cubes, i, colors[i]);
   }
-  commit(im);
-  kit.root.add(im);
-  return im;
+  commit(cubes, true);
+  kit.root.add(cubes);
+  return { cubes, place };
 }
 
-/** Clay pipes with balls riding along them; `dirs[i]` = +1 rides start → end, −1 the other way. */
-function pipeTraffic(kit: Kit, curves: Curve<Vector3>[], radius: number, ballR: number, perPipe: number, colors: string[], name: string) {
-  const pipes = new Mesh(tubeBundle(kit, curves, { radius, tubular: 48, radial: 8 }), clayMat(kit, CLAY.boneLight, { roughness: 0.75 }));
-  pipes.name = `${name}-pipes`;
-  kit.root.add(pipes);
-  const n = curves.length * perPipe;
-  const balls = instanced(kit, ballGeo(kit), clayMat(kit, '#ffffff', { roughness: 0.55 }), n, `${name}-balls`);
-  for (let i = 0; i < n; i++) setColor(balls, i, colors[Math.floor(i / perPipe) % colors.length]);
+/** One clay tube mesh for a set of curves. */
+function pipes(kit: Kit, curves: Curve<Vector3>[], radius: number, color: Color | string, name: string): Mesh {
+  const m = new Mesh(tubeBundle(kit, curves, { radius, tubular: 48, radial: 8 }), clayMat(kit, color, { roughness: 0.75 }));
+  m.name = name;
+  kit.root.add(m);
+  return m;
+}
+
+/** Balls riding along curves: `perPipe[c]` balls on curve c, placed from a per-curve clock. */
+function riders(kit: Kit, curves: Curve<Vector3>[], perPipe: number[], colors: Color[], radius: number[], name: string) {
+  const offsets: number[] = [];
+  let n = 0;
+  for (const k of perPipe) {
+    offsets.push(n);
+    n += k;
+  }
+  const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), Math.max(1, n), name);
+  for (let c = 0; c < curves.length; c++) for (let k = 0; k < perPipe[c]; k++) setColor(balls, offsets[c] + k, colors[c % colors.length]);
   commit(balls, true);
   kit.root.add(balls);
   const p = new Vector3();
-  return (clock: number, dirs: number[]) => {
-    for (let c = 0; c < curves.length; c++)
-      for (let k = 0; k < perPipe; k++) {
-        const t = fract(clock * (dirs[c] ?? 1) + k / perPipe + c * 0.137);
-        curves[c].getPoint(t, p);
-        setTRS(balls, c * perPipe + k, p.x, p.y, p.z, 0, 0, 0, ballR);
+  /** `clock(c)` is in "ball slots": +1 moves every ball on curve c to its neighbour's place. */
+  return (clock: (c: number) => number) => {
+    for (let c = 0; c < curves.length; c++) {
+      const k0 = perPipe[c];
+      const cl = clock(c);
+      for (let k = 0; k < k0; k++) {
+        curves[c].getPoint(fract((cl + k) / k0), p);
+        setTRS(balls, offsets[c] + k, p.x, p.y, p.z, 0, 0, 0, radius[c]);
       }
+    }
     commit(balls);
   };
 }
 
+/** Upright SRAM-occupancy gauge: a bone track sized to one SM's 228 KB, filled teal (fits) or coral (spills). */
+function occupancyBar(kit: Kit, theme: Theme, occ: number, x: number, y0: number, h: number, z: number): void {
+  const track = mesh(kit, roundBoxGeo(kit, 0.24, h, 0.24, 0.08), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), 'sram-occupancy-track');
+  track.position.set(x, y0 + h / 2, z);
+  kit.root.add(track);
+  const fh = Math.max(0.06, Math.min(1.15, occ) * h);
+  const fill = mesh(kit, roundBoxGeo(kit, 0.17, fh, 0.3, 0.06), clayMat(kit, occ <= 1 ? theme.accent.teal : theme.accent.coral, { roughness: 0.65 }), 'sram-occupancy');
+  fill.position.set(x, y0 + fh / 2, z + 0.02);
+  kit.root.add(fill);
+}
+
+type Gen = 'fa2' | 'fa3' | 'fa4';
+
+/** Kernel generation the visual shows, whether the device actually runs it, and whether FP8 is live. */
+export function flashInputs(params: Params, ctx: VisualBuildContext): { gen: Gen; fallback: boolean; fp8: boolean; tileSize: number } {
+  const rawVer = str(params, 'version', 'auto');
+  const acc = ctx.sim?.context.cluster.accelerator;
+  const fam = acc?.family;
+  const computeDtype = ctx.sim?.context.numerics?.computeDtype ?? 'bf16';
+  let gen: Gen;
+  let fallback = false;
+  if (rawVer === 'fa2' || rawVer === 'fa3' || rawVer === 'fa4') {
+    gen = rawVer;
+    if (fam && rawVer === 'fa3' && fam !== 'hopper') fallback = true;
+    if (fam && rawVer === 'fa4' && !isBlackwellClass(fam)) fallback = true;
+  } else gen = fam && isBlackwellClass(fam) ? 'fa4' : fam === 'hopper' ? 'fa3' : 'fa2';
+  const low = computeDtype === 'fp8' || computeDtype === 'fp4';
+  const fp8 = bool(params, 'fp8Attention', false) && low && (acc ? supportsFp8Attention(acc, rawVer) : true);
+  return { gen, fallback, fp8, tileSize: num(params, 'tileSize', 128, 32, 256) };
+}
+
 /**
  * FlashAttention (placed at the attention anchor; the board stands behind the attention diorama):
- * a causal tile board where the tile resident in SRAM pops out in cyan and walks the board block
- * by block (forward →, backward ←). Visited tiles stay a little raised and tinted; the rest are
- * nearly flat because they are never written to HBM. A navy SRAM chip stands beside the board.
- * Micro: a bigger board between a navy HBM tower (left) and the SRAM chip (right), with K/V tiles
- * riding the load pipes over the top and the output tile riding the store pipe underneath.
+ * a causal tile board where the tile resident in SRAM pops out and walks the board block by block
+ * with the phase flow (forward →, backward ←). Visited tiles stay a little raised; the rest are
+ * nearly flat because they never reach HBM. A navy SRAM chip stands beside the board with an
+ * occupancy gauge (Q/K/V/O tiles vs 228 KB). Each kernel generation has its own signature:
+ * FA2 one cursor and four cyan banks; FA3 ping-pong teal/cyan bank pairs and a see-through TMA
+ * prefetch tile, 1.4× faster; FA4 a violet TMEM bar and two query rows in flight, 1.75× faster.
+ * FP8 halves the tile lift and the K/V packets (twice as many), with gold trim on the SRAM chip.
+ * A generation the device cannot run is shown dimmed. Micro: a bigger board between a navy HBM
+ * tower and the SRAM chip; K/V ride the load pipes one step per tile, the output tile rides the
+ * store pipe only when a query row completes, and three gauges (m, ℓ, O) ratchet along the row.
  */
-export function buildFlash(_params: Params, theme: Theme, ctx: VisualBuildContext, micro = false): VisualHandle {
+export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext, micro = false): VisualHandle {
   const kit = createKit(theme, ctx, micro ? 'flash-micro' : 'flash-attention');
-  const n = micro ? (kit.low ? 8 : 12) : kit.low ? 6 : 8;
+  const { gen, fallback, fp8, tileSize } = flashInputs(params, ctx);
+  const headDim = ctx.config.model.headDim || 128;
+  const seqLen = ctx.config.training.seqLen || 4096;
+  const n = boardSide(seqLen, tileSize, micro, kit.low);
   const S = micro ? 6.4 : 4.4;
   const cx = 0, cy = micro ? -0.5 : 0, cz = micro ? 0 : -3.85;
   const b = tileBoard(kit, n, S, cx, cy, cz, false, 'flash', !micro);
-  let traffic: ReturnType<typeof pipeTraffic> | null = null;
-  let banks: InstancedMesh;
+  const rate = gen === 'fa4' ? 1.75 : gen === 'fa3' ? 1.4 : 1;
+  const idle = new Color(CLAY_IDLE);
+  const dim = (c: string | Color) => (fallback ? new Color(c).lerp(idle, 0.3) : new Color(c));
+  const cyan = dim(theme.accent.cyan), teal = dim(theme.accent.teal), gold = new Color(theme.accent.gold);
+  const bankBase = fp8 ? cyan.clone().lerp(gold, 0.3) : cyan;
+  const bankColors = gen === 'fa2' ? [0, 1, 2, 3].map(() => bankBase.clone()) : [teal, teal, bankBase, bankBase].map((c) => c.clone());
+
+  // SRAM chip (+ fp8 collar, TMEM bar, occupancy) beside the board.
+  const chipW = micro ? 1.4 : 0.75, chipH = micro ? 1.6 : 1.9;
+  const chipX = micro ? 4.85 : S / 2 + 0.75, chipY = micro ? 2.1 : S / 2 - 1.0;
+  const sram = chip(kit, chipW, chipH, chipX, chipY, cz, bankColors, 'sram');
+  if (fp8) {
+    const collar = mesh(kit, roundBoxGeo(kit, chipW + 0.1, 0.14, 0.48, 0.05), clayMat(kit, theme.accent.gold, { roughness: 0.55 }), 'fp8-collar');
+    collar.position.set(chipX, chipY - chipH / 2 + 0.16, cz);
+    kit.root.add(collar);
+  }
+  if (gen === 'fa4') {
+    const tm = mesh(kit, roundBoxGeo(kit, micro ? 0.3 : 0.75, micro ? 1.6 : 0.5, 0.36, 0.08), clayMat(kit, dim(theme.accent.violet).lerp(new Color(theme.accent.cobalt), 0.35), { roughness: 0.65 }), 'tmem');
+    if (micro) tm.position.set(3.85, chipY, cz);
+    else tm.position.set(chipX, chipY - chipH / 2 - 0.45, cz);
+    kit.root.add(tm);
+  }
+  const occ = (4 * tileSize * headDim * (fp8 ? 1 : 2)) / 228e3;
+  if (micro) occupancyBar(kit, theme, occ, 5.85, chipY - chipH / 2, chipH, cz);
+  else occupancyBar(kit, theme, occ, S / 2 + 1.3, chipY - chipH / 2, chipH, cz);
+
+  // FA3 / FA4: the next tile already streaming in over TMA.
+  let prefetch: Mesh | null = null;
+  if (gen !== 'fa2') {
+    prefetch = mesh(kit, roundBoxGeo(kit, 1, 1, 1, 0.18), clayMat(kit, teal, { opacity: 0.45, roughness: 0.7 }), 'tma-prefetch');
+    kit.root.add(prefetch);
+  }
+
+  let traffic: ((cur: Cursor) => void) | null = null;
+  let gauges: InstancedMesh | null = null;
+  const G_BASE = -0.9, G_MAX = 1.9, G_X = [3.85, 4.2, 4.55];
   if (micro) {
-    chip(kit, 1.3, 4.6, -5.3, -0.4, 0, 6, '#c9cdd6', 'hbm');
-    banks = chip(kit, 1.6, 1.6, 5.1, 2.1, 0, 4, theme.accent.cyan, 'sram');
+    chip(kit, 1.3, 4.6, -5.3, -0.4, 0, new Array(6).fill(0).map(() => new Color('#c9cdd6')), 'hbm');
     const z = -0.35;
-    const load = [arcCurve(new Vector3(-5.3, 1.95, z), new Vector3(5.1, 2.95, z), 2.4), arcCurve(new Vector3(-5.0, 1.95, z - 0.25), new Vector3(4.8, 2.95, z - 0.25), 2.0)];
+    const load = [arcCurve(new Vector3(-5.3, 1.95, z), new Vector3(chipX, chipY + chipH / 2 + 0.05, z), 2.4), arcCurve(new Vector3(-5.0, 1.95, z - 0.25), new Vector3(chipX - 0.3, chipY + chipH / 2 + 0.05, z - 0.25), 2.0)];
     // Extra points either side of each corner keep the spline from bowing below the micro floor.
     const store = bentCurve([
-      new Vector3(5.1, 1.25, z), new Vector3(5.1, -3.8, z), new Vector3(4.6, -4.3, z),
+      new Vector3(chipX, chipY - chipH / 2 - 0.05, z), new Vector3(chipX, -3.8, z), new Vector3(chipX - 0.5, -4.3, z),
       new Vector3(-4.8, -4.3, z), new Vector3(-5.3, -3.8, z), new Vector3(-5.3, -2.75, z),
     ]);
-    traffic = pipeTraffic(kit, [...load, store], 0.06, 0.13, 3, [CREAM, CREAM, theme.accent.coral], 'hbm-sram');
-  } else {
-    banks = chip(kit, 0.75, 1.9, S / 2 + 0.75, S / 2 - 1.0, cz, 4, theme.accent.cyan, 'sram');
+    pipes(kit, [...load, store], 0.06, CLAY.boneLight, 'hbm-sram-pipes');
+    const kvR = fp8 ? 0.065 : 0.13;
+    const perLoad = fp8 ? 6 : 3;
+    const ride = riders(kit, [...load, store], [perLoad, perLoad, 3], [new Color(CREAM), new Color(CREAM), new Color(theme.accent.coral)], [kvR, kvR, 0.13], 'hbm-sram-balls');
+    const total = (n * (n + 1)) / 2;
+    traffic = (cur) => {
+      const tileClock = cur.cycle * total + cur.idx + stepEase(cur.u, 0.5);
+      // The output tile only leaves once its query row has seen every key block.
+      const storeClock = cur.cycle * n + cur.row + (cur.col === cur.row ? stepEase(cur.u, 0.5) : 0);
+      ride((c) => (c < 2 ? tileClock * (fp8 ? 2 : 1) : storeClock));
+    };
+    gauges = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.2), instanceClay(kit, { roughness: 0.65 }), 3, 'softmax-gauges');
+    [theme.accent.gold, theme.accent.teal, theme.accent.cyan].forEach((c, i) => setColor(gauges!, i, dim(c)));
+    commit(gauges, true);
+    kit.root.add(gauges);
+    const track = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.2), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), 3, 'softmax-gauge-tracks');
+    G_X.forEach((x, i) => setTRS(track, i, x, G_BASE + G_MAX / 2, cz - 0.08, 0, 0, 0, 0.26, G_MAX, 0.14));
+    commit(track);
+    kit.root.add(track);
   }
+
   const total = b.cells.length;
+  const lift = fp8 ? 0.5 : 1;
   const depth = new Float32Array(total).fill(0.1);
-  const m4 = new Matrix4();
-  const ice = new Color(theme.accent.ice), hot = new Color(theme.accent.cyan), seen = new Color(theme.accent.ice).lerp(hot, 0.45), paint = new Color(), tmp = new Color();
+  const ice = new Color(theme.accent.ice), hot = cyan, seen = new Color(theme.accent.ice).lerp(hot, 0.45), paint = new Color(), tmp = new Color();
+  const cur: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
+  const nxt: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
+  const pv = new Vector3();
   const update = (a: Anim) => {
-    const { row, col } = cursorAt(n, a.flow * 0.25);
+    const prog = a.flow * 0.25 * rate;
+    cursorAt(n, prog, cur);
+    const { row, col } = cur;
+    // FA4 keeps two query tiles in flight (ping-pong softmax warpgroups).
+    const row2 = gen === 'fa4' && row + 1 < n ? row + 1 : -1;
     phasePaint(paint, a);
-    const ease = Math.min(1, a.dt * 10);
+    const ease = a.dt > 0 ? Math.min(1, a.dt * 10) : 1;
     for (let k = 0; k < total; k++) {
       const [r, c] = b.cells[k];
-      const active = r === row && c === col;
-      const visited = r < row || (r === row && c < col);
-      const target = active ? 0.55 : visited ? 0.2 : 0.1;
-      depth[k] += (target - depth[k]) * (a.dt > 0 ? ease : 1);
+      const active = c === col && (r === row || r === row2);
+      const visited = r < row || (r === row && c < col) || (r === row2 && c < col);
+      const target = 0.1 + (active ? 0.45 : visited ? 0.1 : 0) * lift;
+      depth[k] += (target - depth[k]) * ease;
       b.place(k, depth[k]);
       if (active) setColor(b.tiles, k, tmp.copy(hot).lerp(paint, 0.25 * a.activity));
       else setColor(b.tiles, k, r === row ? tmp.copy(visited ? seen : ice).lerp(hot, 0.2) : visited ? seen : ice);
     }
     commit(b.tiles, true);
-    // The SRAM bank holding the current tile sits proud of the chip.
-    for (let i = 0; i < 4; i++) {
-      banks.getMatrixAt(i, m4);
-      m4.elements[14] = (micro ? 0 : cz) + 0.3 + (i === col % 4 ? 0.12 : 0);
-      banks.setMatrixAt(i, m4);
+    if (prefetch) {
+      cursorAt(n, prog + 1 / ((n * (n + 1)) / 2), nxt);
+      b.centre(nxt.row, nxt.col, pv);
+      const d = 0.32 * lift;
+      prefetch.position.set(pv.x, pv.y, pv.z + d / 2 + 0.02);
+      prefetch.scale.set(b.t * 0.9, b.t * 0.9, d);
     }
-    commit(banks);
-    traffic?.(a.flow * 0.6, [1, 1, 1]);
+    // The bank holding the current tile sits proud; FA3/FA4 alternate between the two bank pairs.
+    const hotBank = gen === 'fa2' ? col % 4 : (cur.idx % 2) * 2 + (col % 2);
+    for (let i = 0; i < 4; i++) sram.place(i, i === hotBank ? 0.12 : 0);
+    commit(sram.cubes);
+    if (traffic) traffic(cur);
+    if (gauges) {
+      // Online softmax state for the current query row: m ratchets per tile, ℓ and O accumulate.
+      const done = (col + stepEase(cur.u, 0.5)) / (row + 1);
+      const hm = G_MAX * (0.3 + 0.7 * Math.sqrt((col + 1) / (row + 1)));
+      const hl = G_MAX * (0.12 + 0.88 * done);
+      const ho = G_MAX * (0.08 + 0.92 * Math.pow(done, 0.8));
+      [hm, hl, ho].forEach((h, i) => setTRS(gauges!, i, G_X[i], G_BASE + h / 2, cz, 0, 0, 0, 0.2, h, 0.2));
+      commit(gauges);
+    }
   };
   update(kit.anim);
   return finishKit(kit, {
@@ -168,31 +339,56 @@ export function buildFlash(_params: Params, theme: Theme, ctx: VisualBuildContex
 
 /**
  * Eager attention: every tile of the L×L matrix is raised (the masked upper triangle too, as low
- * grey tiles: they are stored even though softmax zeroes them), and thick clay pipes run between
- * the board and a navy HBM block, amber balls reading and coral balls writing. The row being
- * softmaxed lifts and turns gold. Micro: both S = QKᵀ (amber) and P = softmax(S) (coral) boards,
- * HBM bar underneath.
+ * grey tiles: they are stored even though softmax zeroes them), and clay pipes run between the
+ * board and a navy HBM block; pipes thicken and warm toward coral as seqLen grows (≥ 16K is
+ * fully coral). The row being softmaxed lifts and turns gold as the phase flow walks the board.
+ * Micro: S = QKᵀ (amber) and P = softmax(S) (coral) boards over an HBM bar, with the three-pass
+ * round trip per query row: S row down to HBM, back up for the softmax into P, P down to HBM,
+ * and P read back up for P·V.
  */
 export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContext, micro = false): VisualHandle {
   const kit = createKit(theme, ctx, micro ? 'eager-micro' : 'eager-attention');
-  const n = micro ? (kit.low ? 8 : 12) : kit.low ? 6 : 8;
+  const seqLen = ctx.config.training.seqLen || 4096;
+  const n = boardSide(seqLen, 128, micro, kit.low);
   const S = micro ? 6.4 : 4.4;
-  const boards: { b: TileBoard; color: Color }[] = [];
-  const add = (x: number, y: number, z: number, color: string, name: string) => boards.push({ b: tileBoard(kit, n, S, x, y, z, true, name, !micro), color: new Color(color) });
-  const curves: Curve<Vector3>[] = [];
-  const dirs: number[] = [];
-  const lanes = micro ? 10 : 5;
+  const heat = clamp01((Math.log2(Math.max(2, seqLen)) - 10) / 4);
+  const pipeColor = new Color(CLAY.boneLight).lerp(new Color(theme.accent.coral), 0.6 * heat);
+  const girth = 0.75 + 0.6 * heat;
+  const boards: { b: TileBoard; color: Color; y: number }[] = [];
+  const add = (x: number, y: number, z: number, color: string, name: string) => boards.push({ b: tileBoard(kit, n, S, x, y, z, true, name, !micro), color: new Color(color), y });
+  const amber = new Color(theme.accent.amber), coral = new Color(theme.accent.coral);
+  let traffic: (a: Anim, rowY: (bi: number) => number, legOut: { leg: number }) => void;
   if (micro) {
     add(0, 0.6, 0, theme.accent.amber, 's');
     add(0.5, 1.1, -0.9, theme.accent.coral, 'p');
     const bar = mesh(kit, roundBoxGeo(kit, S, 0.5, 1.0, 0.14), clayMat(kit, CLAY.navy, { roughness: 0.7 }), 'hbm');
     bar.position.set(0, -4.3, 0);
     kit.root.add(bar);
-    for (let i = 0; i < lanes; i++) {
-      const x = -S / 2 + 0.3 + ((S - 0.6) * i) / (lanes - 1);
-      curves.push(lineCurve(new Vector3(x, -4.05, 0.3), new Vector3(x, 0.6 - S / 2 - 0.25, 0.3)));
-      dirs.push(i % 2 === 0 ? 1 : -1);
-    }
+    const lanes = kit.low ? 6 : 10;
+    const zL = 0.95;
+    const laneX = (i: number) => -S / 2 + 0.3 + ((S - 0.6) * i) / (lanes - 1);
+    const curves: Curve<Vector3>[] = [];
+    for (let i = 0; i < lanes; i++) curves.push(lineCurve(new Vector3(laneX(i), -4.05, zL), new Vector3(laneX(i), 0.6 - S / 2 - 0.25, zL)));
+    pipes(kit, curves, 0.08 * girth, pipeColor, 'hbm-pipes');
+    const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), lanes, 'hbm-balls');
+    kit.root.add(balls);
+    const r = 0.14 * Math.min(1.2, girth);
+    traffic = (a, rowY, out) => {
+      const sub = fract(a.flow * 0.2) * n * 4;
+      const leg = Math.floor(sub) % 4;
+      const u = stepEase(fract(sub), 0.35);
+      out.leg = leg;
+      // Legs 0–1 carry S (amber, even lanes), legs 2–3 carry P (coral, odd lanes); even legs go down.
+      const yTop = rowY(leg === 1 || leg === 2 || leg === 3 ? 1 : 0);
+      const down = leg % 2 === 0;
+      const y = down ? yTop + (-4.05 - yTop) * u : -4.05 + (yTop - -4.05) * u;
+      for (let i = 0; i < lanes; i++) {
+        const mine = leg < 2 ? i % 2 === 0 : i % 2 === 1;
+        setTRS(balls, i, laneX(i), y, zL + 0.05, 0, 0, 0, mine ? r : 0);
+        setColor(balls, i, leg < 2 ? amber : coral);
+      }
+      commit(balls, true);
+    };
   } else {
     const z = -3.85;
     add(0, 0, z, theme.accent.amber, 's');
@@ -200,32 +396,43 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     const tower = mesh(kit, roundBoxGeo(kit, 0.9, S * 0.8, 0.9, 0.14), clayMat(kit, CLAY.navy, { roughness: 0.7 }), 'hbm');
     tower.position.set(hx, 0, z);
     kit.root.add(tower);
+    const lanes = 5;
+    const curves: Curve<Vector3>[] = [];
     for (let i = 0; i < lanes; i++) {
       const y = (i / (lanes - 1) - 0.5) * S * 0.65;
       curves.push(lineCurve(new Vector3(hx + 0.45, y, z), new Vector3(-S / 2 - 0.25, y, z)));
-      dirs.push(i % 2 === 0 ? 1 : -1);
     }
+    pipes(kit, curves, 0.07 * girth, pipeColor, 'hbm-pipes');
+    const dirs = curves.map((_, i) => (i % 2 === 0 ? 1 : -1));
+    const ride = riders(kit, curves, curves.map(() => 2), dirs.map((d) => (d > 0 ? amber : coral)), curves.map(() => 0.12 * Math.min(1.2, girth)), 'hbm-balls');
+    traffic = (a) => ride((c) => a.flow * 0.8 * 2 * dirs[c]);
   }
-  const colors = dirs.map((d) => (d > 0 ? theme.accent.amber : theme.accent.coral));
-  const traffic = pipeTraffic(kit, curves, micro ? 0.08 : 0.07, micro ? 0.14 : 0.12, 2, colors, 'hbm');
   const masked = new Color(CLAY.slate), gold = new Color(theme.accent.gold), tmp = new Color();
   const lift = boards.map(({ b }) => new Float32Array(b.cells.length));
+  const legOut = { leg: 0 };
+  let row = 0;
+  const rowY = (bi: number) => {
+    const bd = boards[Math.min(bi, boards.length - 1)];
+    return bd.y + S / 2 - (row + 0.5) * bd.b.t;
+  };
   const update = (a: Anim) => {
-    const row = Math.floor(fract(a.t * 0.25) * n);
+    row = Math.min(n - 1, Math.floor(fract(a.flow * 0.2) * n));
+    traffic(a, rowY, legOut);
     const ease = a.dt > 0 ? Math.min(1, a.dt * 8) : 1;
     boards.forEach(({ b, color }, bi) => {
       const L = lift[bi];
+      // Micro: S is hot while its row is written/read (legs 0–1), P from the softmax on (legs 1–3).
+      const live = !micro || (bi === 0 ? legOut.leg <= 1 : legOut.leg >= 1);
       for (let k = 0; k < b.cells.length; k++) {
         const [r, c] = b.cells[k];
         const causal = c <= r;
-        const active = r === row && causal;
+        const active = live && r === row && causal;
         L[k] += ((active ? 0.14 * Math.max(0.4, a.activity) : 0) - L[k]) * ease;
         b.place(k, (causal ? 0.42 : 0.08) + L[k]);
         setColor(b.tiles, k, causal ? tmp.copy(color).lerp(gold, L[k] / 0.14) : masked);
       }
       commit(b.tiles, true);
     });
-    traffic(a.t * 0.8, dirs);
   };
   update(kit.anim);
   return finishKit(kit, {

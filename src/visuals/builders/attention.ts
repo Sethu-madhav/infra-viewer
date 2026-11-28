@@ -1,4 +1,4 @@
-import { type BufferGeometry, Color, Mesh, TorusGeometry, TubeGeometry, Vector3 } from 'three';
+import { type BufferGeometry, Color, type InstancedMesh, Mesh, TorusGeometry, TubeGeometry, Vector3 } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { CLAY } from '../theme';
 import { createKit, finishKit, type Anim, type Kit } from '../lib/kit';
@@ -6,22 +6,37 @@ import { clayMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { helixCurve } from '../lib/geo';
 import { mesh } from '../lib/meshes';
-import { num } from '../lib/params';
-import { angDiff, ballGeo, ballLayout, bump, CREAM, diorama, fract, phasePaint, puckGeo, sectorGeo, washerGeo } from './clay-attn';
+import { bool, num } from '../lib/params';
+import { angDiff, ballGeo, ballLayout, cosBump, CREAM, diorama, fract, phasePaint, puckGeo, roundedBoxGeo, sectorGeo, washerGeo, instanceClay } from '../lib/clay';
 
 /**
  * Attention dioramas (layer view). Every variant shares one vocabulary so they compare at a glance:
- * a bone plinth and a teal tray, cyan KV drums (one per KV head) and cream balls (one per query
- * head) sitting on the drum whose K/V they read. MHA, GQA and MQA differ only in how many drums
- * carry the balls; MLA and SWA swap the drums for their own mechanism (a latent bottleneck, a
- * sliding window on a token track). Motion is a phase-coloured sweep that lifts the part it passes.
+ * a bone plinth and a teal tray, two-tone KV drums (one per KV head: a cyan V puck under a
+ * cyan-cobalt K puck, a phase-tinted collar at the seam, drum height ∝ √headDim) and cream balls
+ * (one per query head) sitting on the drum whose K/V they read. MHA, GQA and MQA differ in how many
+ * drums carry the balls and how big they are (the drum footprint falls with the KV-head count, so
+ * the KV-cache saving reads as clay); MLA and SWA swap the drums for their own mechanism (a latent
+ * bottleneck, a sliding window on a token track). Motion is a phase-coloured sweep that lifts the
+ * part it passes.
  */
 
 const BLOCK_R = 3.1;
 const HALO = (theme: Theme) => ({ radius: 3.2, y: -2.57, color: theme.accent.cyan });
+/** Height of the gold QKV-bias trim puck under each drum. */
+const BIAS_H = 0.07;
 
 function headCount(kit: Kit): number {
   return Math.max(1, Math.min(kit.ctx.config.model.nHeads || 16, kit.low ? 16 : 32));
+}
+
+/** Drum height scale from the per-head dim (K and V are each `headDim` wide). */
+function headDimScale(ctx: VisualBuildContext): number {
+  return Math.min(1.25, Math.max(0.75, Math.sqrt((ctx.config.model.headDim || 128) / 128)));
+}
+
+/** K puck colour: the attention cyan pulled toward cobalt, so K and V read as two halves of one drum. */
+function kColor(theme: Theme): Color {
+  return new Color(theme.accent.cyan).lerp(new Color(theme.accent.cobalt), 0.42);
 }
 
 interface DrumLayout {
@@ -46,6 +61,60 @@ function drumLayout(G: number, scale = 1): DrumLayout {
   return { pos, r, h: G > 12 ? 2.0 : 1.6 };
 }
 
+/**
+ * Layout for G of H heads whose drums shrink with the KV-head count: radius ∝ (H/G)^⅓ off the
+ * one-drum-per-head size, so the total drum footprint G·r² ∝ G^⅓ falls visibly as GQA groups more
+ * heads per drum, while each surviving drum still grows enough to seat its group of balls.
+ */
+function kvLayout(H: number, G: number, scale: number, ctx: VisualBuildContext, h?: number): DrumLayout {
+  const lay = drumLayout(G, scale);
+  const ref = drumLayout(H, scale).r;
+  lay.r = Math.min(lay.r, ref * Math.cbrt(H / Math.max(1, G)));
+  lay.h = (h ?? lay.h) * headDimScale(ctx);
+  return lay;
+}
+
+interface TwoTone {
+  /** Places drum g with its bottom (bias trim included) at y0; returns the drum's top. */
+  place(g: number, x: number, y0: number, z: number, bandColor: Color): number;
+  commit(): void;
+}
+
+/** Instanced two-tone K/V drums: V (cyan) below, K (cyan-cobalt) above, a collar at the seam. */
+function twoToneDrums(kit: Kit, G: number, r: number, h: number, bias: boolean, names = 'kv'): TwoTone {
+  const { theme } = kit;
+  const half = h / 2;
+  const bevel = Math.min(0.07, r * 0.3, half * 0.4);
+  const v = instanced(kit, puckGeo(kit, r, half, bevel), clayMat(kit, theme.accent.cyan, { roughness: 0.7 }), G, `${names}-v`);
+  const k = instanced(kit, puckGeo(kit, r, half, bevel), clayMat(kit, kColor(theme), { roughness: 0.7 }), G, `${names}-k`);
+  const bandH = Math.min(0.12, h * 0.09);
+  const bands = instanced(kit, puckGeo(kit, r * 1.07, bandH, bandH * 0.45), instanceClay(kit, { roughness: 0.6 }), G, `${names}-bands`);
+  kit.root.add(v, k, bands);
+  let trim: InstancedMesh | null = null;
+  if (bias) {
+    // QKV bias: an amber-gold trim puck under each drum (the bias vectors added to Q, K and V).
+    trim = instanced(kit, puckGeo(kit, r * 1.12, BIAS_H, BIAS_H * 0.4), clayMat(kit, theme.accent.gold, { roughness: 0.6 }), G, 'qkv-bias');
+    kit.root.add(trim);
+  }
+  const bh = bias ? BIAS_H : 0;
+  return {
+    place(g, x, y0, z, bandColor) {
+      if (trim) setTRS(trim, g, x, y0 + BIAS_H / 2, z);
+      setTRS(v, g, x, y0 + bh + half / 2, z);
+      setTRS(k, g, x, y0 + bh + half * 1.5, z);
+      setTRS(bands, g, x, y0 + bh + half, z);
+      setColor(bands, g, bandColor);
+      return y0 + bh + h;
+    },
+    commit() {
+      commit(v);
+      commit(k);
+      commit(bands, true);
+      if (trim) commit(trim);
+    },
+  };
+}
+
 interface DrumSet {
   update(a: Anim): void;
 }
@@ -53,98 +122,171 @@ interface DrumSet {
 /**
  * KV drums carrying their query heads. Head h reads KV group ⌊h·G/H⌋ (the same rule as the micro
  * mapping), so the number of balls per drum is the group size. A sweep driven by the phase flow
- * lifts each drum and its balls in turn and paints the drum's band in the phase colour.
+ * lifts each drum, paints its collar in the phase colour and ripples a pulse across the balls it
+ * carries one after another: the K/V broadcast to every query head of the group.
  */
-function kvDrums(kit: Kit, base: number, H: number, G: number, layout: DrumLayout, drumColor: string): DrumSet {
+function kvDrums(kit: Kit, base: number, H: number, G: number, layout: DrumLayout, bias: boolean): DrumSet {
   const { pos, r, h } = layout;
-  const drums = instanced(kit, puckGeo(kit, r, h, Math.min(0.09, r * 0.3)), clayMat(kit, drumColor, { roughness: 0.7 }), G, 'kv-drums');
-  const bandH = Math.min(0.14, h * 0.1);
-  const bands = instanced(kit, puckGeo(kit, r * 1.06, bandH, bandH * 0.45), clayMat(kit, '#ffffff', { roughness: 0.6 }), G, 'kv-bands');
+  const drums = twoToneDrums(kit, G, r, h, bias);
   const groups: number[][] = Array.from({ length: G }, () => []);
   for (let q = 0; q < H; q++) groups[Math.min(G - 1, Math.floor((q * G) / H))].push(q);
   const maxK = Math.max(...groups.map((g) => g.length));
-  const lay = ballLayout(maxK, r);
-  const ballR = lay.r;
-  const balls = instanced(kit, ballGeo(kit), clayMat(kit, '#ffffff', { roughness: 0.55 }), H, 'q-heads');
-  // Per-ball world (x, z), group and angle around the diorama (for the MQA sweep over one drum).
-  const bx = new Float32Array(H), bz = new Float32Array(H), bg = new Int32Array(H), bAng = new Float32Array(H);
+  const ballR = ballLayout(maxK, r).r;
+  const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), H, 'q-heads');
+  // Per-ball world (x, z), group, ripple peak (sweep offset) and angle around the diorama.
+  const bx = new Float32Array(H), bz = new Float32Array(H), bg = new Int32Array(H), bPeak = new Float32Array(H), bAng = new Float32Array(H);
   groups.forEach((members, g) => {
     const { pts } = ballLayout(members.length, r);
     members.forEach((q, k) => {
       bx[q] = pos[g][0] + pts[k][0];
       bz[q] = pos[g][1] + pts[k][1];
       bg[q] = g;
+      // The pulse reaches the group's balls in turn while the sweep crosses the drum.
+      bPeak[q] = members.length > 1 ? -0.55 + (1.1 * (k + 0.5)) / members.length : 0;
       bAng[q] = Math.atan2(bz[q], bx[q]);
     });
   });
   const dAng = pos.map(([x, z]) => Math.atan2(z, x));
   const cream = new Color(CREAM), band = new Color(CLAY.boneLight), paint = new Color(), tmp = new Color();
-  const lift = new Float32Array(G);
-  kit.root.add(drums, bands, balls);
+  const lift = new Float32Array(G), sweep = new Float32Array(G), top = new Float32Array(G);
+  kit.root.add(balls);
   const update = (a: Anim) => {
     const cursor = a.flow * 0.9;
     phasePaint(paint, a);
     for (let g = 0; g < G; g++) {
-      const w = G === 1 ? 0 : bump(angDiff(dAng[g], cursor), 0.9) * a.activity;
+      sweep[g] = angDiff(cursor, dAng[g]);
+      const w = G === 1 ? 0 : cosBump(sweep[g], 0.9) * a.activity;
       lift[g] = 0.16 * w;
-      const y = base + h / 2 + lift[g];
-      setTRS(drums, g, pos[g][0], y, pos[g][1]);
-      setTRS(bands, g, pos[g][0], y + h * 0.22, pos[g][1]);
-      setColor(bands, g, tmp.copy(band).lerp(paint, Math.max(w, G === 1 ? 0.35 * a.activity : 0)));
+      top[g] = drums.place(g, pos[g][0], base + lift[g], pos[g][1], tmp.copy(band).lerp(paint, Math.max(w, G === 1 ? 0.35 * a.activity : 0)));
     }
     for (let q = 0; q < H; q++) {
       const g = bg[q];
-      const w = G === 1 ? bump(angDiff(bAng[q], cursor), 0.7) * a.activity : lift[g] / 0.16;
-      const y = base + h + lift[g] + ballR * 0.85 + 0.12 * (G === 1 ? w : 0) + 0.025 * Math.sin(a.t * 2.2 + q * 0.9);
-      setTRS(balls, q, bx[q], y, bz[q], 0, 0, 0, ballR);
-      setColor(balls, q, tmp.copy(cream).lerp(paint, 0.45 * w));
+      const pulse = (G === 1 ? cosBump(angDiff(bAng[q], cursor), 0.7) : cosBump(sweep[g] - bPeak[q], 0.32)) * a.activity;
+      const y = top[g] + ballR * 0.85 + 0.12 * pulse + 0.025 * Math.sin(a.t * 2.2 + q * 0.9);
+      setTRS(balls, q, bx[q], y, bz[q], 0, 0, 0, ballR * (1 + 0.12 * pulse));
+      setColor(balls, q, tmp.copy(cream).lerp(paint, Math.min(1, 0.25 * (lift[g] / 0.16) + 0.45 * pulse)));
     }
-    commit(drums);
-    commit(bands, true);
+    drums.commit();
     commit(balls, true);
   };
   return { update };
 }
 
-function headsOnKv(theme: Theme, ctx: VisualBuildContext, name: string, kvHeads: (H: number) => number): VisualHandle {
+function headsOnKv(params: Params, theme: Theme, ctx: VisualBuildContext, name: string, kvHeads: (H: number) => number): VisualHandle {
   const kit = createKit(theme, ctx, name);
   const H = headCount(kit);
   const G = Math.max(1, Math.min(kvHeads(H), H));
   const base = diorama(kit, theme.accent.teal);
-  const set = kvDrums(kit, base, H, G, drumLayout(G), theme.accent.cyan);
+  const set = kvDrums(kit, base, H, G, kvLayout(H, G, 1, ctx), bool(params, 'qkvBias', false));
   set.update(kit.anim);
   return finishKit(kit, { radius: BLOCK_R, halo: HALO(theme), update: (a) => set.update(a) });
 }
 
-/** MHA: one slim KV column per query head (a forest of H columns, each topped by its own ball). */
-export function buildMha(_params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return headsOnKv(theme, ctx, 'mha', (H) => H);
+/** MHA: one slim two-tone KV drum per query head (a forest of H drums, each topped by its own ball). */
+export function buildMha(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  return headsOnKv(params, theme, ctx, 'mha', (H) => H);
 }
 
-/** GQA: `numKvHeads` KV drums in a ring, each carrying the cluster of query heads that shares it. */
+/**
+ * GQA: `numKvHeads` two-tone KV drums in one or two rings, each carrying the cluster of query heads
+ * that shares it. Fewer KV heads → fewer, only slightly wider drums: the KV cache visibly shrinks.
+ */
 export function buildGqa(params: Params, theme: Theme, ctx: VisualBuildContext, forceKv?: number): VisualHandle {
-  return headsOnKv(theme, ctx, forceKv === 1 ? 'mqa' : 'gqa', (H) => Math.min(forceKv ?? num(params, 'numKvHeads', 8, 1, 1024), H, 16));
+  return headsOnKv(params, theme, ctx, forceKv === 1 ? 'mqa' : 'gqa', (H) => Math.min(forceKv ?? num(params, 'numKvHeads', 8, 1, 1024), H));
 }
 
-/** MQA: a single wide KV drum carrying every query head; the sweep lifts the heads one by one. */
-export function buildMqa(_params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return headsOnKv(theme, ctx, 'mqa', () => 1);
+/**
+ * MQA: one slim two-tone K/V core in the middle under a bone canopy (a washer on spokes). Every
+ * query head sits on the canopy's outer ring and reads the same core; phase-coloured ripples run
+ * inward from the queries into it, and the sweep lifts the heads one by one.
+ */
+export function buildMqa(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
+  const kit = createKit(theme, ctx, 'mqa');
+  const H = headCount(kit);
+  const bias = bool(params, 'qkvBias', false);
+  const base = diorama(kit, theme.accent.teal);
+  const coreR = 0.46;
+  const h = 1.5 * headDimScale(ctx);
+  const core = twoToneDrums(kit, 1, coreR, h, bias, 'kv-core');
+  const R = 1.45;
+  const canopyH = 0.12;
+  const coreTop = base + h + (bias ? BIAS_H : 0);
+  const canopyY = coreTop - canopyH / 2 - 0.04;
+  const canopy = mesh(kit, washerGeo(kit, coreR + 0.07, R, canopyH, 0.05), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), 'kv-canopy');
+  canopy.position.y = canopyY;
+  kit.root.add(canopy);
+  // Spokes under the canopy, from the core out to its rim.
+  const SPOKES = kit.low ? 4 : 6;
+  const spokeLen = R - coreR - 0.12;
+  const spokes = instanced(kit, roundedBoxGeo(kit, spokeLen, 0.08, 0.1, 0.03), clayMat(kit, CLAY.bone, { roughness: 0.85 }), SPOKES, 'canopy-spokes');
+  for (let i = 0; i < SPOKES; i++) {
+    const ang = (i / SPOKES) * Math.PI * 2 + Math.PI / SPOKES;
+    const rm = coreR + 0.06 + spokeLen / 2;
+    setTRS(spokes, i, Math.cos(ang) * rm, canopyY - canopyH / 2 - 0.04, Math.sin(ang) * rm, 0, -ang, 0);
+  }
+  commit(spokes);
+  kit.root.add(spokes);
+  // Query heads on the outer ring of the canopy.
+  const ringR = (R + coreR + 0.07) / 2 + 0.18;
+  const ballR = Math.min(0.17, (0.42 * 2 * Math.PI * ringR) / H, (R - ringR) * 0.95);
+  const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), H, 'q-heads');
+  kit.root.add(balls);
+  // Inward ripples: flat rings shrinking from the query ring into the core.
+  const RIPPLES = 3;
+  const ripGeo = kit.bag.add(new TorusGeometry(1, 0.022, kit.seg(8, 6), kit.seg(64, 32)));
+  const ripples = instanced(kit, ripGeo, instanceClay(kit, { roughness: 0.6 }), RIPPLES, 'kv-ripples');
+  kit.root.add(ripples);
+  const cream = new Color(CREAM), idle = new Color(CLAY.boneLight), paint = new Color(), tmp = new Color();
+  const canopyTop = canopyY + canopyH / 2;
+  const update = (a: Anim) => {
+    const cursor = a.flow * 0.9;
+    phasePaint(paint, a);
+    let arrive = 0;
+    for (let i = 0; i < RIPPLES; i++) {
+      const t = fract(a.flow * 0.45 + i / RIPPLES);
+      const rr = ringR - (ringR - coreR - 0.04) * t;
+      setTRS(ripples, i, 0, canopyTop + 0.025, 0, Math.PI / 2, 0, 0, rr, rr, 1);
+      setColor(ripples, i, tmp.copy(idle).lerp(paint, (0.35 + 0.55 * t) * a.activity));
+      arrive = Math.max(arrive, Math.exp(-((t - 1) ** 2) * 60));
+    }
+    commit(ripples, true);
+    core.place(0, 0, base, 0, tmp.copy(idle).lerp(paint, (0.3 + 0.5 * arrive) * a.activity));
+    core.commit();
+    for (let q = 0; q < H; q++) {
+      const ang = (q / H) * Math.PI * 2;
+      const w = cosBump(angDiff(ang, cursor), 0.7) * a.activity;
+      const y = canopyTop + ballR * 0.85 + 0.12 * w + 0.02 * Math.sin(a.t * 2 + q);
+      setTRS(balls, q, Math.cos(ang) * ringR, y, Math.sin(ang) * ringR, 0, 0, 0, ballR);
+      setColor(balls, q, tmp.copy(cream).lerp(paint, 0.45 * w));
+    }
+    commit(balls, true);
+  };
+  update(kit.anim);
+  return finishKit(kit, { radius: BLOCK_R, halo: HALO(theme), update });
 }
 
 /**
  * MLA: an hourglass of stacked clay slabs. Wide cyan slabs narrow (down-projection W_DKV) to a
  * small ultraviolet latent puck on a gold cache tray (radius ∝ log kvLoraRank: the only thing
- * cached), then a violet slab and two half discs (W_UK coral, W_UV violet) widen back out to the
- * query heads on top. A pink pipe spirals past the latent: the decoupled RoPE key, with a ball on it.
+ * cached), then a violet slab and two half discs widen back out: W_UK (magenta, radius ∝ √nope
+ * head dim) and W_UV (violet, ∝ √v head dim). With a query latent (`qLoraRank` > 0) a teal c_Q
+ * waist and a pale W_UQ platter carry the query heads; a pink pipe (thickness ∝ √ropeHeadDim)
+ * spirals past the latent with a gold rider: the decoupled RoPE key (absent when ropeHeadDim = 0).
  */
 export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'mla');
   const rank = num(params, 'kvLoraRank', 512, 8, 8192);
+  const qRank = num(params, 'qLoraRank', 1536, 0, 65536);
+  const ropeDim = num(params, 'ropeHeadDim', 64, 0, 1024);
+  const nopeDim = num(params, 'nopeHeadDim', 128, 1, 2048);
+  const vDim = num(params, 'vHeadDim', 128, 1, 2048);
   const rc = Math.min(0.75, Math.max(0.25, 0.1 + 0.1 * Math.log2(rank / 16)));
+  const rUk = Math.min(2.25, Math.max(1.1, 1.8 * Math.sqrt(nopeDim / 128)));
+  const rUv = Math.min(2.25, Math.max(1.1, 1.8 * Math.sqrt(vDim / 128)));
   let y = diorama(kit, null);
   // Each tier is one or more meshes sharing a height; the lift wave moves a tier as a unit.
   const tiers: { parts: Mesh[]; y: number }[] = [];
-  const tier = (h: number, parts: [BufferGeometry, string, string?][]) => {
+  const tier = (h: number, parts: [BufferGeometry, string | Color, string?][]) => {
     const cy = y + h / 2;
     const meshes = parts.map(([geo, color, name]) => {
       const m = mesh(kit, geo, clayMat(kit, color, { roughness: 0.75 }), name);
@@ -159,26 +301,39 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
   tier(0.12, [[puckGeo(kit, rc + 0.24, 0.12, 0.05), theme.accent.gold, 'kv-cache']]);
   tier(0.5, [[puckGeo(kit, rc, 0.5, Math.min(0.12, rc * 0.3)), theme.accent.ultraviolet, 'latent']]);
   tier(0.26, [[puckGeo(kit, 1.15, 0.26, 0.08), theme.accent.violet]]);
-  // The two up-projections share the top tier as half discs, each in its own colour.
+  // The two up-projections share a tier as half discs, each sized by the head dim it produces.
   tier(0.3, [
-    [sectorGeo(kit, 1.8, 0.3, Math.PI, 0), theme.accent.magenta, 'w-uk'],
-    [sectorGeo(kit, 1.8, 0.3, Math.PI, Math.PI), theme.accent.violet, 'w-uv'],
+    [sectorGeo(kit, rUk, 0.3, Math.PI, 0), theme.accent.magenta, 'w-uk'],
+    [sectorGeo(kit, rUv, 0.3, Math.PI, Math.PI), theme.accent.violet, 'w-uv'],
   ]);
+  let ringR = 1.55;
+  if (qRank > 0) {
+    // Query low-rank path: a teal c_Q waist (radius ∝ log₂ qLoraRank) under the W_UQ platter.
+    const rq = Math.min(0.9, Math.max(0.3, 0.08 * Math.log2(qRank) - 0.2));
+    tier(0.2, [[puckGeo(kit, rq, 0.2, 0.06), new Color(theme.accent.teal).lerp(new Color(theme.accent.cyan), 0.3), 'c-q']]);
+    tier(0.1, [[puckGeo(kit, 1.75, 0.1, 0.04), new Color(theme.accent.cyan).lerp(new Color(CLAY.boneLight), 0.55), 'w-uq']]);
+    ringR = 1.45;
+  }
   const topY = y;
-  // Query heads in a ring over both halves: every head reads K from one half and V from the other.
+  // Query heads in a ring over the top tier: every head reads K from one half and V from the other.
   const H = headCount(kit);
-  const ring = ballLayout(H, 1.55, 0.15);
-  const balls = instanced(kit, ballGeo(kit), clayMat(kit, '#ffffff', { roughness: 0.55 }), H, 'q-heads');
+  const ring = ballLayout(H, ringR, 0.15);
+  const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), H, 'q-heads');
   kit.root.add(balls);
   // Decoupled RoPE key: a pink pipe from the wide input slab up to the top tier, bypassing the latent.
-  const y0 = tiers[0].y + 0.13 + 0.07;
-  const helix = helixCurve(2.05, y0, topY + 0.05, 1.25, 0.3);
-  const pipe = mesh(kit, new TubeGeometry(helix, kit.seg(140, 60), 0.07, kit.seg(10, 6), false), clayMat(kit, theme.accent.rose, { roughness: 0.7 }), 'rope-key');
-  kit.root.add(pipe);
-  const rider = new Mesh(ballGeo(kit), clayMat(kit, theme.accent.gold, { roughness: 0.55 }));
-  rider.name = 'rope-rider';
-  rider.scale.setScalar(0.15);
-  kit.root.add(rider);
+  let helix: ReturnType<typeof helixCurve> | null = null;
+  let rider: Mesh | null = null;
+  if (ropeDim > 0) {
+    const y0 = tiers[0].y + 0.13 + 0.07;
+    helix = helixCurve(2.05, y0, topY + 0.05, 1.25, 0.3);
+    const tubeR = Math.min(0.095, Math.max(0.04, 0.07 * Math.sqrt(ropeDim / 64)));
+    const pipe = mesh(kit, new TubeGeometry(helix, kit.seg(140, 60), tubeR, kit.seg(10, 6), false), clayMat(kit, theme.accent.rose, { roughness: 0.7 }), 'rope-key');
+    kit.root.add(pipe);
+    rider = new Mesh(ballGeo(kit), clayMat(kit, theme.accent.gold, { roughness: 0.55 }));
+    rider.name = 'rope-rider';
+    rider.scale.setScalar(Math.max(0.1, tubeR * 2.1));
+    kit.root.add(rider);
+  }
   const cream = new Color(CREAM), paint = new Color(), tmp = new Color(), p = new Vector3();
   const n = tiers.length;
   const update = (a: Anim) => {
@@ -186,7 +341,7 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
     const wave = fract(a.flow * 0.35) * (n + 2) - 1;
     let topW = 0;
     tiers.forEach((t, i) => {
-      const w = bump(i - wave, 1.4) * a.activity;
+      const w = cosBump(i - wave, 1.4) * a.activity;
       for (const m of t.parts) m.position.y = t.y + 0.07 * w;
       if (i === n - 1) topW = w;
     });
@@ -197,8 +352,10 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
       setColor(balls, q, tmp.copy(cream).lerp(paint, 0.5 * topW));
     }
     commit(balls, true);
-    helix.getPoint(fract(a.flow * 0.22), p);
-    rider.position.set(p.x, p.y + 0.18, p.z);
+    if (helix && rider) {
+      helix.getPoint(fract(a.flow * 0.22), p);
+      rider.position.set(p.x, p.y + rider.scale.x + 0.03, p.z);
+    }
   };
   update(kit.anim);
   return finishKit(kit, { radius: BLOCK_R, halo: HALO(theme), update });
@@ -207,8 +364,9 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
 /**
  * SWA: token balls riding a clay track around the tray. A gold cradle spans window / seqLen of the
  * track and slides along it with the phase flow; tokens inside it sit higher and turn cyan (they are
- * in the KV window), and the newest token at its leading edge carries the phase colour (the query).
- * The `numKvHeads` KV drums stand in the middle.
+ * in the KV window), the newest token at its leading edge carries the phase colour (the query), and
+ * tokens just behind the trailing edge dip into the track and grey out: evicted from the rolling KV
+ * cache. The `numKvHeads` two-tone KV drums stand in the middle carrying their query heads.
  */
 export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'swa');
@@ -232,17 +390,15 @@ export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext):
   kit.root.add(cradle);
   const T = kit.low ? 24 : 36;
   const ballR = Math.min(0.15, (0.42 * 2 * Math.PI * R) / T);
-  const tokens = instanced(kit, ballGeo(kit), clayMat(kit, '#ffffff', { roughness: 0.55 }), T, 'tokens');
+  const tokens = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), T, 'tokens');
   kit.root.add(tokens);
-  const G = Math.max(1, Math.min(num(params, 'numKvHeads', 8, 1, 128), 12));
-  const lay = drumLayout(G, 0.45);
-  lay.h = 1.3;
-  if (G === 1) lay.r = 0.6;
-  const drums = instanced(kit, puckGeo(kit, lay.r, lay.h, Math.min(0.08, lay.r * 0.3)), clayMat(kit, theme.accent.cyan, { roughness: 0.7 }), G, 'kv-drums');
-  lay.pos.forEach(([x, z], g) => setTRS(drums, g, x, base + lay.h / 2, z));
-  commit(drums);
-  kit.root.add(drums);
-  const cream = new Color(CREAM), inWin = new Color(theme.accent.cyan), paint = new Color(), tmp = new Color();
+  // KV drums with their query heads, scaled to stand inside the track.
+  const H = headCount(kit);
+  const G = Math.max(1, Math.min(num(params, 'numKvHeads', 8, 1, 1024), H, 16));
+  const set = kvDrums(kit, base, H, G, kvLayout(H, G, 0.62, ctx, 1.3), false);
+  const cream = new Color(CREAM), inWin = new Color(theme.accent.cyan), gone = new Color(CLAY.slate), paint = new Color(), tmp = new Color();
+  // Arc behind the trailing edge over which an evicted token sinks and recovers (none at full window).
+  const evictW = frac < 1 ? Math.min(0.55, (Math.PI * 2 - span) * 0.5) : 0;
   const update = (a: Anim) => {
     const head = a.flow * 0.5;
     cradle.rotation.y = head;
@@ -255,10 +411,14 @@ export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext):
       // Soft edges so tokens roll up onto the cradle instead of popping.
       const w = d > span ? 0 : Math.min(1, d / 0.12, (span - d) / 0.12);
       const lead = span - d < step && d <= span;
-      setTRS(tokens, t, Math.cos(phi) * R, trackY + 0.08 + ballR * 0.9 + 0.11 * w, -Math.sin(phi) * R, 0, 0, 0, ballR);
-      setColor(tokens, t, lead ? paint : tmp.copy(cream).lerp(inWin, w));
+      // Just behind the trailing edge (d slightly below 2π) the evicted token dips into the track.
+      const behind = Math.PI * 2 - d;
+      const ev = evictW > 0 && d > span && behind < evictW ? Math.min(1, behind / 0.12) * (1 - behind / evictW) : 0;
+      setTRS(tokens, t, Math.cos(phi) * R, trackY + 0.08 + ballR * 0.9 + 0.11 * w - 0.2 * ev, -Math.sin(phi) * R, 0, 0, 0, ballR * (1 - 0.15 * ev));
+      setColor(tokens, t, lead ? paint : tmp.copy(cream).lerp(inWin, w).lerp(gone, 0.55 * ev));
     }
     commit(tokens, true);
+    set.update(a);
   };
   update(kit.anim);
   return finishKit(kit, { radius: BLOCK_R, halo: HALO(theme), update });

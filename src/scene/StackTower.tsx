@@ -1,19 +1,22 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { SceneHtml } from './SceneHtml';
-import { Color, Group, InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, SphereGeometry } from 'three';
+import { Color, Group, InstancedMesh, Mesh, MeshBasicMaterial, Object3D, SphereGeometry } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { FrameState, SimulationResult } from '@/core/types';
 import { registry } from '@/core/registry';
 import { CLAY, THEME } from '@/visuals/theme';
 import { stagePalette } from '@/visuals/lib/hardware';
 import { enableShadows } from '@/visuals/lib/shadows';
+import { ClockIntegrator } from '@/visuals/lib/kit';
+import { GHOST_COLOR, GHOST_OPACITY } from '@/visuals/lib/heat';
+import { makeClayMaterial } from '@/visuals/lib/materials';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
 
 /** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
-const GHOST_TINT = new Color('#ef8860'); // side B colour
+const GHOST_TINT = new Color(GHOST_COLOR); // side B colour
 
 /** Same stage colours as the cluster diorama's stepped platforms. */
 const STAGE_PALETTE = stagePalette(THEME);
@@ -51,7 +54,7 @@ const dummy = new Object3D();
 const tmpC = new Color();
 const tmpC2 = new Color();
 
-const clay = (color: string | Color, roughness = 0.8) => new MeshStandardMaterial({ color, roughness, metalness: 0 });
+const clay = (color: string | Color, roughness = 0.8) => makeClayMaterial(color, { roughness });
 const rbox = (w: number, h: number, d: number, r: number, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, Math.max(0.005, Math.min(r, w / 2, h / 2, d / 2) * 0.98));
 
 /**
@@ -162,7 +165,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
   const rail = new Mesh(track(rbox(0.7, railH, 0.7, 0.3, 3)), track(clay(THEME.accent.rose, 0.75)));
   rail.position.set(trackX, PLINTH_TOP + railH / 2, trackZ);
   group.add(rail);
-  const ballMat = track(new MeshStandardMaterial({ color: THEME.accent.gold, roughness: 0.6, metalness: 0, emissive: THEME.accent.gold, emissiveIntensity: 0.08 }));
+  const ballMat = track(makeClayMaterial(THEME.accent.gold, { roughness: 0.6, emissiveIntensity: 0.08 }));
   const ball = new Mesh(track(new SphereGeometry(BALL_R, 24, 16)), ballMat);
   ball.position.set(trackX, 0, trackZ + 0.35 + BALL_R * 0.75);
   group.add(ball);
@@ -174,10 +177,13 @@ function buildTower(spec: TowerSpec): BuiltTower {
     sync: new Color(THEME.phase.sync),
   };
 
+  const clk = new ClockIntegrator();
+
   return {
     group,
     m,
     update(f, sim, ghost) {
+      const t = clk.step(f).t;
       const H = m.height;
       let py = 0;
       if (f.phase === 'forward') py = f.phaseT * H;
@@ -197,7 +203,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
         if (f.phase === 'forward' || f.phase === 'backward') {
           const d = (y - py) / sigma;
           g = Math.exp(-d * d) * 0.65;
-        } else if (f.phase === 'sync') g = 0.18 + 0.14 * Math.sin(f.time * 5 + i * 0.35);
+        } else if (f.phase === 'sync') g = 0.18 + 0.14 * Math.sin(t * 5 + i * 0.35);
         else g = 0.12 * f.phaseT;
         tmpC.copy(baseColors[i]!);
         if (heat) tmpC.lerp(tmpC2.set(heat), 0.55);
@@ -247,7 +253,7 @@ export function StackTower() {
         const mat = (o as Mesh).material as MeshBasicMaterial | undefined;
         if (mat && 'opacity' in mat) {
           mat.transparent = true;
-          mat.opacity = 0.2;
+          mat.opacity = GHOST_OPACITY;
           mat.depthWrite = false;
           if ((mat as MeshBasicMaterial).color) mat.color.lerp(GHOST_TINT, 0.6); // side-B clay, as the slot visuals
         }

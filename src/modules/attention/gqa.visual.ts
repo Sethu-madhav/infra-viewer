@@ -3,12 +3,12 @@ import { buildGqa } from '@/visuals/builders/attention';
 import { buildHeadMapping, kvAccent } from '@/visuals/builders/attentionMicro';
 import { num } from '@/visuals/lib/params';
 
-/** GQA: braided fibre-optic conduits grouping query beams into `numKvHeads` emerald KV cores. */
+/** GQA: query balls grouped onto `numKvHeads` two-tone K/V clay drums, with a broadcast ripple per group. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildGqa(params, theme, ctx);
 }
 
-/** Micro: query heads → shared KV groups mapping grid. */
+/** Micro: query heads → shared KV groups on a pegboard, the active group sweeping with the phase flow, W_O rail on top. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildHeadMapping(theme, ctx, num(params, 'numKvHeads', 8, 1, 1024), kvAccent(theme, 'gqa'));
 }

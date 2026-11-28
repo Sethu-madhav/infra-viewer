@@ -13,7 +13,10 @@ export type AbMode = 'off' | 'split' | 'ghost';
 export type MicroSlot = 'attention' | 'posenc' | 'kernel' | 'ffn';
 export const MICRO_SLOTS: readonly MicroSlot[] = ['attention', 'posenc', 'kernel', 'ffn'];
 export const ZOOM_LEVELS: readonly ZoomLevel[] = ['cluster', 'stack', 'layer', 'micro'];
-export const SPEEDS: readonly number[] = [0.25, 0.5, 1, 2, 4, 8];
+/** Speed choices as shown in the HUD; 1× is the base pace. */
+export const SPEEDS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16];
+/** Real playback multiplier behind a 1× label: the labelled speed × this drives the clock and the visuals. */
+export const SPEED_SCALE = 0.5;
 
 export interface Toast {
   id: number;

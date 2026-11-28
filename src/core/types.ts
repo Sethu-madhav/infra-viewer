@@ -579,6 +579,15 @@ export interface FrameState {
   heatColor: string;
   hovered: boolean;
   selected: boolean;
+  /** Real playback multiplier (HUD speed × SPEED_SCALE, 0.25..8); visuals scale their motion by it. Default 0.5. */
+  speed?: number;
+  /**
+   * How fast this side's training steps run relative to the reference (slower) config:
+   * BASE_STEP_VISUAL_S / visualStepS (1 for the slower config, 2 for one twice as fast). Default 1.
+   */
+  stepRate?: number;
+  /** True on the dark 'night' stage tone (visuals dim shader lighting, light selection rings). */
+  night?: boolean;
 }
 
 export interface VisualHandle {

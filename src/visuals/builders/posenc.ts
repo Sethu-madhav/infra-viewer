@@ -6,7 +6,7 @@ import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { num, numAny } from '../lib/params';
 import { seeded } from '../lib/rng';
 import { CLAY } from '../theme';
-import { ballGeo, bump, clayMesh, instanceClay, phaseClay, plinth, roundedBoxGeo, stepEase, wrap01 } from './clay-forms';
+import { CLAY_IDLE, ballGeo, gaussBump, clayMesh, instanceClay, phaseClay, plinth, roundedBoxGeo, stepEase, wrap01 } from '../lib/clay';
 
 /** Every positional-encoding visual stands on a plinth whose bottom is here (the slot's floor). */
 const FLOOR = -0.82;
@@ -24,52 +24,103 @@ function ropeTurns(n: number, theta: number): number[] {
 }
 
 /**
- * RoPE (and YaRN when `yarnScale` > 1): a row of upright pink clay rings on a bone plinth, one per
- * frequency band, the fastest (smallest) on the right. Each ring has a navy hand and a cream ball
- * that hop forward by θ_i per token, so the right ring spins quickly and the left barely creeps.
- * YaRN stretches the low-frequency rings into violet ovals and slows them by the scale factor.
+ * YaRN "NTK-by-parts" ramp for `count` sampled frequency pairs (i = 0 fastest). Pair i stands for
+ * dimension pair d_i spread over the head, with wavelength λ_i = 2π·θ^(2d_i/headDim); r_i =
+ * L_orig / λ_i is how many full turns it makes over the original context and
+ * γ_i = clamp((r_i − α) / (β − α), 0, 1) with α = 1, β = 32. γ = 1: high-frequency pair, left
+ * untouched; γ = 0: low-frequency pair, fully interpolated (slowed by 1/s).
  */
-export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContext, yarnScale = 1): VisualHandle {
-  const kit = createKit(theme, ctx, yarnScale > 1 ? 'yarn' : 'rope');
+export function yarnGamma(count: number, theta: number, originalContext: number, headDim: number): number[] {
+  const half = Math.max(1, Math.floor(headDim / 2));
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = count > 1 ? Math.round((i / (count - 1)) * (half - 1)) : 0;
+    const lambda = 2 * Math.PI * Math.pow(Math.max(2, theta), (2 * d) / Math.max(2, headDim));
+    const r = originalContext / lambda;
+    out.push(Math.min(1, Math.max(0, (r - 1) / 31)));
+  }
+  return out;
+}
+
+/** Ring colour for a YaRN ramp value: rose untouched, pink → violet as interpolation takes over. */
+export function yarnTint(theme: Theme, gamma: number, out: Color): Color {
+  if (gamma >= 0.999) return out.set(theme.accent.rose);
+  return out.set(theme.accent.violet).lerp(new Color(theme.slot.posenc), gamma);
+}
+
+/**
+ * RoPE (and YaRN when `yarnScale` is given): a row of upright clay rings on a bone plinth, one per
+ * frequency band, the fastest (smallest) on the left as in the micro view. Each ring has a navy
+ * hand and a cream ball that hop forward by θ_i per token, so the left ring spins quickly and the
+ * right one barely creeps. With `rotaryPct` < 1 only the first bands rotate; the rest are idle
+ * pass-through rings whose hands never move. YaRN tints each ring by its NTK-by-parts ramp (rose
+ * untouched → violet interpolated, slowed by 1/s), adds rim ticks spaced by the effective
+ * wavelength and a gold attention-temperature collar on the plinth (height ∝ 0.1·ln s).
+ */
+export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContext, yarnScale: number | null = null): VisualHandle {
+  const kit = createKit(theme, ctx, yarnScale !== null ? 'yarn' : 'rope');
   const theta = num(params, 'theta', 10000, 2, 1e9);
-  const isYarn = yarnScale > 1;
+  const isYarn = yarnScale !== null;
+  const s = Math.max(1, yarnScale ?? 1);
   const N = kit.low ? 3 : 4;
+  const active = Math.max(1, Math.round(N * num(params, 'rotaryPct', 1, 0.05, 1)));
   const base = ropeTurns(N, theta);
-  // YaRN leaves the high-frequency bands alone and interpolates the low ones.
-  const ramp = (i: number) => {
-    const x = i / Math.max(1, N - 1);
-    const t = Math.min(1, Math.max(0, (x - 0.3) / 0.45));
-    return t * t * (3 - 2 * t);
-  };
-  const turns = base.map((f, i) => (isYarn ? f * (1 - ramp(i) + ramp(i) / yarnScale) : f));
-  const stretch = (i: number) => (isYarn ? 1 + ramp(i) * Math.min(0.25, Math.log2(yarnScale) / 12) : 1);
+  // scaleFactor 1 means no interpolation: every band keeps its original frequency (γ = 1).
+  const gamma = isYarn && s > 1
+    ? yarnGamma(N, theta, num(params, 'originalContext', 4096, 64, 1e7), ctx.config.model.headDim || 128)
+    : base.map(() => 1);
+  const turns = base.map((f, i) => (i < active ? f * (gamma[i] + (1 - gamma[i]) / s) : 0));
 
   const PH = 0.22;
   const top = FLOOR + PH;
-  // Ring 0 (fastest) is the smallest; the slowest band is the largest, on the left.
+  // Ring 0 (fastest) is the smallest, on the left; the slowest band is the largest, on the right.
   const R = Array.from({ length: N }, (_, i) => 0.3 + (0.38 * i) / Math.max(1, N - 1));
-  const order = Array.from({ length: N }, (_, k) => N - 1 - k); // left → right: ring N-1 … ring 0
   const gap = 0.2;
-  const widths = order.map((i) => 2 * R[i] * stretch(i) + 0.13);
-  const total = widths.reduce((s, w) => s + w, 0) + gap * (N - 1);
+  const widths = R.map((r) => 2 * r + 0.13);
+  const total = widths.reduce((sum, w) => sum + w, 0) + gap * (N - 1);
   kit.root.add(plinth(kit, total + 0.5, PH, 1.5, FLOOR, CLAY.bone, 0.1, 'rope-plinth'));
+  if (isYarn && s > 1) {
+    // √t = 0.1·ln s + 1: a gold band around the plinth, taller for a larger scale factor.
+    const hc = Math.min(PH * 0.9, 0.04 + 0.4 * 0.1 * Math.log(s));
+    const collar = clayMesh(kit, roundedBoxGeo(kit, total + 0.58, hc, 1.58, Math.min(0.04, hc * 0.4)), theme.accent.gold, { roughness: 0.6 }, 'temperature-collar');
+    collar.position.y = FLOOR + PH / 2;
+    kit.root.add(collar);
+  }
   let x = -total / 2;
   const cx: number[] = new Array(N), cy: number[] = new Array(N);
-  const pink = new Color(theme.slot.posenc), violet = new Color(theme.accent.violet), tmp = new Color();
+  const pink = new Color(theme.slot.posenc), idle = new Color(CLAY_IDLE), tmp = new Color();
   const cradle = roundedBoxGeo(kit, 0.5, 0.16, 0.42, 0.06);
   const cradles = instanced(kit, cradle, clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), N, 'ring-cradles');
   kit.root.add(cradles);
-  order.forEach((i, k) => {
-    cx[i] = x + widths[k] / 2;
-    x += widths[k] + gap;
+  for (let i = 0; i < N; i++) {
+    cx[i] = x + widths[i] / 2;
+    x += widths[i] + gap;
     cy[i] = top + 0.1 + R[i];
-    const ring = clayMesh(kit, kit.bag.add(new TorusGeometry(R[i], 0.065, kit.seg(14, 8), kit.seg(64, 32))), tmp.copy(pink).lerp(violet, isYarn ? ramp(i) : 0), { roughness: 0.65 }, `rotary-ring-${i}`);
+    const color = i >= active ? idle : isYarn ? yarnTint(theme, gamma[i], tmp) : pink;
+    const ring = clayMesh(kit, kit.bag.add(new TorusGeometry(R[i], 0.065, kit.seg(14, 8), kit.seg(64, 32))), color, { roughness: 0.65 }, `rotary-ring-${i}`);
     ring.position.set(cx[i], cy[i], 0);
-    ring.scale.x = stretch(i);
     kit.root.add(ring);
-    setTRS(cradles, k, cx[i], top + 0.06, 0);
-  });
+    setTRS(cradles, i, cx[i], top + 0.06, 0);
+  }
   commit(cradles);
+
+  if (isYarn) {
+    // Rim ticks, spaced by the effective wavelength: dense on untouched rings, sparse once slowed.
+    const counts = gamma.map((g, i) => (i < active ? Math.min(16, Math.max(4, Math.round(16 * (g + (1 - g) / s) * (kit.low ? 0.6 : 1)))) : 0));
+    const totalTicks = counts.reduce((sum, c) => sum + c, 0);
+    if (totalTicks > 0) {
+      const ticks = instanced(kit, roundedBoxGeo(kit, 0.1, 0.035, 0.08, 0.012), clayMat(kit, CLAY.navy, { roughness: 0.7 }), totalTicks, 'rim-ticks');
+      let k = 0;
+      for (let i = 0; i < N; i++)
+        for (let j = 0; j < counts[i]; j++) {
+          const a = Math.PI / 2 + (j / counts[i]) * Math.PI * 2;
+          const rr = R[i] + 0.085;
+          setTRS(ticks, k++, cx[i] + Math.cos(a) * rr, cy[i] + Math.sin(a) * rr, 0, 0, 0, a);
+        }
+      commit(ticks);
+      kit.root.add(ticks);
+    }
+  }
 
   const hubs = instanced(kit, ballGeo(kit, 0.085), clayMat(kit, CLAY.navy, { roughness: 0.7 }), N, 'ring-hubs');
   const hands = instanced(kit, roundedBoxGeo(kit, 1, 0.05, 0.05, 0.02), clayMat(kit, CLAY.navy, { roughness: 0.7 }), N, 'ring-hands');
@@ -82,18 +133,19 @@ export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContex
     radius: Math.max(2.6, total / 2 + 0.3),
     halo: { radius: Math.max(2.7, total / 2 + 0.35), y: FLOOR + 0.02, color: theme.slot.posenc },
     update(a) {
-      // One token per hop; each ring advances by its own θ_i (in turns).
+      // One token per hop; each ring advances by its own θ_i (in turns). Idle rings stay at 12 o'clock.
       const tok = stepEase(a.flow * 1.5);
-      const hop = bump(wrap01(a.flow * 1.5) - 0.78, 60);
+      const hop = gaussBump(wrap01(a.flow * 1.5) - 0.78, 60);
       phaseClay(a, pc);
       for (let i = 0; i < N; i++) {
+        const on = i < active;
         const ang = Math.PI / 2 - tok * turns[i] * Math.PI * 2;
-        const sx = stretch(i);
-        const bx = Math.cos(ang) * R[i] * sx, by = Math.sin(ang) * R[i];
-        const len = Math.hypot(bx, by) - 0.1;
-        setTRS(hands, i, cx[i] + (bx * len) / (2 * (len + 0.1)), cy[i] + (by * len) / (2 * (len + 0.1)), 0.05, 0, 0, Math.atan2(by, bx), len, 1, 1);
-        setTRS(balls, i, cx[i] + bx, cy[i] + by, 0.02, 0, 0, 0, 1 + 0.18 * hop * a.activity);
-        setColor(balls, i, tmp.copy(cream).lerp(pc, 0.35 * hop * a.activity));
+        const bx = Math.cos(ang) * R[i], by = Math.sin(ang) * R[i];
+        const len = R[i] - 0.1;
+        setTRS(hands, i, cx[i] + (bx * len) / (2 * R[i]), cy[i] + (by * len) / (2 * R[i]), 0.05, 0, 0, ang, len, 1, 1);
+        const lift = on ? hop * a.activity : 0;
+        setTRS(balls, i, cx[i] + bx, cy[i] + by, 0.02, 0, 0, 0, 1 + 0.18 * lift);
+        setColor(balls, i, on ? tmp.copy(cream).lerp(pc, 0.35 * lift) : idle);
       }
       commit(hands);
       commit(balls, true);
@@ -103,9 +155,9 @@ export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContex
 
 /**
  * ALiBi: one staircase of clay cubes per head on a terraced bone tray. Cube height is the bias at
- * that query–key distance, falling linearly at the head's slope m_h, so the steep heads (front,
- * coral) drop off quickly and the shallow heads (back, amber, raised) stay tall. A cream ball per
- * head hops down its staircase as tokens stream in.
+ * that query–key distance, falling linearly at the head's slope m_h = 2^(−slopeBase·h/H), so the
+ * steep heads (front, coral) drop off quickly and the shallow heads (back, amber, raised) stay
+ * tall. A cream ball per head hops down its staircase as tokens stream in.
  */
 export function buildAlibi(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'alibi');
@@ -208,25 +260,39 @@ export function buildNope(_params: Params, theme: Theme, ctx: VisualBuildContext
 
 /**
  * Learned absolute: a xylophone of clay bars, one per trained position (count ∝ log max positions),
- * each bar's height its own learned value, rose → violet along the sequence. The current position's
- * bar lifts and takes the phase colour while a cream ball hops from bar to bar.
+ * each bar's height its own learned value, rose → violet along the sequence, closed on the right by
+ * a chunky navy L_max end-stop. The current position's bar lifts and takes the phase colour while a
+ * cream ball hops from bar to bar. When the training sequence is longer than the table, the stop
+ * turns coral, one or two ghost positions stand beyond it (positions with no embedding) and the
+ * ball slams into the stop instead of resting on the last bar.
  */
 export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'learned-absolute');
-  const maxPos = numAny(params, ['maxPositions', 'maxPos', 'maxSeqLen'], ctx.config.training.seqLen || 4096, 16, 1e7);
+  const seqLen = ctx.config.training.seqLen || 0;
+  const maxPos = numAny(params, ['maxPositions', 'maxPos', 'maxSeqLen'], seqLen || 4096, 16, 1e7);
+  const overflow = seqLen > maxPos;
+  const ghosts = overflow ? (seqLen >= 2 * maxPos ? 2 : 1) : 0;
   const P = Math.round(Math.min(10, Math.max(5, Math.log2(maxPos) - 4)));
   const rand = seeded('learned-abs');
   const PH = 0.22;
   const top = FLOOR + PH;
-  kit.root.add(plinth(kit, 4.8, PH, 1.8, FLOOR, CLAY.bone, 0.1, 'learned-plinth'));
+  kit.root.add(plinth(kit, 5.4, PH, 1.8, FLOOR, CLAY.bone, 0.1, 'learned-plinth'));
+  const SPAN = 3.6, LEFT = -2.4;
+  const pitch = SPAN / P;
+  const w = pitch * 0.78;
+  const x0 = LEFT + pitch / 2;
+  const wallX = LEFT + SPAN + 0.14;
   // Two navy rails under the bars, as on a xylophone frame.
-  const rails = instanced(kit, roundedBoxGeo(kit, 4.2, 0.1, 0.12, 0.04), clayMat(kit, CLAY.navy, { roughness: 0.7 }), 2, 'learned-rails');
-  setTRS(rails, 0, 0, top + 0.05, 0.42);
-  setTRS(rails, 1, 0, top + 0.05, -0.42);
+  const rails = instanced(kit, roundedBoxGeo(kit, SPAN + 0.3, 0.1, 0.12, 0.04), clayMat(kit, CLAY.navy, { roughness: 0.7 }), 2, 'learned-rails');
+  setTRS(rails, 0, LEFT + SPAN / 2, top + 0.05, 0.42);
+  setTRS(rails, 1, LEFT + SPAN / 2, top + 0.05, -0.42);
   commit(rails);
   kit.root.add(rails);
-  const pitch = 4.0 / P;
-  const w = pitch * 0.78;
+  // L_max end-stop: coral when the sequence runs past the table.
+  const wallH = 1.65;
+  const wall = clayMesh(kit, roundedBoxGeo(kit, 0.22, wallH, 1.3, 0.07), overflow ? theme.accent.coral : CLAY.navy, { roughness: 0.7 }, 'lmax-stop');
+  wall.position.set(wallX, top + wallH / 2, 0);
+  kit.root.add(wall);
   const bars = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.1), instanceClay(kit, { roughness: 0.75 }), P, 'pos-tiles');
   const H = new Float32Array(P);
   const colors: Color[] = [];
@@ -236,14 +302,24 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
     colors.push(new Color().copy(rose).lerp(violet, p / (P - 1)));
   }
   kit.root.add(bars);
+  if (ghosts > 0) {
+    // Positions past L_max: see-through stubs with no learned value behind the wall.
+    const gp = Math.min(pitch, 0.5);
+    const g = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.1), clayMat(kit, new Color(theme.accent.coral).lerp(new Color(CLAY.bone), 0.4), { opacity: 0.4, roughness: 0.8 }), ghosts, 'overflow-ghosts');
+    for (let k = 0; k < ghosts; k++) {
+      const gh = 0.5 - 0.15 * k;
+      setTRS(g, k, wallX + 0.11 + 0.1 + gp * (k + 0.5), top + 0.1 + gh / 2, 0, 0, 0, 0, gp * 0.78, gh, 1.1);
+    }
+    commit(g);
+    kit.root.add(g);
+  }
   const ball = instanced(kit, ballGeo(kit, Math.min(0.14, w * 0.35)), clayMat(kit, CLAY.cream, { roughness: 0.6 }), 1, 'learned-ball');
   kit.root.add(ball);
-  const x0 = -((P - 1) * pitch) / 2;
   const br = Math.min(0.14, w * 0.35);
   const pc = new Color(), tmp = new Color();
   return finishKit(kit, {
-    radius: 2.6,
-    halo: { radius: 2.7, y: FLOOR + 0.02, color: theme.accent.rose },
+    radius: 2.8,
+    halo: { radius: 2.9, y: FLOOR + 0.02, color: theme.accent.rose },
     update(a) {
       const s = stepEase(wrap01(a.flow * 0.2) * P, 0.5);
       const cur = Math.min(P - 1, Math.floor(s)), f = s - cur;
@@ -255,9 +331,19 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
         setColor(bars, p, tmp.copy(colors[p]).lerp(pc, k));
       }
       commit(bars, true);
-      const nx = Math.min(P - 1, cur + 1);
-      const y0 = top + 0.22 + H[cur], y1 = top + 0.22 + H[nx];
-      setTRS(ball, 0, x0 + (cur + (nx > cur ? f : 0)) * pitch, y0 + (y1 - y0) * f + br + Math.sin(Math.PI * f) * 0.3, 0);
+      const y0 = top + 0.22 + H[cur];
+      if (cur === P - 1 && overflow) {
+        // The hop past the last bar hits the stop and bounces back.
+        const reach = Math.sin(Math.PI * f);
+        const xb = x0 + cur * pitch;
+        setTRS(ball, 0, xb + (wallX - 0.11 - br - xb) * reach, y0 + br + reach * 0.3, 0);
+        wall.position.x = wallX + 0.05 * gaussBump(f - 0.5, 40);
+      } else {
+        const nx = Math.min(P - 1, cur + 1);
+        const y1 = top + 0.22 + H[nx];
+        setTRS(ball, 0, x0 + (cur + (nx > cur ? f : 0)) * pitch, y0 + (y1 - y0) * f + br + Math.sin(Math.PI * f) * 0.3, 0);
+        wall.position.x = wallX;
+      }
       commit(ball);
     },
   });

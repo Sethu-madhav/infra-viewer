@@ -1,5 +1,5 @@
 import { defineModule } from '@/core/defineModule';
-import { attentionMetrics, attentionStats, causalMeanContext, groupedShape, kvHeadIssues } from '../_shared/attention';
+import { attentionMetrics, attentionStats, causalMeanContext, groupedShape, kvHeadIssues, modelShapeIssues } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './swa.visual';
 
 /** Sliding-window attention: each token attends to the previous `window` tokens (Mistral 7B, GQA K/V). */
@@ -23,6 +23,7 @@ export default defineModule({
   computeMetrics: (ctx, p) => attentionMetrics(ctx, groupedShape(ctx, p.numKvHeads, false, p.window)),
   compatibility: (ctx, p) => [
     ...kvHeadIssues(ctx, p.numKvHeads),
+    ...modelShapeIssues(ctx),
     ...(p.window >= ctx.training.seqLen ? [{ severity: 'info' as const, message: `Window ${p.window} ≥ seqLen ${ctx.training.seqLen}: identical to full causal attention` }] : []),
   ],
   inspect: (p, ctx, r) => {

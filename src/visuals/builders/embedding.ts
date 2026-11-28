@@ -6,7 +6,7 @@ import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { bool, num } from '../lib/params';
 import { hash01 } from '../lib/rng';
 import { CLAY } from '../theme';
-import { ballGeo, clayMesh, instanceClay, plinth, sheetGeo, wrap01 } from './clay-forms';
+import { ballGeo, clayMesh, instanceClay, plinth, sheetGeo, wrap01 } from '../lib/clay';
 
 const SHEET_T = 0.12;
 const SHEET_GAP = 0.3;

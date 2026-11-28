@@ -6,10 +6,10 @@ import { HeatFx } from './heat';
 
 /** Smoothed per-visual animation state, updated once per frame by the handle. */
 export interface Anim {
-  /** Visual clock (runs at ~18% speed while paused for idle motion). */
+  /** Visual clock: speed × stepRate while playing, a gentle 18% idle breath while paused. */
   t: number;
   dt: number;
-  /** Integrated phase flow (+ forward / − backward / ~0 during loss & sync). */
+  /** Integrated phase flow (+ forward / − backward / ~0 during loss & sync); held while paused. */
   flow: number;
   /** Smoothed direction −1..1. */
   dir: number;
@@ -20,7 +20,7 @@ export interface Anim {
   stepT: number;
   stepIndex: number;
   playing: boolean;
-  /** Smoothed phase colour (HDR). */
+  /** Smoothed phase colour, plain paint range (0..1). */
   phaseColor: Color;
   /** True on the first frame of a new step / new phase. */
   stepChanged: boolean;
@@ -38,6 +38,7 @@ export interface KitUniforms {
   uHeatColor: { value: Color };
   uBoost: { value: number };
   uGhost: { value: number };
+  uNight: { value: number };
 }
 
 export interface Kit {
@@ -54,7 +55,42 @@ export interface Kit {
 }
 
 const PHASE_DIR: Record<TrainingPhase, number> = { forward: 1, loss: 0.08, backward: -1, sync: 0 };
-const PHASE_GAIN = 1.8;
+/** anim.phaseColor / uPhaseColor = theme phase colour × this gain. 1: they stay in paint range. */
+export const PHASE_GAIN = 1.0;
+/** Share of real time the visual clock keeps running while paused (idle breathing). */
+const PAUSED_RATE = 0.18;
+
+/**
+ * The shared animation clock rules, for visuals and scene-built extras alike:
+ * - playing: `t` and `flow` advance at `speed × stepRate` (the playback speed and how fast this
+ *   side's training steps run relative to the slower config), `dir` eases toward the phase's
+ *   direction (faster at high rates so fast playback doesn't lag a phase behind);
+ * - paused / scrubbing: `t` breathes at 18% of real time, `dir` turns to the scrubbed phase's
+ *   direction, and `flow` holds still, so scrubbing never drifts the backward pass forward.
+ */
+export class ClockIntegrator {
+  t = 0;
+  flow = 0;
+  dir = 1;
+  /** Clamped frame delta of the last step. */
+  dt = 0;
+
+  step(f: FrameState): this {
+    const dt = Math.min(Math.max(f.dt || 0, 0), 0.1);
+    this.dt = dt;
+    const target = PHASE_DIR[f.phase] ?? 0;
+    if (f.playing) {
+      const rate = Math.max(0, (f.speed ?? 1) * (f.stepRate ?? 1));
+      this.t += dt * rate;
+      this.dir += (target - this.dir) * Math.min(1, dt * 4 * Math.max(1, Math.sqrt(rate)));
+      this.flow += dt * rate * this.dir;
+    } else {
+      this.t += dt * PAUSED_RATE;
+      this.dir += (target - this.dir) * Math.min(1, dt * 4);
+    }
+    return this;
+  }
+}
 
 export function createKit(theme: Theme, ctx: VisualBuildContext, name: string): Kit {
   const root = new Group();
@@ -71,6 +107,7 @@ export function createKit(theme: Theme, ctx: VisualBuildContext, name: string): 
     uHeatColor: fx.uniforms.uHeatColor,
     uBoost: fx.uniforms.uBoost,
     uGhost: fx.uniforms.uGhost,
+    uNight: fx.uniforms.uNight,
   };
   const anim: Anim = {
     t: 0,
@@ -121,14 +158,15 @@ export function finishKit(kit: Kit, opts: FinishOptions): VisualHandle {
     const geo = bag.add(new RingGeometry(h.radius * 0.92, h.radius, kit.seg(96, 48), 1));
     const mat = bag.add(
       new MeshBasicMaterial({
-        // Selection reads as a dark ink ring on the clay stage (the canvas's dark "selected" chip).
+        // Selection reads as a dark ink ring on the pale stages (the canvas's dark "selected" chip);
+        // HeatFx swaps it to a light ring (h.color ?? bone) on the night stage.
         color: new Color(CLAY.ink),
         transparent: true,
         depthWrite: false,
         side: DoubleSide,
       }),
     );
-    fx.registerHalo(mat);
+    fx.registerHalo(mat, 0.9, h.color);
     const ring = new Mesh(geo, mat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = h.y;
@@ -139,18 +177,20 @@ export function finishKit(kit: Kit, opts: FinishOptions): VisualHandle {
   let lastPhase: TrainingPhase | null = null;
   let lastStep = -1;
   let disposed = false;
+  const clk = new ClockIntegrator();
+  clk.dir = anim.dir;
   return {
     object: root,
     radius: opts.radius,
     update(f: FrameState) {
       if (disposed) return;
-      const dt = Math.min(Math.max(f.dt || 0, 0), 0.1);
-      const speed = f.playing ? 1 : 0.18;
+      clk.step(f);
+      const dt = clk.dt;
       const k = Math.min(1, dt * 4);
       anim.dt = dt;
-      anim.t += dt * speed;
-      anim.dir += ((f.playing ? PHASE_DIR[f.phase] ?? 0 : 0.15) - anim.dir) * k;
-      anim.flow += dt * speed * anim.dir;
+      anim.t = clk.t;
+      anim.dir = clk.dir;
+      anim.flow = clk.flow;
       anim.activity += ((f.playing ? 1 : 0.25) - anim.activity) * k;
       anim.phaseColor.lerp(phaseTargets[f.phase] ?? phaseTargets.forward, Math.min(1, dt * 5));
       anim.phaseChanged = f.phase !== lastPhase;

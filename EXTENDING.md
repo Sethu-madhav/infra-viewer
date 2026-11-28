@@ -21,7 +21,7 @@ custom animated 3D visual.
 ```ts
 import { Mesh, TorusGeometry } from 'three';
 import { defineModule } from '@/core/defineModule';
-import { createKit, finishKit, glowMat, normSiteYs, qkNormRings } from '@/visuals/lib';
+import { clayMat, createKit, finishKit, normSiteYs, qkNormRings } from '@/visuals/lib';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
 
 /** DyT: y = γ·tanh(α·x) + β — an element-wise, reduction-free drop-in for LayerNorm. */
@@ -47,7 +47,7 @@ export default defineModule({
     const ys = normSiteYs(p, ctx.anchors); // pre / post / sandwich, same sites as RMSNorm
     const geo = kit.bag.add(new TorusGeometry(3.4, 0.06, 8, kit.seg(128, 64)));
     geo.rotateX(Math.PI / 2);
-    const mat = glowMat(kit, theme.accent.magenta, 2.6);
+    const mat = clayMat(kit, theme.accent.magenta, { roughness: 0.7 });
     const rings = ys.map((y) => {
       const m = new Mesh(geo, mat);
       m.position.y = y;
@@ -115,7 +115,9 @@ and the raw `config` for cross-slot checks.
 
 - `createKit(theme, ctx, name)` returns `{ root, bag, fx, u, anim, seg }`. Add every geometry, material and texture to `kit.bag` and it is freed on dispose.
 - `finishKit(kit, { radius, halo, update })` returns a `VisualHandle` with the shared animation clock, heatmap tint, hover/selection halo and disposal. `update(anim, frame)` runs every frame. Mutate objects there; don't allocate or set React state.
-- Materials: `glowMat`, `glassMat`, `heroGlassMat`, `metalMat`, `crystalMat`, `rimMat`, `beamMat`, `vortexMat`, `particleMat`, `tileGridMat`, `phaseRingMat`. Custom shaders read the kit uniforms (`uTime`, `uFlow`, `uDir`, `uPhaseColor`, `uHeat`) so they follow the training-phase animation and heatmap automatically.
+- Materials: `clayMat` (matte clay, the default), `glassMat` (frosted translucent clay), `lineMat`, `beamMat` (clay pipes with travelling bands) and `particleMat` (flow balls). Use `instanceClay` for an `InstancedMesh` coloured per instance, and `makeClayMaterial` for scene-built parts outside a kit. Custom shaders read the kit uniforms (`uTime`, `uFlow`, `uDir`, `uPhaseColor`, `uHeat`, `uNight`) so they follow the training-phase animation, heatmap and stage tone automatically.
+- Clay primitives (`src/visuals/lib/clay.ts`): `puckGeo`, `washerGeo`, `sectorGeo`, `roundedBoxGeo`, `beanGeo`, `ballGeo`, `slabFromShape`, `clayMesh`, `clayPipe`, `plinth`, `diorama`, plus animation helpers (`gaussBump`, `cosBump`, `wrap01`, `stepEase`, `phaseClay`).
+- `ClockIntegrator` (`lib/kit.ts`) applies the shared clock rules (playback speed × step rate while playing, flow held while paused) for animated parts built outside `finishKit`.
 - `instanced(kit, geo, mat, count, name)`, `setTRS`, `commit` draw repeated parts in one call.
 - `normSiteYs(params, anchors)` and `qkNormRings(kit, params, anchors, color)` place norm collars from the shared `placement` / `qkNorm` params, so every Normalization module follows the user's choice after a hot-swap.
 - `ctx.anchors` (`LAYER_ANCHORS`) gives the y positions of the layer block (embedding −8, posenc −3.6, attention 0, FFN 7.4, …). `ctx.sim` holds the live `SimulationResult` if the geometry should reflect numbers.
