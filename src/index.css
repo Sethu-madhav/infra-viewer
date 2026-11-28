@@ -2128,6 +2128,26 @@ button:disabled {
 .lb-modal .lb-inspect-head h3::before {
   content: none;
 }
+/* The inspect card's name and close button stay pinned while the body scrolls under them. The
+   header bleeds over the card's padding so scrolled content never peeks out above it. */
+.lb-inspect > .lb-inspect-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: -16px -18px 0;
+  padding: 16px 18px 10px;
+  background: var(--surface-2);
+}
+/* Adjustable controls lead the card, closed off from the reading below by a hairline. */
+.lb-inspect-controls {
+  margin-top: 6px;
+  padding-bottom: 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.lb-inspect-controls .lb-zoom-micro {
+  margin: 14px 0 0;
+}
 .lb-inspect-head .lb-kicker {
   display: flex;
   align-items: center;
