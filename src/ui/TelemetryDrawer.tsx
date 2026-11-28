@@ -206,6 +206,7 @@ export function TelemetryDrawer() {
     <aside className="lb-drawer lb-glass" aria-label="Training telemetry">
       <header className="lb-panel-head">
         <div>
+          <div className="lb-kicker">Telemetry · per step</div>
           <h2>
             Training
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}

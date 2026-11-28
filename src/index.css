@@ -201,6 +201,7 @@ button:disabled {
 .lb-side-btn::before,
 .lb-swatch::before,
 .lb-ghost-note::before,
+.lb-status-dot,
 .lb-inspect-head h3::before {
   --s: var(--c, var(--ink-3));
   content: '';
@@ -1458,6 +1459,199 @@ button:disabled {
     0 0 0 3.5px var(--ink);
 }
 
+/* ───────────── Status line (current view, top centre) ───────────── */
+
+/* A small flat plate over the stage, centred between the open panels like the diff banner. */
+.lb-status {
+  position: absolute;
+  top: calc(var(--top-h) + var(--gap));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100vw - 2 * var(--gap)));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  box-shadow: var(--lift);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: lb-in var(--m-in) var(--ease);
+}
+.lb-app.has-sidebar .lb-status {
+  left: calc(50% + var(--side-w) / 2);
+  max-width: calc(100vw - var(--side-w) - 2 * var(--gap));
+}
+.lb-app.has-drawer .lb-status {
+  left: calc(50% - var(--drawer-w) / 2);
+  max-width: calc(100vw - var(--drawer-w) - 2 * var(--gap));
+}
+.lb-app.has-sidebar.has-drawer .lb-status {
+  left: calc(50% + (var(--side-w) - var(--drawer-w)) / 2);
+  max-width: calc(100vw - var(--side-w) - var(--drawer-w) - 2 * var(--gap));
+}
+.lb-status-dot {
+  --c: var(--accent);
+  width: 8px;
+  height: 8px;
+}
+.lb-status-n {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.lb-status-sub {
+  font-weight: 400;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ───────────── Field guide (first-visit controls card) ───────────── */
+
+.lb-guide {
+  position: absolute;
+  left: var(--gap);
+  bottom: calc(var(--tl-h) + var(--gap));
+  width: min(420px, calc(100vw - 2 * var(--gap)));
+  padding: 14px;
+  animation: lb-in var(--m-in) var(--ease);
+}
+.lb-app.has-sidebar .lb-guide {
+  left: calc(var(--side-w) + var(--gap));
+  width: min(420px, calc(100vw - var(--side-w) - 2 * var(--gap)));
+}
+.lb-guide-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.lb-guide h3 {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.lb-guide-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: stretch;
+  gap: 8px;
+}
+.lb-guide-or {
+  align-self: center;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.lb-guide-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-align: center;
+}
+.lb-guide-tile p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+.lb-guide-tile b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+.lb-guide-mouse {
+  position: relative;
+  width: 20px;
+  height: 30px;
+  border: 1.5px solid var(--ink-2);
+  border-radius: 10px;
+}
+.lb-guide-mouse::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+  background: var(--accent);
+  animation: lb-wheel 1.8s var(--ease) infinite;
+}
+@keyframes lb-wheel {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  70% {
+    transform: translateY(7px);
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.lb-keys {
+  display: flex;
+  gap: 4px;
+}
+.lb-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+.lb-guide-more {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px 12px;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.lb-guide-more li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lb-guide-more .lb-key {
+  min-width: 22px;
+  height: 20px;
+  font-size: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-status,
+  .lb-guide,
+  .lb-guide-mouse::after {
+    animation: none;
+  }
+}
+
 /* ───────────── Diff banner / legends / toasts ───────────── */
 
 /* Floating cards over the stage, centred between whichever docked panels are open. */
@@ -2070,6 +2264,24 @@ button:disabled {
 }
 .lb-inspect-block {
   margin: 16px 0 4px;
+}
+/* Authors and year under the module name. */
+.lb-inspect-byline {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+/* Section label followed by a hairline to the card edge. */
+.lb-kicker--rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lb-kicker--rule::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 .lb-io {
   width: 100%;

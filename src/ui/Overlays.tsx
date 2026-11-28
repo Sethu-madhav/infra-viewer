@@ -1,9 +1,115 @@
-import type { BottleneckKind, SimulationResult } from '@/core/types';
+import type { BottleneckKind, SimulationResult, ZoomLevel } from '@/core/types';
 import { THEME } from '@/visuals/theme';
-import { useStore } from '@/state/store';
+import { registry } from '@/core/registry';
+import { ZOOM_LEVELS, useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
-import { fmtBytes, fmtDays, fmtDeltaPct, fmtRatio, fmtTflops, fmtUsd } from './format';
+import { fmtBytes, fmtDays, fmtDeltaPct, fmtInt, fmtRatio, fmtTflops, fmtUsd } from './format';
 import { Icon } from './icons';
+import { setGuideOpen, useGuideOpen } from './guide';
+
+/* ───────────────────────── Chapter status (current view, top centre) ───────────────────────── */
+
+export const ZOOM_LABEL: Record<ZoomLevel, string> = { cluster: 'Cluster', stack: 'Model stack', layer: 'Layer', micro: 'Micro-kernel' };
+
+/** Two-digit chapter number for a zoom level ("01" … "04"). */
+export const zoomIndex = (z: ZoomLevel) => String(ZOOM_LEVELS.indexOf(z) + 1).padStart(2, '0');
+
+/**
+ * One line naming where the camera is, like a chapter heading: "● 03 · LAYER · ONE TRANSFORMER
+ * BLOCK". The dot takes the colour of the dominant bottleneck, so it doubles as a status light.
+ * Hidden in A/B mode, where the diff banner owns this spot.
+ */
+export function ChapterStatus() {
+  const zoom = useStore((s) => s.zoom);
+  const abMode = useStore((s) => s.abMode);
+  const side = useStore((s) => s.activeSide);
+  const microId = useStore((s) => s.configs[s.activeSide].slots[s.microSlot].moduleId);
+  const sim = useSim(side);
+  if (abMode !== 'off') return null;
+  let sub = '';
+  if (zoom === 'cluster' && sim) {
+    const c = sim.context.cluster;
+    sub = `${fmtInt(c.gpuCount)} × ${c.accelerator.name} · ${fmtInt(sim.context.derived.nodeCount)} nodes`;
+  } else if (zoom === 'stack' && sim) {
+    const pp = sim.context.parallel.pp;
+    sub = `${sim.context.model.nLayers} layers · ${pp} pipeline stage${pp === 1 ? '' : 's'}`;
+  } else if (zoom === 'layer') {
+    sub = 'One transformer block, dissected';
+  } else if (zoom === 'micro') {
+    sub = `${registry.get(microId)?.meta.name ?? microId}, up close`;
+  }
+  const dominant = sim?.bottleneck.dominant;
+  return (
+    <div className="lb-status" key={zoom}>
+      <span
+        className="lb-status-dot"
+        style={dominant ? { ['--c' as string]: THEME.bottleneck[dominant] } : undefined}
+        title={dominant ? `${dominant}-bound` : undefined}
+      />
+      <span className="lb-status-n">{zoomIndex(zoom)}</span>
+      <span>{ZOOM_LABEL[zoom]}</span>
+      {sub && <span className="lb-status-sub">· {sub}</span>}
+    </div>
+  );
+}
+
+/* ───────────────────────── Field guide (controls card) ───────────────────────── */
+
+const MORE_KEYS: { key: string; label: string }[] = [
+  { key: 'Space', label: 'Play / pause' },
+  { key: 'H', label: 'Bottleneck heatmap' },
+  { key: 'B', label: 'Cycle A/B compare' },
+  { key: 'Esc', label: 'Reframe the view' },
+];
+
+export function FieldGuide() {
+  const open = useGuideOpen();
+  if (!open) return null;
+  return (
+    <section className="lb-guide lb-glass" aria-label="Field guide">
+      <header className="lb-guide-head">
+        <div>
+          <div className="lb-kicker">Field guide</div>
+          <h3>Find your way around the model</h3>
+        </div>
+        <button type="button" className="lb-icon-btn" onClick={() => setGuideOpen(false)} aria-label="Close guide" title="Close (Esc) · reopen with ?">
+          <Icon name="close" />
+        </button>
+      </header>
+      <div className="lb-guide-grid">
+        <div className="lb-guide-tile">
+          <span className="lb-guide-mouse" aria-hidden="true" />
+          <p>
+            <b>Drag &amp; scroll</b>
+            Orbit and zoom; click any block to inspect it
+          </p>
+        </div>
+        <span className="lb-guide-or">OR</span>
+        <div className="lb-guide-tile">
+          <span className="lb-keys" aria-hidden="true">
+            {ZOOM_LEVELS.map((z, i) => (
+              <span key={z} className="lb-key">
+                {i + 1}
+              </span>
+            ))}
+          </span>
+          <p>
+            <b>Number keys</b>
+            Jump from cluster down to a single kernel
+          </p>
+        </div>
+      </div>
+      <ul className="lb-guide-more">
+        {MORE_KEYS.map((k) => (
+          <li key={k.key}>
+            <span className="lb-key">{k.key}</span>
+            {k.label}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 /* ───────────────────────── A/B diff banner ───────────────────────── */
 

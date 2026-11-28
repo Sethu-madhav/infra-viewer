@@ -23,6 +23,8 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
   const sim = useSim(side);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
+  // Byline under the name: the paper's authors and year ("Ainslie et al. 2023"), else the short name.
+  const byline = mod?.meta.paperCitation?.label.split(' — ')[0] ?? mod?.meta.shortName;
 
   let info: InspectInfo | null = null;
   if (mod?.inspect && sim) {
@@ -51,6 +53,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
             {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
           </div>
           <h3>{mod?.meta.name ?? sel.moduleId}</h3>
+          {byline && byline !== mod?.meta.name && <div className="lb-inspect-byline">{byline}</div>}
         </div>
         <button type="button" className="lb-icon-btn" aria-label="Close" onClick={() => select(null)}>
           <Icon name="close" />
@@ -61,7 +64,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
         <SeverityChip b={sim?.bottleneck.bySlot[slot]} />
         {mod?.meta.paperCitation && (
           <a href={mod.meta.paperCitation.url} target="_blank" rel="noreferrer" className="lb-cite">
-            ↗ {mod.meta.paperCitation.label}
+            ↗ Read the paper
           </a>
         )}
       </div>
@@ -75,7 +78,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
 
       {info && info.tensorIO.length > 0 && (
         <div className="lb-inspect-block">
-          <div className="lb-kicker">Tensor I/O</div>
+          <div className="lb-kicker lb-kicker--rule">Tensor I/O</div>
           <table className="lb-io">
             <tbody>
               {info.tensorIO.map((t, i) => (
@@ -90,7 +93,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       )}
       {info && info.equations.length > 0 && (
         <div className="lb-inspect-block">
-          <div className="lb-kicker">Equations</div>
+          <div className="lb-kicker lb-kicker--rule">Equations</div>
           {info.equations.map((eq, i) => (
             <pre key={i} className="lb-eq">
               {eq}
@@ -116,7 +119,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       {!info && <p className="lb-inspect-note lb-muted">{sim ? 'No inspect payload for this module.' : 'Simulator not ready — metrics unavailable.'}</p>}
 
       <div className="lb-inspect-block">
-        <div className="lb-kicker">Swap module</div>
+        <div className="lb-kicker lb-kicker--rule">Swap module</div>
         <ModuleChips side={side} slot={slot} />
       </div>
       <ParamControls side={side} slot={slot} />
