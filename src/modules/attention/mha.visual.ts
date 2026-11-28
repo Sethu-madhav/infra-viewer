@@ -2,7 +2,7 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { buildMha } from '@/visuals/builders/attention';
 import { buildHeadMapping, kvAccent } from '@/visuals/builders/attentionMicro';
 
-/** MHA: cathedral of cyan Q / magenta K / violet V crystal columns, one set per head. */
+/** MHA: one two-tone K/V clay drum per query head (height ∝ √headDim, gold bias ring with qkvBias). */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildMha(params, theme, ctx);
 }

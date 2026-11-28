@@ -42,12 +42,12 @@ void main() {
   p.y = -p.y;
   float r2 = dot(p, p);
   if (r2 > 1.0) discard;
-  // Sphere normal from the sprite coordinate, lit like the rest of the clay (key upper left).
+  // Sphere normal from the sprite coordinate (view space), taken to world space so the balls are
+  // lit by the stage's key light like the rest of the clay, whatever the camera angle.
   vec3 n = vec3(p, sqrt(1.0 - r2));
-  float key = max(dot(n, normalize(vec3(-0.5, 0.75, 0.45))), 0.0);
-  float hemi = mix(0.62, 1.0, n.y * 0.5 + 0.5);
-  vec3 c = mix(uColor, uPhaseColor / 1.8, clamp(uPhaseMix * 0.5, 0.0, 1.0)) * (0.88 + 0.24 * vSeed);
-  vec3 col = c * (hemi * 0.8 + key * 0.45) * mix(0.78, 1.0, smoothstep(1.0, 0.55, r2));
+  vec3 nW = normalize((vec4(n, 0.0) * viewMatrix).xyz);
+  vec3 c = mix(uColor, uPhaseColor, clamp(uPhaseMix * 0.5, 0.0, 1.0)) * (0.88 + 0.24 * vSeed);
+  vec3 col = c * lbClayLight(nW) * mix(0.78, 1.0, smoothstep(1.0, 0.55, r2));
   gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
 }
 `;

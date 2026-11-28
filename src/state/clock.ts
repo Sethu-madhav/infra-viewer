@@ -1,6 +1,6 @@
 import type { SimulationResult, TrainingPhase } from '@/core/types';
 import type { Side } from './store';
-import { useStore } from './store';
+import { SPEED_SCALE, useStore } from './store';
 
 export const PHASES: readonly TrainingPhase[] = ['forward', 'loss', 'backward', 'sync'];
 
@@ -80,7 +80,7 @@ class TrainingClock {
     if (!playing || dt === 0) return;
     for (const side of ['a', 'b'] as const) {
       const c = this.sides[side];
-      c.stepT += (dt * speed) / c.visualStepS;
+      c.stepT += (dt * speed * SPEED_SCALE) / c.visualStepS;
       if (c.stepT >= 1) {
         const whole = Math.floor(c.stepT);
         c.stepIndex += whole;
@@ -101,6 +101,15 @@ class TrainingClock {
       this.sides[side].stepIndex = 0;
       this.sides[side].stepT = 0;
     }
+  }
+
+  /**
+   * Training-step rate of a side relative to the reference (slower) config: BASE_STEP_VISUAL_S /
+   * visualStepS, e.g. 1 for the slower config and 2 for a config whose steps are twice as fast.
+   */
+  stepRate(side: Side): number {
+    const s = this.sides[side].visualStepS;
+    return s > 0 ? BASE_STEP_VISUAL_S / s : 1;
   }
 
   /** Write phase + 0..1 progress inside it for a side into `out` (allocation-free). */

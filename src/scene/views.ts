@@ -1,4 +1,4 @@
-import type { ArchConfig, SimulationResult, Vec3, ZoomLevel } from '@/core/types';
+import type { ArchConfig, SimulationResult, SlotId, Vec3, ZoomLevel } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { clusterLayout } from '@/core/layout';
 
@@ -81,5 +81,36 @@ export function viewPose(zoom: ZoomLevel, config: ArchConfig, sim: SimulationRes
     }
     case 'micro':
       return { pos: [2, o[1] + 2.5, 13], target: [0, o[1], 0] };
+  }
+}
+
+/**
+ * Structural rebuild key per slot: only the parts of the config a slot's visual actually reads,
+ * so e.g. a model-size change doesn't rebuild the optimizer glyph, and a seqLen or GPU-count change
+ * does rebuild the visuals that depend on it.
+ */
+export function slotDepsKey(slot: SlotId, config: ArchConfig): string {
+  const { model, training, slots } = config;
+  switch (slot) {
+    case 'embedding':
+    case 'norm':
+      return JSON.stringify(model);
+    case 'posenc':
+    case 'attention':
+      return JSON.stringify([model, training.seqLen]);
+    case 'ffn':
+      return JSON.stringify([model, slots.parallelism]);
+    case 'kernel':
+      return JSON.stringify([model, training.seqLen, slots.hardware, slots.precision]);
+    case 'precision':
+      return JSON.stringify([slots.hardware]);
+    case 'optimizer':
+      return 'static';
+    case 'recompute':
+      return JSON.stringify([slots.kernel]);
+    case 'parallelism':
+      return JSON.stringify([slots.hardware]);
+    default:
+      return JSON.stringify(model);
   }
 }

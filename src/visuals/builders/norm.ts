@@ -3,7 +3,7 @@ import { createKit, finishKit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { normSiteYs, qkNormRings } from '../lib/normSites';
-import { ballGeo, CREAM, washerGeo } from './clay-attn';
+import { ballGeo, CREAM, washerGeo } from '../lib/clay';
 
 const RING_IN = 3.05;
 

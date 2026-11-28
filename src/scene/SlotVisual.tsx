@@ -6,6 +6,7 @@ import { registry } from '@/core/registry';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from '@/visuals/theme';
 import { enableShadows } from '@/visuals/lib/shadows';
+import { GHOST_OPACITY } from '@/visuals/lib/heat';
 import { useStore } from '@/state/store';
 import { registerMounted, unregisterMounted } from './mounted';
 import { useScene, type RuntimeEntry } from './sceneContext';
@@ -37,7 +38,7 @@ function ghostify(handle: VisualHandle) {
     if (!mat) return;
     for (const m of Array.isArray(mat) ? mat : [mat]) {
       m.transparent = true;
-      m.opacity = Math.min(m.opacity, 1) * 0.22;
+      m.opacity = Math.min(m.opacity, 1) * GHOST_OPACITY;
       m.depthWrite = false;
     }
     o.renderOrder = 10;

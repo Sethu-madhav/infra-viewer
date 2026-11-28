@@ -24,7 +24,7 @@ import { num, str } from '../lib/params';
 import { seeded } from '../lib/rng';
 import { CLAY } from '../theme';
 import { coreOrb } from './common';
-import { CLAY_IDLE, ballGeo, bump, clayMesh, instanceClay, puckGeo, roundPlinth, roundedBoxGeo, slabFromShape } from './clay-forms';
+import { CLAY_IDLE, ballGeo, gaussBump, clayMesh, instanceClay, puckGeo, roundPlinth, roundedBoxGeo, slabFromShape } from '../lib/clay';
 
 /**
  * Policy glyphs (precision, optimizer, recompute, parallelism): small clay dioramas on a round bone
@@ -127,7 +127,7 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
       const w = ((a.t * 0.6) % 1) * 4;
       for (let k = 0; k < n; k++) {
         const [x, y, z] = at[k];
-        const g = bump(y + 1.5 - w + 0.5, 3) * (0.3 + 0.7 * a.activity);
+        const g = gaussBump(y + 1.5 - w + 0.5, 3) * (0.3 + 0.7 * a.activity);
         const s = cellSize * (1 + 0.28 * g);
         const r = fmt === 'nvfp4' ? k : 0;
         setTRS(cells, k, x * spacing, y * spacing, z * spacing, r * 0.4, r * 0.7, 0, s, s * tall, s);

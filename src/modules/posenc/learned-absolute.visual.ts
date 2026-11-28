@@ -2,12 +2,12 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { buildLearnedAbsolute } from '@/visuals/builders/posenc';
 import { buildLearnedMicro } from '@/visuals/builders/posencMicro';
 
-/** Learned absolute: stacked prismatic position-embedding tiles at the input gate. */
+/** Learned absolute: a clay position-table track ending at a navy L_max stop (coral when seqLen overflows it). */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildLearnedAbsolute(params, theme, ctx);
 }
 
-/** Micro: the position table with the current position row lifting out. */
+/** Micro: the position table as a pegboard (rows ∝ log₂ maxPositions), current row pulled out, L_max stop below. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildLearnedMicro(params, theme, ctx);
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BufferGeometry, InstancedMesh, Material, Mesh, Object3D, Points, ShaderMaterial, LineSegments } from 'three';
+import { Box3, BufferGeometry, Color, InstancedMesh, Material, Mesh, MeshBasicMaterial, Object3D, Points, ShaderMaterial, LineSegments } from 'three';
 import type {
   AcceleratorSpec,
   ArchConfig,
@@ -16,7 +16,11 @@ import type {
 } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { registry } from '@/core/registry';
-import { THEME } from './theme';
+import { CLAY, THEME } from './theme';
+import { createKit, finishKit, type Anim } from './lib/kit';
+import { clayMat } from './lib/materials';
+import { instanceClay } from './lib/clay';
+import { GHOST_COLOR } from './lib/heat';
 
 type Factory = (params: Params, theme: Theme, ctx: VisualBuildContext, spec?: unknown) => VisualHandle;
 type VisualModule = Record<string, unknown>;
@@ -112,6 +116,7 @@ function collect(root: Object3D) {
   const geos = new Set<BufferGeometry>();
   const mats = new Set<Material>();
   let instances = 0;
+  const instanced = new Set<InstancedMesh>();
   root.traverse((o) => {
     const m = o as Mesh;
     if ((m as Mesh).isMesh || (o as Points).isPoints || (o as LineSegments).isLineSegments) {
@@ -121,21 +126,29 @@ function collect(root: Object3D) {
     }
     if ((o as InstancedMesh).isInstancedMesh) {
       const im = o as InstancedMesh;
+      instanced.add(im);
       instances += im.count;
       const arr = im.instanceMatrix.array;
       for (let i = 0; i < im.count * 16; i++) if (!Number.isFinite(arr[i])) throw new Error(`NaN instance matrix in ${im.name || o.type}`);
     }
   });
-  return { geos, mats, instances };
+  return { geos, mats, instances, instanced };
 }
 
 let disposedGeos: Set<BufferGeometry>;
 let disposedMats: Set<Material>;
+let disposedInstanced: Set<InstancedMesh>;
 beforeEach(() => {
   disposedGeos = new Set();
   disposedMats = new Set();
+  disposedInstanced = new Set();
   const g = BufferGeometry.prototype.dispose;
   const m = Material.prototype.dispose;
+  const im = InstancedMesh.prototype.dispose;
+  vi.spyOn(InstancedMesh.prototype, 'dispose').mockImplementation(function (this: InstancedMesh) {
+    disposedInstanced.add(this);
+    return im.call(this);
+  });
   vi.spyOn(BufferGeometry.prototype, 'dispose').mockImplementation(function (this: BufferGeometry) {
     disposedGeos.add(this);
     g.call(this);
@@ -150,7 +163,7 @@ afterEach(() => vi.restoreAllMocks());
 function check(handle: VisualHandle, label: string): void {
   expect(handle.object, label).toBeInstanceOf(Object3D);
   expect(Number.isFinite(handle.radius ?? 1), label).toBe(true);
-  const { geos, mats } = collect(handle.object);
+  const { geos, mats, instanced } = collect(handle.object);
   expect(geos.size, `${label}: has geometry`).toBeGreaterThan(0);
   for (const m of mats) {
     if (m instanceof ShaderMaterial) {
@@ -163,6 +176,7 @@ function check(handle: VisualHandle, label: string): void {
   handle.dispose();
   for (const g of geos) expect(disposedGeos.has(g), `${label}: geometry disposed`).toBe(true);
   for (const m of mats) expect(disposedMats.has(m), `${label}: material ${m.type} disposed`).toBe(true);
+  for (const im of instanced) expect(disposedInstanced.has(im), `${label}: InstancedMesh ${im.name} disposed`).toBe(true);
   expect(handle.object.children.length, `${label}: cleared`).toBe(0);
   handle.dispose(); // idempotent
 }
@@ -256,5 +270,280 @@ describe('procedural visuals', () => {
     expect(ia.count).toBe(64);
     a.dispose();
     b.dispose();
+  });
+
+  it('micro dioramas never sink below the stage floor (VIEW_ORIGIN.micro y = 5)', () => {
+    for (const [path, mod] of entries) {
+      const slot = path.split('/')[2] as SlotId;
+      const fn = mod.createMicroVisual as Factory | undefined;
+      if (!fn) continue;
+      const h = fn({}, THEME, ctxFor(slot, 'micro', 'high'));
+      h.object.updateMatrixWorld(true);
+      const box = new Box3().setFromObject(h.object);
+      expect(box.min.y, path).toBeGreaterThanOrEqual(-5.0 - 1e-3);
+      h.dispose();
+    }
+  });
+});
+
+/* ───────────────────────── HeatFx, halos and the shared clock ───────────────────────── */
+
+function kitHandle(over: { halo?: boolean } = {}) {
+  const kit = createKit(THEME, ctxFor('norm', 'layer', 'high'), 'fx-test');
+  const plain = clayMat(kit, '#3355aa');
+  const inst = instanceClay(kit);
+  kit.root.add(new Mesh(kit.bag.add(new BufferGeometry()), plain));
+  let anim: Anim | null = null;
+  const handle = finishKit(kit, {
+    radius: 1,
+    halo: over.halo === false ? false : { radius: 1, y: 0 },
+    update: (a) => {
+      anim = a;
+    },
+  });
+  const halo = kit.root.getObjectByName('selection-halo') as Mesh | undefined;
+  return { kit, handle, plain, inst, halo: halo?.material as MeshBasicMaterial | undefined, anim: () => anim! };
+}
+
+const near = (a: Color, b: Color) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 1e-4;
+
+describe('HeatFx', () => {
+  it('ghost mode tints clay base colours toward side-B clay even with the heatmap off', () => {
+    const { handle, plain } = kitHandle();
+    const base = plain.color.clone();
+    handle.setGhost!(true);
+    const f = frame();
+    f.heatmap = false;
+    handle.update!(f);
+    expect(near(plain.color, base.clone().lerp(new Color(GHOST_COLOR), 0.55))).toBe(true);
+    handle.setGhost!(false);
+    handle.update!(f);
+    expect(near(plain.color, base)).toBe(true);
+    handle.dispose();
+  });
+
+  it('ghost mode keeps every registry visual finite', () => {
+    for (const m of registry.all()) {
+      const slot = m.meta.slot;
+      const view: ZoomLevel = slot === 'hardware' || slot === 'fabric' ? 'cluster' : 'layer';
+      const h = m.createGeometry({} as never, THEME, ctxFor(slot, view, 'high'));
+      h.setGhost?.(true);
+      drive(h);
+      collect(h.object);
+      h.dispose();
+    }
+  });
+
+  it('hover and selection light up clay with the heatmap off', () => {
+    const { handle, plain, inst } = kitHandle();
+    const f = frame();
+    handle.update!(f);
+    expect(plain.emissiveIntensity).toBe(0);
+    expect(inst.emissiveIntensity).toBe(0);
+    f.hovered = true;
+    handle.update!(f);
+    const hover = plain.emissiveIntensity;
+    expect(hover).toBeGreaterThan(0);
+    expect(inst.emissiveIntensity).toBeGreaterThan(0);
+    f.selected = true;
+    handle.update!(f);
+    expect(plain.emissiveIntensity).toBeGreaterThan(hover);
+    expect(plain.emissiveIntensity).toBeLessThan(0.5);
+    f.hovered = false;
+    f.selected = false;
+    handle.update!(f);
+    expect(plain.emissiveIntensity).toBe(0);
+    handle.dispose();
+  });
+
+  it('heatmap on idle instanced clay stays under the bloom threshold', () => {
+    const { handle, inst } = kitHandle();
+    const f = frame();
+    f.heatmap = true;
+    f.severity = { kind: 'idle', score: 0 };
+    handle.update!(f);
+    expect(inst.emissiveIntensity).toBeGreaterThan(0);
+    expect(inst.emissiveIntensity).toBeLessThan(1);
+    f.severity = { kind: 'compute', score: 1 };
+    handle.update!(f);
+    expect(inst.emissiveIntensity).toBeGreaterThan(1);
+    handle.dispose();
+  });
+
+  it('selection halo is dark ink on light stages and light on the night stage', () => {
+    const { handle, halo } = kitHandle();
+    const f = frame();
+    f.selected = true;
+    handle.update!(f);
+    const ink = new Color(CLAY.ink);
+    expect(halo!.visible).toBe(true);
+    expect(near(halo!.color, ink)).toBe(true);
+    f.night = true;
+    handle.update!(f);
+    expect(near(halo!.color, ink)).toBe(false);
+    expect(near(halo!.color, new Color(CLAY.bone))).toBe(true);
+    f.night = false;
+    handle.update!(f);
+    expect(near(halo!.color, ink)).toBe(true);
+    handle.dispose();
+  });
+});
+
+describe('shared animation clock', () => {
+  function run(over: Partial<FrameState>, frames = 30) {
+    const k = kitHandle({ halo: false });
+    const f = { ...frame(), ...over };
+    for (let i = 0; i < frames; i++) k.handle.update!(f);
+    const a = k.anim();
+    const out = { t: a.t, flow: a.flow, dir: a.dir };
+    k.handle.dispose();
+    return out;
+  }
+
+  it('speed × stepRate scale t and flow proportionally while playing', () => {
+    const base = run({ playing: true });
+    const fast = run({ playing: true, speed: 2, stepRate: 2 });
+    expect(base.t).toBeGreaterThan(0);
+    expect(fast.t / base.t).toBeCloseTo(4, 5);
+    expect(fast.flow / base.flow).toBeCloseTo(4, 5);
+  });
+
+  it('paused holds flow still, keeps a gentle idle breath and turns toward the phase direction', () => {
+    const paused = run({ playing: false, phase: 'backward', speed: 8 }, 120);
+    expect(paused.flow).toBe(0);
+    expect(paused.t).toBeCloseTo((120 / 60) * 0.18, 5);
+    expect(paused.dir).toBeLessThan(-0.9);
+  });
+
+  it('backward playing integrates flow negatively', () => {
+    const back = run({ playing: true, phase: 'backward' }, 120);
+    expect(back.flow).toBeLessThan(0);
+  });
+});
+
+/* ───────────────────────── Behaviour: attention, posenc and attention kernels ───────────────────────── */
+
+describe('attention / posenc / kernel behaviour', () => {
+  const fn = (part: string, name: 'createVisual' | 'createMicroVisual') => entries.find(([p]) => p.includes(part))![1][name] as Factory;
+  /** Builds, reads what `read` wants, then runs the full finite / dispose check. */
+  function probe<T>(f: Factory, p: Params, ctx: VisualBuildContext, label: string, read: (h: VisualHandle) => T): T {
+    const h = f(p, THEME, ctx);
+    const out = read(h);
+    if (ctx.view === 'micro') {
+      h.object.updateMatrixWorld(true);
+      expect(new Box3().setFromObject(h.object).min.y, `${label}: micro floor`).toBeGreaterThanOrEqual(-5.0 - 1e-3);
+    }
+    check(h, label);
+    return out;
+  }
+  const has = (name: string) => (h: VisualHandle) => !!h.object.getObjectByName(name);
+  const colorOf = (h: VisualHandle, name: string) => ((h.object.getObjectByName(name) as Mesh).material as MeshBasicMaterial).color.clone();
+  const matrices = (name: string) => (h: VisualHandle) => Array.from((h.object.getObjectByName(name) as InstancedMesh).instanceMatrix.array);
+  const countOf = (name: string) => (h: VisualHandle) => (h.object.getObjectByName(name) as InstancedMesh).count;
+  /** An FP8-capable Blackwell part running an FP8 (or BF16) precision recipe. */
+  const B200_FP8: AcceleratorSpec = { ...ACCELS[1], peakTflops: { bf16: 2250, fp8: 4500 } };
+  const simDtype = (acc: AcceleratorSpec, dtype: 'fp8' | 'bf16') => {
+    const s = fakeSim(acc, 512) as unknown as { context: Record<string, unknown> };
+    s.context.numerics = { computeDtype: dtype };
+    return s as unknown as SimulationResult;
+  };
+
+  it('flash: every generation, fp8 and tile size builds; fa4 has TMEM, fa3/fa4 prefetch, fp8 gold collar', () => {
+    for (const view of ['layer', 'micro'] as const) {
+      const f = fn('kernel/flash-attention.visual', view === 'micro' ? 'createMicroVisual' : 'createVisual');
+      for (const version of ['fa2', 'fa3', 'fa4', 'auto'])
+        for (const fp8Attention of [false, true])
+          for (const tileSize of [32, 256])
+            for (const sim of [null, simDtype(H100, 'bf16'), simDtype(B200_FP8, 'fp8')])
+              probe(f, { version, fp8Attention, tileSize }, ctxFor('kernel', view, 'high', sim), `flash ${view} ${version} fp8=${fp8Attention} tile=${tileSize}`, () => 0);
+      const b200 = simDtype(B200_FP8, 'fp8');
+      expect(probe(f, { version: 'fa4' }, ctxFor('kernel', view, 'high', b200), 'fa4', has('tmem'))).toBe(true);
+      expect(probe(f, { version: 'fa2' }, ctxFor('kernel', view, 'high', b200), 'fa2', has('tmem'))).toBe(false);
+      expect(probe(f, { version: 'auto' }, ctxFor('kernel', view, 'high', b200), 'auto→fa4', has('tmem'))).toBe(true);
+      expect(probe(f, { version: 'fa3' }, ctxFor('kernel', view, 'high', simDtype(H100, 'bf16')), 'fa3', has('tma-prefetch'))).toBe(true);
+      expect(probe(f, { version: 'fa2' }, ctxFor('kernel', view, 'high'), 'fa2', has('tma-prefetch'))).toBe(false);
+      expect(probe(f, { fp8Attention: true }, ctxFor('kernel', view, 'high', b200), 'fp8 b200', has('fp8-collar'))).toBe(true);
+      expect(probe(f, { fp8Attention: true }, ctxFor('kernel', view, 'high', simDtype(B200_FP8, 'bf16')), 'fp8 off (bf16)', has('fp8-collar'))).toBe(false);
+      expect(probe(f, { fp8Attention: true, version: 'fa2' }, ctxFor('kernel', view, 'high', b200), 'fp8 off (fa2)', has('fp8-collar'))).toBe(false);
+      // More, smaller tiles at tile 32; Q/K/V/O at 256 × 128 in BF16 spill one SM's 228 KB.
+      const small = probe(f, { tileSize: 32 }, ctxFor('kernel', view, 'high'), 'tile 32', countOf('flash-tiles'));
+      const big = probe(f, { tileSize: 256 }, ctxFor('kernel', view, 'high'), 'tile 256', countOf('flash-tiles'));
+      expect(small).toBeGreaterThan(big);
+      const spill = probe(f, { tileSize: 256 }, ctxFor('kernel', view, 'high'), 'occ 256', (h) => colorOf(h, 'sram-occupancy'));
+      const fits = probe(f, { tileSize: 128 }, ctxFor('kernel', view, 'high'), 'occ 128', (h) => colorOf(h, 'sram-occupancy'));
+      expect(near(spill, new Color(THEME.accent.coral))).toBe(true);
+      expect(near(fits, new Color(THEME.accent.teal))).toBe(true);
+    }
+  });
+
+  it('eager: pipes grow with seqLen and the micro round trip stays above the floor', () => {
+    for (const view of ['layer', 'micro'] as const) {
+      const f = fn('kernel/eager-attention.visual', view === 'micro' ? 'createMicroVisual' : 'createVisual');
+      for (const seqLen of [1024, 8192, 32768]) {
+        const ctx = ctxFor('kernel', view, 'high');
+        ctx.config.training.seqLen = seqLen;
+        probe(f, {}, ctx, `eager ${view} L=${seqLen}`, () => 0);
+      }
+    }
+  });
+
+  it('MLA: rope key and c_Q follow ropeHeadDim and qLoraRank (layer and micro)', () => {
+    for (const view of ['layer', 'micro'] as const) {
+      const f = fn('attention/mla.visual', view === 'micro' ? 'createMicroVisual' : 'createVisual');
+      const ctx = () => ctxFor('attention', view, 'high');
+      expect(probe(f, { ropeHeadDim: 0 }, ctx(), `mla ${view} rope 0`, has('rope-key'))).toBe(false);
+      expect(probe(f, { ropeHeadDim: 64 }, ctx(), `mla ${view} rope 64`, has('rope-key'))).toBe(true);
+      expect(probe(f, { qLoraRank: 1536 }, ctx(), `mla ${view} q 1536`, has('c-q'))).toBe(true);
+      expect(probe(f, { qLoraRank: 0 }, ctx(), `mla ${view} q 0`, has('c-q'))).toBe(false);
+    }
+  });
+
+  it('RoPE rotaryPct leaves trailing bands idle; YaRN scaleFactor 1 drops the temperature collar', () => {
+    const rope = fn('posenc/rope.visual', 'createVisual');
+    const ropeMicro = fn('posenc/rope.visual', 'createMicroVisual');
+    const ctx = (view: ZoomLevel) => ctxFor('posenc', view, 'high');
+    const last = (h: VisualHandle) => {
+      let i = 0;
+      while (h.object.getObjectByName(`rotary-ring-${i + 1}`)) i++;
+      return colorOf(h, `rotary-ring-${i}`);
+    };
+    const idle = new Color('#cfc8bd');
+    expect(near(probe(rope, { rotaryPct: 0.5 }, ctx('layer'), 'rope 50%', last), idle)).toBe(true);
+    expect(near(probe(rope, { rotaryPct: 1 }, ctx('layer'), 'rope 100%', last), idle)).toBe(false);
+    expect(probe(rope, {}, ctx('layer'), 'rope ticks', has('rim-ticks'))).toBe(false);
+    expect(probe(ropeMicro, { rotaryPct: 1 }, ctx('micro'), 'rope micro 100%', has('rel-wedge-4'))).toBe(true);
+    expect(probe(ropeMicro, { rotaryPct: 0.5 }, ctx('micro'), 'rope micro 50%', has('rel-wedge-4'))).toBe(false);
+    expect(probe(ropeMicro, { rotaryPct: 0.5 }, ctx('micro'), 'rope micro 50% first', has('rel-wedge-0'))).toBe(true);
+
+    const yarn = fn('posenc/yarn.visual', 'createVisual');
+    const yarnMicro = fn('posenc/yarn.visual', 'createMicroVisual');
+    expect(probe(yarn, { scaleFactor: 1 }, ctx('layer'), 'yarn s=1', has('temperature-collar'))).toBe(false);
+    expect(probe(yarn, { scaleFactor: 8 }, ctx('layer'), 'yarn s=8', has('temperature-collar'))).toBe(true);
+    expect(probe(yarn, { scaleFactor: 8 }, ctx('layer'), 'yarn ticks', has('rim-ticks'))).toBe(true);
+    // At s = 1 every hand runs at its original frequency, so no ghost hand is visible.
+    const ghostScale = (h: VisualHandle) => {
+      h.update?.({ ...frame(), time: 1 });
+      return matrices('ghost-arrows')(h).filter((_, k) => k % 16 === 5).reduce((a, b) => a + Math.abs(b), 0);
+    };
+    expect(probe(yarnMicro, { scaleFactor: 1 }, ctx('micro'), 'yarn micro s=1', ghostScale)).toBe(0);
+    expect(probe(yarnMicro, { scaleFactor: 32 }, ctx('micro'), 'yarn micro s=32', ghostScale)).toBeGreaterThan(0);
+  });
+
+  it('ALiBi micro responds to slopeBase; learned responds to seqLen > maxPositions', () => {
+    const alibi = fn('posenc/alibi.visual', 'createMicroVisual');
+    const steep = probe(alibi, { slopeBase: 16 }, ctxFor('posenc', 'micro', 'high'), 'alibi 16', matrices('bias-bars'));
+    const flat = probe(alibi, { slopeBase: 1 }, ctxFor('posenc', 'micro', 'high'), 'alibi 1', matrices('bias-bars'));
+    expect(steep).not.toEqual(flat);
+
+    for (const view of ['layer', 'micro'] as const) {
+      const f = fn('posenc/learned-absolute.visual', view === 'micro' ? 'createMicroVisual' : 'createVisual');
+      const ctx = () => ctxFor('posenc', view, 'high');
+      expect(probe(f, { maxPositions: 2048 }, ctx(), `learned ${view} overflow`, has('overflow-ghosts'))).toBe(true);
+      expect(probe(f, { maxPositions: 16384 }, ctx(), `learned ${view} fits`, has('overflow-ghosts'))).toBe(false);
+      const over = probe(f, { maxPositions: 2048 }, ctx(), `learned ${view} stop`, (h) => colorOf(h, 'lmax-stop'));
+      const fits = probe(f, { maxPositions: 16384 }, ctx(), `learned ${view} stop fits`, (h) => colorOf(h, 'lmax-stop'));
+      expect(near(over, new Color(THEME.accent.coral))).toBe(true);
+      expect(near(fits, new Color(CLAY.navy))).toBe(true);
+    }
   });
 });

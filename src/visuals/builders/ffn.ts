@@ -11,7 +11,7 @@ import {
   archShape,
   ballGeo,
   beanGeo,
-  bump,
+  gaussBump,
   clayMesh,
   halfDiscShape,
   instanceClay,
@@ -21,7 +21,7 @@ import {
   roundedBoxGeo,
   slabFromShape,
   wrap01,
-} from './clay-forms';
+} from '../lib/clay';
 
 /** Bottom of every FFN diorama (the selection ring sits here). */
 const FLOOR_Y = -2.5;
@@ -61,7 +61,7 @@ function pillowStack(kit: Kit, n: number, color: string): PillowStack {
       const t = (i + 0.5) / n;
       // Shortest distance on the loop so the band wraps cleanly from top back to bottom.
       const d = Math.min(Math.abs(t - w), 1 - Math.abs(t - w));
-      band[i] = tint ? bump(d, 60) * (0.3 + 0.7 * activity) : 0;
+      band[i] = tint ? gaussBump(d, 60) * (0.3 + 0.7 * activity) : 0;
       lift += band[i] * 0.07;
       setTRS(slabs, i, 0, y0 + PITCH * (i + 0.5) + lift, 0);
       tmp.copy(coral);

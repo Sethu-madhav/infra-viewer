@@ -7,7 +7,7 @@ import {
   InstancedMesh,
   LatheGeometry,
   Mesh,
-  MeshStandardMaterial,
+  type MeshPhysicalMaterial,
   Object3D,
   SphereGeometry,
   TubeGeometry,
@@ -20,6 +20,8 @@ import type { FrameState } from '@/core/types';
 import { LAYER_ANCHORS as A, SLOTS } from '@/core/slots';
 import { CLAY, THEME } from '@/visuals/theme';
 import { enableShadows } from '@/visuals/lib/shadows';
+import { makeClayMaterial } from '@/visuals/lib/materials';
+import { ClockIntegrator } from '@/visuals/lib/kit';
 import { DAIS_X, SPINE_X, VIEW_ORIGIN } from './views';
 import { useSceneUpdater } from './sceneContext';
 import { SlotLabel } from './SceneLabels';
@@ -45,7 +47,7 @@ interface Built {
   dispose(): void;
 }
 
-const clay = (color: string | Color, roughness = 0.8) => new MeshStandardMaterial({ color, roughness, metalness: 0 });
+const clay = (color: string | Color, roughness = 0.8) => makeClayMaterial(color, { roughness });
 const rbox = (w: number, h: number, d: number, r: number, seg = 3) => new RoundedBoxGeometry(w, h, d, seg, Math.max(0.005, Math.min(r, w / 2, h / 2, d / 2) * 0.98));
 
 /** Clay puck (axis Y, centred): a lathed profile with a rounded rim, so discs read as clay, not cylinders. */
@@ -74,7 +76,7 @@ function buildExtras(): Built {
   const group = new Group();
   const disposables: { dispose(): void }[] = [];
   const track = <T extends { dispose(): void }>(x: T) => (disposables.push(x), x);
-  const add = (geo: BufferGeometry, mat: MeshStandardMaterial, x: number, y: number, z: number) => {
+  const add = (geo: BufferGeometry, mat: MeshPhysicalMaterial, x: number, y: number, z: number) => {
     const m = new Mesh(geo, mat);
     m.position.set(x, y, z);
     group.add(m);
@@ -138,7 +140,7 @@ function buildExtras(): Built {
   }
 
   // Activation balls riding the track's front face.
-  const ballMat = track(new MeshStandardMaterial({ color: THEME.accent.gold, roughness: 0.6, metalness: 0 }));
+  const ballMat = track(clay(THEME.accent.gold, 0.6));
   const balls = new InstancedMesh(track(new SphereGeometry(BALL_R, 16, 12)), ballMat, N_BALLS);
   balls.instanceMatrix.setUsage(DynamicDrawUsage);
   balls.frustumCulled = false;
@@ -161,7 +163,8 @@ function buildExtras(): Built {
   const colTop = maxY + 1.2;
   add(track(rbox(0.7, colTop - daisTop, 0.7, 0.3)), paleMat, DAIS_X, (daisTop + colTop) / 2, colZ);
   const shelfGeo = track(puck(1.6, 0.3, 0.12));
-  for (const s of daisSlots) add(shelfGeo, paleMat, DAIS_X, s.layerAnchor[1] - 1.55, 0);
+  // Shelf top at layerAnchor − 1.15, flush with the glyphs' base (GLYPH_HALO.y in glyphs.ts).
+  for (const s of daisSlots) add(shelfGeo, paleMat, DAIS_X, s.layerAnchor[1] - 1.3, 0);
 
   enableShadows(group);
 
@@ -172,16 +175,19 @@ function buildExtras(): Built {
     sync: new Color(CLAY.cream),
   };
 
+  // Shared clock rules: the balls pause with playback, follow speed × stepRate, and ease through
+  // forward ↔ backward reversals instead of jumping.
+  const clk = new ClockIntegrator();
+
   return {
     group,
     update(f) {
-      const t = f.time;
-      const dir = f.phase === 'backward' ? -1 : 1;
+      const flow = clk.step(f).flow;
       ballMat.color.copy(ballColor[f.phase]);
       // Activation front: forward climbs, backward descends.
       const front = f.phase === 'forward' ? f.phaseT : f.phase === 'backward' ? 1 - f.phaseT : 1;
       for (let i = 0; i < N_BALLS; i++) {
-        let u = (i / N_BALLS + dir * t * 0.06) % 1;
+        let u = (i / N_BALLS + flow * 0.06) % 1;
         if (u < 0) u += 1;
         let s = 1;
         if (f.phase === 'forward') s = u <= front ? 1 : 0;

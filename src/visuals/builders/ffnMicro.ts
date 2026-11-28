@@ -7,7 +7,7 @@ import { FnCurve } from '../lib/geo';
 import { num } from '../lib/params';
 import { hash01, pickK } from '../lib/rng';
 import { CLAY } from '../theme';
-import { CLAY_IDLE, ballGeo, clayMesh, instanceClay, plinth, roundedBoxGeo, wrap01 } from './clay-forms';
+import { CLAY_IDLE, ballGeo, clayMesh, instanceClay, plinth, roundedBoxGeo, wrap01 } from '../lib/clay';
 
 type Act = 'silu' | 'gelu' | 'relu';
 const ACT: Record<Act, (x: number) => number> = {

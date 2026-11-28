@@ -52,44 +52,62 @@ function Backdrop({ tone }: { tone: StageTone }) {
 
 /** Direction the key light comes from (upper left, a little toward the viewer). */
 const KEY_DIR = new Vector3(-0.62, 1.15, 0.28).normalize();
+/** Light-space basis of the shadow camera (three aims it with lookAt and up = +Y). */
+const LIGHT_X = new Vector3().crossVectors(new Vector3(0, 1, 0), KEY_DIR).normalize();
+const LIGHT_Y = new Vector3().crossVectors(KEY_DIR, LIGHT_X).normalize();
+/**
+ * Smallest shadow frustum half-size: a close-up on one slot (or a micro diorama) still covers the
+ * neighbouring layer geometry that casts shadows into view.
+ */
+const MIN_HALF = 14;
+/** Frustum sizes snap to quarter-octave steps, so the texel size only changes in discrete jumps. */
+const quantHalf = (h: number) => Math.pow(2, Math.ceil(Math.log2(Math.max(MIN_HALF, h)) * 4) / 4);
 
 /**
  * Key light whose orthographic shadow camera follows the orbit target and scales with the viewing
  * distance, so every zoom level (a 7-unit micro kernel to a 300-unit cluster) gets crisp contact
- * shadows from one light.
+ * shadows from one light. The frustum size is quantised and its centre snapped to whole shadow-map
+ * texels in light space, so panning and flying never make the shadow edges shimmer.
  */
 function KeyLight({ quality, night }: { quality: 'high' | 'low'; night: boolean }) {
   const light = useRef<DirectionalLight>(null);
   const target = useMemo(() => new Object3D(), []);
-  const last = useRef({ span: -1, x: NaN, y: NaN, z: NaN });
+  const last = useRef({ half: -1, a: NaN, b: NaN, c: NaN, size: 0 });
+  const size = quality === 'high' ? 2048 : 1024;
   useFrame(() => {
     const l = light.current;
     if (!l) return;
     const span = Math.max(6, cam.pos.distanceTo(cam.target));
+    const half = quantHalf(span * 0.95);
+    const texel = (2 * half) / size;
     const t = cam.target;
+    // Target in light space, snapped to the texel grid across the map and coarser along the light.
+    const a = Math.round(t.dot(LIGHT_X) / texel) * texel;
+    const b = Math.round(t.dot(LIGHT_Y) / texel) * texel;
+    const depthStep = half * 0.05;
+    const c = Math.round(t.dot(KEY_DIR) / depthStep) * depthStep;
     const p = last.current;
-    // Re-fit only on a meaningful change: refitting every frame makes the shadow edges shimmer.
-    if (Math.abs(span - p.span) < span * 0.02 && Math.abs(t.x - p.x) + Math.abs(t.y - p.y) + Math.abs(t.z - p.z) < span * 0.01) return;
-    p.span = span;
-    p.x = t.x;
-    p.y = t.y;
-    p.z = t.z;
-    const half = span * 0.95;
-    target.position.copy(t);
+    if (half === p.half && a === p.a && b === p.b && c === p.c && size === p.size) return;
+    p.half = half;
+    p.a = a;
+    p.b = b;
+    p.c = c;
+    p.size = size;
+    target.position.set(0, 0, 0).addScaledVector(LIGHT_X, a).addScaledVector(LIGHT_Y, b).addScaledVector(KEY_DIR, c);
     target.updateMatrixWorld();
-    l.position.copy(t).addScaledVector(KEY_DIR, span * 2);
+    const dist = half * 2.2;
+    l.position.copy(target.position).addScaledVector(KEY_DIR, dist);
     const sc = l.shadow.camera;
     sc.left = -half;
     sc.right = half;
     sc.top = half;
     sc.bottom = -half;
     sc.near = 0.1;
-    sc.far = span * 5;
+    sc.far = dist + half * 3.2;
     sc.updateProjectionMatrix();
-    l.shadow.normalBias = span * 0.0012;
+    l.shadow.normalBias = half * 0.0012;
     l.shadow.needsUpdate = true;
   });
-  const size = quality === 'high' ? 2048 : 1024;
   return (
     <>
       <primitive object={target} />

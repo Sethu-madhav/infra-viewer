@@ -6,7 +6,6 @@ import {
   Group,
   InstancedMesh,
   Mesh,
-  MeshStandardMaterial,
   Object3D,
   SphereGeometry,
   TubeGeometry,
@@ -19,6 +18,8 @@ import { clusterLayout } from '@/core/layout';
 import { registry } from '@/core/registry';
 import { THEME } from '@/visuals/theme';
 import { FnCurve } from '@/visuals/lib/geo';
+import { ClockIntegrator } from '@/visuals/lib/kit';
+import { makeClayMaterial } from '@/visuals/lib/materials';
 import { clusterStages, nodeTopFor } from '@/visuals/lib/hardware';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
@@ -133,7 +134,7 @@ export function ClusterTraffic() {
     const track = <T extends { dispose(): void }>(x: T) => (disposables.push(x), x);
 
     // Pipes: one merged pink tube mesh per lane kind.
-    const pipeMat = track(new MeshStandardMaterial({ color: THEME.accent.rose, roughness: 0.75, metalness: 0 }));
+    const pipeMat = track(makeClayMaterial(THEME.accent.rose, { roughness: 0.75 }));
     for (const kind of KINDS) {
       const parts: BufferGeometry[] = [];
       for (const l of lanes) {
@@ -154,7 +155,7 @@ export function ClusterTraffic() {
     // Balls: one instanced mesh, coloured per lane kind, sitting on top of the pipe.
     const count = Math.max(1, lanes.length * PER_LANE);
     const geo = track(new SphereGeometry(1, 16, 12));
-    const mat = track(new MeshStandardMaterial({ color: '#ffffff', roughness: 0.6, metalness: 0 }));
+    const mat = track(makeClayMaterial('#ffffff', { roughness: 0.6, emissive: '#000000' }));
     const balls = new InstancedMesh(geo, mat, count);
     balls.instanceMatrix.setUsage(DynamicDrawUsage);
     balls.frustumCulled = false;
@@ -168,7 +169,10 @@ export function ClusterTraffic() {
     h.add(group);
 
     const p = new Vector3();
+    // Paused-aware clock: traffic stops when playback pauses and scales with speed × stepRate.
+    const clk = new ClockIntegrator();
     updater.current = (f) => {
+      const t = clk.step(f).t;
       for (let li = 0; li < lanes.length; li++) {
         const l = lanes[li]!;
         const act = laneActivity(l.kind, f.phase);
@@ -179,7 +183,7 @@ export function ClusterTraffic() {
             dummy.scale.setScalar(0);
             dummy.position.set(0, -100, 0);
           } else {
-            let u = (k / PER_LANE + f.time * 0.35 + li * 0.137) % 1;
+            let u = (k / PER_LANE + t * 0.35 + li * 0.137) % 1;
             if (act < 0 || (l.both && k % 2)) u = 1 - u;
             lanePoint(l, u, p);
             // Ride on the pipe, and roll on / off at the ends rather than popping.

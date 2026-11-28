@@ -24,6 +24,7 @@ varying float vRand;
 varying float vActive;
 varying vec3 vN;
 varying vec3 vV;
+varying vec3 vWorldNormal;
 void main() {
   vU = uv.x;
   vRand = aRand;
@@ -34,6 +35,7 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vV = normalize(-mv.xyz);
   vN = normalize(normalMatrix * normal);
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -52,6 +54,7 @@ varying float vRand;
 varying float vActive;
 varying vec3 vN;
 varying vec3 vV;
+varying vec3 vWorldNormal;
 void main() {
   if (vActive < 0.01) discard;
 #ifdef USE_FLOW
@@ -70,14 +73,14 @@ void main() {
   band *= 0.3 + 0.7 * step(0.35, hash11(floor(uTime * 14.0) + vRand * 91.0));
 #endif
   vec3 n = normalize(vN);
-  if (!gl_FrontFacing) n = -n;
-  // Same view-space clay shading as the crystal shader: key from the upper left + hemisphere fill.
-  float key = max(dot(n, normalize(vec3(-0.5, 0.75, 0.45))), 0.0);
-  float hemi = mix(0.62, 1.0, n.y * 0.5 + 0.5);
+  vec3 nW = normalize(vWorldNormal);
+  if (!gl_FrontFacing) { n = -n; nW = -nW; }
+  // World-space clay shading (stage key light + hemisphere fill), so the lighting stays put as
+  // the camera orbits; the view-space normal only feeds the faint rim.
   float rim = pow(1.0 - abs(dot(n, normalize(vV))), 3.0);
-  float light = hemi * 0.8 + key * 0.42;
+  float light = lbClayLight(nW);
   vec3 body = uColor * light * mix(0.8, 1.0, vActive) + vec3(rim * 0.05);
-  vec3 paint = mix(vec3(0.91, 0.86, 0.79), uPhaseColor / 1.8, clamp(uPhaseMix * uActivity, 0.0, 1.0)) * light;
+  vec3 paint = mix(vec3(0.91, 0.86, 0.79), uPhaseColor, clamp(uPhaseMix * uActivity, 0.0, 1.0)) * light;
   float k = band * clamp(uIntensity, 0.0, 2.0) * 0.6 * (0.35 + 0.65 * uActivity) * vActive;
   vec3 col = mix(body, paint, clamp(k, 0.0, 0.9));
   gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
