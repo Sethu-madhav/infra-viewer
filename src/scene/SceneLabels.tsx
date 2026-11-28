@@ -8,11 +8,12 @@ import { useStore, type Side } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { getMounted, mountedVersion, subscribeMounted } from './mounted';
 import { useScene } from './sceneContext';
+import { VIEW_ORIGIN } from './views';
 
 const box = new Box3();
 
-/** World-space anchor (bbox centre / top / radius) of a mounted slot visual, recomputed on rebuild. */
-export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector3; top: Vector3; radius: number } | null {
+/** World-space anchor (bbox centre / top / bottom-front / radius) of a mounted slot visual, recomputed on rebuild. */
+export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector3; top: Vector3; bottom: Vector3; radius: number } | null {
   const version = useSyncExternalStore(subscribeMounted, mountedVersion);
   return useMemo(() => {
     if (!slot) return null;
@@ -25,7 +26,7 @@ export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector
     const center = box.getCenter(new Vector3());
     const size = box.getSize(new Vector3());
     const radius = e.handle.radius ?? size.length() / 2;
-    return { center, top: new Vector3(center.x, box.max.y, center.z), radius };
+    return { center, top: new Vector3(center.x, box.max.y, center.z), bottom: new Vector3(center.x, box.min.y, box.max.z), radius };
     // version: recompute whenever visuals are (re)mounted
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [side, slot, version]);
@@ -95,6 +96,10 @@ export function SlotLabel({ slot, position, align = 'left', children }: { slot: 
   );
 }
 
+/** Caption position (micro-group local) when no close-up is mounted (module without micro geometry). */
+const FALLBACK_CAPTION_POS = new Vector3(0, -4.2, 0);
+const MICRO_ORIGIN = new Vector3(...VIEW_ORIGIN.micro);
+
 /** Caption under the micro-kernel close-up. */
 export function MicroCaption() {
   const scene = useScene();
@@ -103,6 +108,11 @@ export function MicroCaption() {
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === microSlot)!;
   const hasMicro = !!mod?.createMicroGeometry;
+  // Hang the caption from the bottom-front edge of the mounted close-up (world space), so it never
+  // covers geometry that reaches below a fixed line (e.g. the GQA mask tile under the KV bar).
+  // Rendered inside the VIEW_ORIGIN.micro group, so convert the world-space anchor to local.
+  const anchor = useSlotAnchor(scene.side, microSlot);
+  const pos = useMemo(() => (anchor ? anchor.bottom.clone().sub(MICRO_ORIGIN) : FALLBACK_CAPTION_POS), [anchor]);
   const config = useStore((s) => s.configs[scene.side]);
   const sim = simulateSafe(config);
   let keys: VisualKeyItem[] = [];
@@ -114,7 +124,7 @@ export function MicroCaption() {
     }
   }
   return (
-    <SceneHtml position={[0, -4.2, 0]} center pointerEvents="none">
+    <SceneHtml position={pos} pointerEvents="none" style={{ transform: 'translate3d(-50%, 14px, 0)' }}>
       <div className="lb-caption" style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
         <div className="lb-muted">
           <span className="lb-callout-n">{tierIndex(microSlot)}</span>
