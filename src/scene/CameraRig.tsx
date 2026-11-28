@@ -4,6 +4,7 @@ import { OrbitControls } from '@react-three/drei';
 import { Box3, Sphere, Vector3, type Object3D, type PerspectiveCamera } from 'three';
 import type { Vec3 } from '@/core/types';
 import { useStore } from '@/state/store';
+import { useLibrary } from '@/state/library';
 import { simulateSafe } from '@/state/sim';
 import { allMounted, getMounted } from './mounted';
 import { viewPose } from './views';
@@ -52,7 +53,13 @@ export function fitObjects(objects: Object3D[], padding = 1.25, dir?: Vector3): 
     if (!tmpBox2.isEmpty()) tmpBox.union(tmpBox2);
   }
   if (tmpBox.isEmpty()) return false;
-  tmpBox.getBoundingSphere(tmpSphere);
+  return fitBox(tmpBox, padding, dir);
+}
+
+/** Frame a world-space box, keeping the current viewing direction (or `dir` if given). */
+export function fitBox(box: Box3, padding = 1.25, dir?: Vector3): boolean {
+  if (box.isEmpty()) return false;
+  box.getBoundingSphere(tmpSphere);
   const r = Math.max(1.2, tmpSphere.radius);
   const dist = (r / Math.sin(((FOV / 2) * Math.PI) / 180)) * padding;
   if (dir) tmpDir.copy(dir).normalize();
@@ -82,13 +89,27 @@ function stepCam(nowMs: number) {
  * Pixel shift of the projection centre so it sits mid-way between the open HUD panels. Null when no
  * shift applies: phones, or when the panels leave < 200px.
  */
+function panelInsets(w: number, sidebarOpen: boolean, telemetryOpen: boolean) {
+  return { leftW: sidebarOpen ? (w <= 1280 ? 292 : 320) : 0, rightW: telemetryOpen ? (w <= 1280 ? 316 : 360) : 0, topH: 56, botH: 60 };
+}
+
+/**
+ * Half-extent tangents (horizontal, vertical) of the stage the HUD panels leave free, with `margin`
+ * px to spare: a point at depth d in front of the camera stays on stage while |x| ≤ d·h, |y| ≤ d·v.
+ */
+export function stageHalfTans(w: number, h: number, sidebarOpen: boolean, telemetryOpen: boolean, margin = 48): { h: number; v: number } {
+  const t = Math.tan(((FOV / 2) * Math.PI) / 180);
+  if (w <= 0 || h <= 0) return { h: t, v: t };
+  const p = w < 760 ? panelInsets(w, false, false) : panelInsets(w, sidebarOpen, telemetryOpen);
+  const uw = Math.max(160, w - p.leftW - p.rightW - margin);
+  const uh = Math.max(160, h - p.topH - p.botH - margin);
+  return { h: (t * uw) / h, v: (t * uh) / h };
+}
+
 export function stageOffset(w: number, h: number, sidebarOpen: boolean, telemetryOpen: boolean): { dx: number; dy: number } | null {
   if (w < 760 || h <= 0) return null;
-  const leftW = sidebarOpen ? (w <= 1280 ? 292 : 320) : 0;
-  const rightW = telemetryOpen ? (w <= 1280 ? 316 : 360) : 0;
+  const { leftW, rightW, topH, botH } = panelInsets(w, sidebarOpen, telemetryOpen);
   if (w - leftW - rightW < 200) return null;
-  const topH = 56;
-  const botH = 60;
   const dx = (leftW - rightW) / 2;
   const dy = (topH - botH) / 2;
   return dx === 0 && dy === 0 ? null : { dx, dy };
@@ -100,8 +121,14 @@ export function CameraRig() {
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const width = useThree((s) => s.size.width);
   const height = useThree((s) => s.size.height);
-  const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const telemetryOpen = useStore((s) => s.telemetryOpen);
+  // The library has its own left index and right details panel in place of the sidebar / drawer.
+  const library = useLibrary((s) => s.open);
+  const libIndex = useLibrary((s) => s.indexOpen);
+  const libInfo = useLibrary((s) => s.infoOpen);
+  const archSidebar = useStore((s) => s.sidebarOpen);
+  const archDrawer = useStore((s) => s.telemetryOpen);
+  const sidebarOpen = library ? libIndex : archSidebar;
+  const telemetryOpen = library ? libInfo : archDrawer;
 
   useEffect(() => {
     camera.fov = FOV;

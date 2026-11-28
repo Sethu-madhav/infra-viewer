@@ -10,6 +10,7 @@ import { Appearance } from './Appearance';
 import { Icon } from './icons';
 import { tone } from './theme';
 import { phaseNarration } from './narration';
+import { useLibrary } from '@/state/library';
 
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
@@ -31,6 +32,7 @@ function Scrubber() {
     [zoom, microSlot, config, sim],
   );
   const narrationTable = useRef(narration);
+  const library = useLibrary((s) => s.open);
   narrationTable.current = narration;
 
   // Ref-driven HUD updates: no React renders per frame.
@@ -157,7 +159,8 @@ function Scrubber() {
           </span>
           <span className="lb-muted lb-mono lb-hide-sm">{sim ? `${fmtSeconds(sim.timing.stepTimeS)} / step` : 'sim pending'}</span>
         </div>
-        <span ref={narrationRef} className="lb-phase-narration lb-hide-md" aria-live="off" />
+        {/* The narration describes the architecture, so it stays out of the module library. */}
+        <span ref={narrationRef} className="lb-phase-narration lb-hide-md" aria-live="off" hidden={library} />
       </div>
     </>
   );
@@ -190,6 +193,7 @@ export function Timeline() {
   const toggleHeatmap = useStore((s) => s.toggleHeatmap);
   const playing = useStore((s) => s.playing);
   const togglePlay = useStore((s) => s.togglePlay);
+  const library = useLibrary((s) => s.open);
 
   return (
     <footer className="lb-timeline lb-glass">
@@ -214,11 +218,13 @@ export function Timeline() {
         <Scrubber />
       </div>
       <div className="lb-timeline-right">
-        {zoom === 'micro' && <MicroChips />}
-        <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} aria-pressed={heatmap} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
-          <Icon name="flame" />
-          <span className="lb-hide-sm">Heatmap</span>
-        </button>
+        {zoom === 'micro' && !library && <MicroChips />}
+        {!library && (
+          <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} aria-pressed={heatmap} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
+            <Icon name="flame" />
+            <span className="lb-hide-sm">Heatmap</span>
+          </button>
+        )}
         <span className="lb-divider" />
         <Appearance />
       </div>

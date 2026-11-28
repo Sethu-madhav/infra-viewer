@@ -85,7 +85,17 @@ export function InspectCard({ slot }: { slot: SlotId }) {
       {mod?.meta.description && <p className="lb-inspect-desc">{mod.meta.description}</p>}
       {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}
 
-      {info?.visualKey && info.visualKey.length > 0 && (
+      {info && <InspectBlocks info={info} />}
+      {!info && <p className="lb-inspect-note lb-muted">{sim ? 'No inspect payload for this module.' : 'Simulator not ready — metrics unavailable.'}</p>}
+    </div>
+  );
+}
+
+/** The module's inspect payload: how to read the visual, tensor I/O, equations, stats and notes. */
+export function InspectBlocks({ info }: { info: InspectInfo }) {
+  return (
+    <>
+      {info.visualKey && info.visualKey.length > 0 && (
         <div className="lb-inspect-block">
           <div className="lb-kicker lb-kicker--rule">Reading this 3D visual</div>
           <ul className="lb-visual-key">
@@ -99,7 +109,7 @@ export function InspectCard({ slot }: { slot: SlotId }) {
           </ul>
         </div>
       )}
-      {info && info.tensorIO.length > 0 && (
+      {info.tensorIO.length > 0 && (
         <div className="lb-inspect-block">
           <div className="lb-kicker lb-kicker--rule">Tensor I/O</div>
           <table className="lb-io">
@@ -114,7 +124,7 @@ export function InspectCard({ slot }: { slot: SlotId }) {
           </table>
         </div>
       )}
-      {info && info.equations.length > 0 && (
+      {info.equations.length > 0 && (
         <div className="lb-inspect-block">
           <div className="lb-kicker lb-kicker--rule">Equations</div>
           {info.equations.map((eq, i) => (
@@ -124,7 +134,7 @@ export function InspectCard({ slot }: { slot: SlotId }) {
           ))}
         </div>
       )}
-      {info?.stats && info.stats.length > 0 && (
+      {info.stats && info.stats.length > 0 && (
         <div className="lb-inspect-block lb-stats-grid">
           {info.stats.map((s, i) => (
             <div key={i}>
@@ -134,12 +144,11 @@ export function InspectCard({ slot }: { slot: SlotId }) {
           ))}
         </div>
       )}
-      {info?.notes?.map((n, i) => (
+      {info.notes?.map((n, i) => (
         <p key={i} className="lb-inspect-note">
           {n}
         </p>
       ))}
-      {!info && <p className="lb-inspect-note lb-muted">{sim ? 'No inspect payload for this module.' : 'Simulator not ready — metrics unavailable.'}</p>}
-    </div>
+    </>
   );
 }

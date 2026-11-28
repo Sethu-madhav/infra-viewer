@@ -4,6 +4,7 @@ import type { ZoomLevel } from '@/core/types';
 import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
 import { useStore, shareUrl, currentShared, goToZoom, ZOOM_LEVELS } from '@/state/store';
+import { openLibrary, useLibrary } from '@/state/library';
 import { useSim } from '@/state/sim';
 import { PRESETS } from '@/state/presets';
 import { downloadJson, parseImported } from '@/state/url';
@@ -221,6 +222,7 @@ const ZOOM_NAV: Record<ZoomLevel, { label: string; long: string }> = {
  */
 function ZoomNav() {
   const zoom = useStore((s) => s.zoom);
+  const library = useLibrary((s) => s.open);
   const nLayers = useStore((s) => s.config.model.nLayers);
   const microSlot = useStore((s) => s.microSlot);
   const micro = useStore((s) => s.config.slots[s.microSlot]);
@@ -245,10 +247,13 @@ function ZoomNav() {
       {ZOOM_LEVELS.map((z, i) => (
         <button
           type="button"
-          aria-current={zoom === z ? 'true' : undefined}
+          aria-current={zoom === z && !library ? 'true' : undefined}
           key={z}
-          className={zoom === z ? 'is-on' : ''}
-          onClick={() => goToZoom(z)}
+          className={zoom === z && !library ? 'is-on' : ''}
+          onClick={() => {
+            if (library) openLibrary(false);
+            goToZoom(z);
+          }}
           title={`${ZOOM_NAV[z].long} (${i + 1})`}
           aria-label={`${ZOOM_NAV[z].long}, ${sup[z].v} ${sup[z].what}`}
           aria-keyshortcuts={String(i + 1)}
@@ -342,6 +347,14 @@ export function TopBar() {
   const telemetryOpen = useStore((s) => s.telemetryOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const setTelemetryOpen = useStore((s) => s.setTelemetryOpen);
+  const library = useLibrary((s) => s.open);
+  const libIndex = useLibrary((s) => s.indexOpen);
+  const libInfo = useLibrary((s) => s.infoOpen);
+  const setLibIndex = useLibrary((s) => s.setIndexOpen);
+  const setLibInfo = useLibrary((s) => s.setInfoOpen);
+  // In the library the two panel toggles drive its index and details panels instead.
+  const leftOpen = library ? libIndex : sidebarOpen;
+  const rightOpen = library ? libInfo : telemetryOpen;
 
   const share = async () => {
     const url = shareUrl();
@@ -367,32 +380,70 @@ export function TopBar() {
       </div>
       <ZoomNav />
       <div className="lb-topbar-mid">
-        <PresetPicker onAddHf={() => setAddingHf(true)} />
-        <button type="button" className="lb-btn" onClick={() => setAddingHf(true)} title="Import model config.json from Hugging Face Hub">
-          + HF
-        </button>
+        {library ? (
+          <span className="lb-lib-crumbbar">
+            <b>Module library</b>
+            <span className="lb-muted lb-hide-md">Every module on its own, in a sandbox apart from your architecture</span>
+          </span>
+        ) : (
+          <>
+            <PresetPicker onAddHf={() => setAddingHf(true)} />
+            <button type="button" className="lb-btn" onClick={() => setAddingHf(true)} title="Import model config.json from Hugging Face Hub">
+              + HF
+            </button>
+          </>
+        )}
       </div>
       <div className="lb-topbar-right">
         <RunButton />
-        <button type="button" className="lb-btn lb-btn--quiet" onClick={share} title="Copy share link">
-          <Icon name="share" />
-          <span className="lb-hide-md">Share</span>
+        <button
+          type="button"
+          aria-pressed={library}
+          className={`lb-btn lb-lib-btn ${library ? 'is-on' : ''}`}
+          onClick={() => openLibrary(!library)}
+          title={library ? 'Back to your architecture (L)' : 'Module library: browse and group every module on its own (L)'}
+          aria-keyshortcuts="L"
+        >
+          <Icon name="grid" />
+          <span className="lb-hide-md">{library ? 'Back to model' : 'Library'}</span>
         </button>
-        <button type="button" className="lb-icon-btn" onClick={exportJson} title="Export JSON" aria-label="Export JSON">
-          <Icon name="download" />
-        </button>
-        <button type="button" className="lb-icon-btn" onClick={() => setImporting(true)} title="Import JSON / link" aria-label="Import JSON / link">
-          <Icon name="upload" />
-        </button>
+        {!library && (
+          <>
+            <button type="button" className="lb-btn lb-btn--quiet" onClick={share} title="Copy share link">
+              <Icon name="share" />
+              <span className="lb-hide-md">Share</span>
+            </button>
+            <button type="button" className="lb-icon-btn" onClick={exportJson} title="Export JSON" aria-label="Export JSON">
+              <Icon name="download" />
+            </button>
+            <button type="button" className="lb-icon-btn" onClick={() => setImporting(true)} title="Import JSON / link" aria-label="Import JSON / link">
+              <Icon name="upload" />
+            </button>
+          </>
+        )}
         <button type="button" className="lb-icon-btn" onClick={toggleGuide} title="Field guide (?)" aria-label="Field guide">
           <Icon name="help" />
         </button>
         <span className="lb-divider" />
-        <button type="button" aria-pressed={sidebarOpen} className={`lb-icon-btn ${sidebarOpen ? 'is-on' : ''}`} onClick={() => setSidebarOpen(!sidebarOpen)} title="Module swapper" aria-label="Module swapper">
+        <button
+          type="button"
+          aria-pressed={leftOpen}
+          className={`lb-icon-btn ${leftOpen ? 'is-on' : ''}`}
+          onClick={() => (library ? setLibIndex(!libIndex) : setSidebarOpen(!sidebarOpen))}
+          title={library ? 'Module index' : 'Module swapper'}
+          aria-label={library ? 'Module index' : 'Module swapper'}
+        >
           <Icon name="layers" />
         </button>
-        <button type="button" aria-pressed={telemetryOpen} className={`lb-icon-btn ${telemetryOpen ? 'is-on' : ''}`} onClick={() => setTelemetryOpen(!telemetryOpen)} title="Telemetry" aria-label="Telemetry">
-          <Icon name="chart" />
+        <button
+          type="button"
+          aria-pressed={rightOpen}
+          className={`lb-icon-btn ${rightOpen ? 'is-on' : ''}`}
+          onClick={() => (library ? setLibInfo(!libInfo) : setTelemetryOpen(!telemetryOpen))}
+          title={library ? 'Module details' : 'Telemetry'}
+          aria-label={library ? 'Module details' : 'Telemetry'}
+        >
+          <Icon name={library ? 'info' : 'chart'} />
         </button>
       </div>
       {importing && createPortal(<ImportDialog onClose={() => setImporting(false)} />, document.body)}
