@@ -1,6 +1,7 @@
 import type { Issue } from '@/core/types';
 import { defineModule } from '@/core/defineModule';
 import { createMicroVisual, createVisual } from './yarn.visual';
+import { yarnKey } from '@/visuals/visualKeys';
 
 /** YaRN: NTK-by-parts interpolation of RoPE frequencies + attention temperature 0.1·ln(s) + 1. */
 export default defineModule({
@@ -41,6 +42,7 @@ export default defineModule({
       { label: 'Extended context', value: `${Math.round(p.originalContext * p.scaleFactor).toLocaleString()} tokens` },
       { label: 'Attention scale', value: (0.1 * Math.log(p.scaleFactor) + 1).toFixed(3) },
     ],
+    visualKey: yarnKey(p, ctx),
   }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
   createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),

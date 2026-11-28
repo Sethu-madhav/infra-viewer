@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { denseFfnIssues, denseFfnMetrics, ffnDimParam, ffnStats } from '../_shared/ffn';
 import { createMicroVisual, createVisual } from './relu-mlp.visual';
+import { reluMlpKey } from '@/visuals/visualKeys';
 
 /** Plain two-matrix MLP: act(xW₁ + b₁)W₂ + b₂ (original Transformer ReLU; GPT-2/3 GELU). */
 export default defineModule({
@@ -42,6 +43,7 @@ export default defineModule({
       equations: [p.activation === 'gelu' ? 'FFN(x) = GELU(x·W₁ + b₁)·W₂ + b₂' : 'FFN(x) = max(0, x·W₁ + b₁)·W₂ + b₂', `params = 2·d·d_ff${p.bias ? ' + d_ff + d' : ''}`],
       notes: ['Activations saved: input, pre-activation and post-activation (d + 2·d_ff per token).'],
       stats: ffnStats(p.ffnDim, ctx, r),
+      visualKey: reluMlpKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

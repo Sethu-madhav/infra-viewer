@@ -76,6 +76,20 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
       )}
       {sim?.bottleneck.bySlot[slot]?.note && <p className="lb-inspect-note">{sim.bottleneck.bySlot[slot].note}</p>}
 
+      {info?.visualKey && info.visualKey.length > 0 && (
+        <div className="lb-inspect-block">
+          <div className="lb-kicker lb-kicker--rule">Reading this 3D visual</div>
+          <ul className="lb-visual-key">
+            {info.visualKey.map((k, i) => (
+              <li key={i}>
+                <span className="lb-dot" style={{ ['--c' as string]: k.swatch }} />
+                <b>{k.label}</b>
+                {k.detail && <> — {k.detail}</>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {info && info.tensorIO.length > 0 && (
         <div className="lb-inspect-block">
           <div className="lb-kicker lb-kicker--rule">Tensor I/O</div>

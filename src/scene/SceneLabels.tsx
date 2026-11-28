@@ -1,10 +1,11 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { SceneHtml } from './SceneHtml';
 import { Box3, Vector3 } from 'three';
-import type { SlotId, Vec3 } from '@/core/types';
+import type { SlotId, Vec3, VisualKeyItem } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
 import { useStore, type Side } from '@/state/store';
+import { simulateSafe } from '@/state/sim';
 import { getMounted, mountedVersion, subscribeMounted } from './mounted';
 import { useScene } from './sceneContext';
 
@@ -102,6 +103,16 @@ export function MicroCaption() {
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === microSlot)!;
   const hasMicro = !!mod?.createMicroGeometry;
+  const config = useStore((s) => s.configs[scene.side]);
+  const sim = simulateSafe(config);
+  let keys: VisualKeyItem[] = [];
+  if (hasMicro && mod?.inspect && sim) {
+    try {
+      keys = mod.inspect(sel.params, sim.context, sim).visualKey?.slice(0, 4) ?? [];
+    } catch {
+      keys = [];
+    }
+  }
   return (
     <SceneHtml position={[0, -4.2, 0]} center pointerEvents="none">
       <div className="lb-caption" style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
@@ -113,6 +124,16 @@ export function MicroCaption() {
           <span className="lb-dot" />
           {mod?.meta.name ?? sel.moduleId}
         </div>
+        {keys.length > 0 && (
+          <div className="lb-micro-key">
+            {keys.map((k, i) => (
+              <span key={i} title={k.detail}>
+                <span className="lb-dot" style={{ ['--c' as string]: k.swatch }} />
+                {k.label}
+              </span>
+            ))}
+          </div>
+        )}
         {!hasMicro && <div className="lb-muted">No close-up available for this module</div>}
       </div>
     </SceneHtml>

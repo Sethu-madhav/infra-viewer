@@ -1,5 +1,6 @@
 import { defineModule } from '@/core/defineModule';
 import { createMicroVisual, createVisual } from './nope.visual';
+import { nopeKey } from '@/visuals/visualKeys';
 
 /** NoPE: no explicit positional signal; the causal mask alone lets the model infer position. */
 export default defineModule({
@@ -26,6 +27,7 @@ export default defineModule({
     equations: ['Aᵢⱼ = softmax_j(qᵢ·kⱼᵀ/√d),  j ≤ i   (causal mask is the only positional cue)'],
     notes: ['Zero parameters, zero FLOPs.', 'Kazemnejad et al. show NoPE can represent absolute and relative positions and length-generalises better than RoPE/ALiBi in small models.'],
     stats: [{ label: 'Params', value: '0' }],
+    visualKey: nopeKey(),
   }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
   createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),

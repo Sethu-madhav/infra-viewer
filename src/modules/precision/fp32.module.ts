@@ -3,6 +3,7 @@ import type { Issue } from '@/core/types';
 import { supportsDtype } from '@/engine/hardware';
 import { precisionInspect } from '../_shared/precision';
 import { createVisual } from './fp32.visual';
+import { precisionKey } from '@/visuals/visualKeys';
 
 /** Full FP32 training (optionally TF32 tensor-core matmuls). 4 B everything, no master copy needed. */
 export default defineModule({
@@ -44,9 +45,11 @@ export default defineModule({
     out.push({ severity: 'info', message: 'FP32 training doubles weight / activation memory versus BF16 mixed precision' });
     return out;
   },
-  inspect: (_p, ctx, r) =>
-    precisionInspect(r.context.numerics, ctx, r, ['TF32: 1 sign · 8 exp · 10 mantissa bits (range of FP32, precision of FP16)', 'M/param = 4 (w) + 4 (g) + optimizer states'], [
+  inspect: (p, ctx, r) => ({
+    ...precisionInspect(r.context.numerics, ctx, r, ['TF32: 1 sign · 8 exp · 10 mantissa bits (range of FP32, precision of FP16)', 'M/param = 4 (w) + 4 (g) + optimizer states'], [
       'No loss scaling or master copy needed.',
     ]),
+    visualKey: precisionKey('fp32', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

@@ -1,5 +1,6 @@
 import { defineModule } from '@/core/defineModule';
 import { createMicroVisual, createVisual } from './rope.visual';
+import { ropeKey } from '@/visuals/visualKeys';
 
 /** RoPE: rotate (q, k) pairs by position-dependent angles θ_i = base^(−2i/d). No parameters, ~free FLOPs. */
 export default defineModule({
@@ -43,6 +44,7 @@ export default defineModule({
         { label: 'Base θ', value: p.theta.toLocaleString() },
         { label: 'Rotated dims / head', value: String(Math.round(hd * p.rotaryPct)) },
       ],
+      visualKey: ropeKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

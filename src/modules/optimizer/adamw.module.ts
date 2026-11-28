@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { optimizerInspect } from '../_shared/optimizer';
 import { createVisual } from './adamw.visual';
+import { optimizerKey } from '@/visuals/visualKeys';
 
 /** AdamW: first & second moments (FP32 → 8 B/param, or BF16 → 4 B/param as in DeepSeek-V3). */
 export default defineModule({
@@ -32,10 +33,12 @@ export default defineModule({
     // read g, m, v, master; write m, v, master, low-precision weights
     return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 14, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
   },
-  inspect: (_p, _ctx, r) =>
-    optimizerInspect(r, [{ label: 'State', shape: 'm, v ∈ ℝ^Ψ (sharded under ZeRO ≥ 1)' }], [
+  inspect: (p, ctx, r) => ({
+    ...optimizerInspect(r, [{ label: 'State', shape: 'm, v ∈ ℝ^Ψ (sharded under ZeRO ≥ 1)' }], [
       'mₜ = β₁mₜ₋₁ + (1−β₁)gₜ,   vₜ = β₂vₜ₋₁ + (1−β₂)gₜ²',
       'θₜ = θₜ₋₁ − η(m̂ₜ / (√v̂ₜ + ε) + λθₜ₋₁)',
     ], ['Mixed-precision footprint: 2 (w) + 2 (g) + 4 (master) + 8 (m, v) = 16 B/param (Ultra-Scale Playbook).']),
+    visualKey: optimizerKey('adamw', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

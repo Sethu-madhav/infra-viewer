@@ -2,6 +2,7 @@ import { defineModule } from '@/core/defineModule';
 import type { SimContext } from '@/core/types';
 import { optimizerInspect } from '../_shared/optimizer';
 import { createVisual } from './muon.visual';
+import { optimizerKey } from '@/visuals/visualKeys';
 
 /**
  * Muon: momentum + Newton–Schulz orthogonalisation of each 2-D update. One momentum buffer (4 B/param);
@@ -55,12 +56,14 @@ export default defineModule({
     ctx.parallel.zeroStage >= 1
       ? [{ severity: 'info' as const, message: 'Muon needs whole matrices for Newton–Schulz: ZeRO-sharded states are gathered per matrix (distributed Muon)' }]
       : [],
-  inspect: (p, ctx, r) =>
-    optimizerInspect(r, [{ label: 'NS iterate', shape: `X ∈ ℝ^{${ctx.model.dModel}×d_out}, ${p.nsSteps} iterations` }], [
+  inspect: (p, ctx, r) => ({
+    ...optimizerInspect(r, [{ label: 'NS iterate', shape: `X ∈ ℝ^{${ctx.model.dModel}×d_out}, ${p.nsSteps} iterations` }], [
       'Bₜ = μBₜ₋₁ + Gₜ',
       'Oₜ = NewtonSchulz₅(Bₜ):  X ← aX + b(XXᵀ)X + c(XXᵀ)²X,  (a,b,c) = (3.4445, −4.7750, 2.0315)',
       'Wₜ = Wₜ₋₁ − η·0.2·√max(m,n)·Oₜ   (Moonlight update-RMS matching)',
       `NS cost ≈ 5·min(m,n) FLOPs / param / iteration → ${Math.round(5 * p.nsSteps * meanMinDim(ctx)).toLocaleString()} FLOPs / param`,
     ], ['Introduced by K. Jordan (2024, kellerjordan.github.io/posts/muon); scaled to 16B MoE in Moonlight.']),
+    visualKey: optimizerKey('muon', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

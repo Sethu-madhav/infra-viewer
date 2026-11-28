@@ -25,6 +25,7 @@ import { ClockIntegrator } from '@/visuals/lib/kit';
 import { DAIS_X, SPINE_X, VIEW_ORIGIN } from './views';
 import { useSceneUpdater } from './sceneContext';
 import { SlotLabel } from './SceneLabels';
+import { SceneHtml } from './SceneHtml';
 
 const N_BALLS = 18;
 const BALL_R = 0.26;
@@ -213,6 +214,19 @@ function buildExtras(): Built {
 }
 
 /** Layer plinth, residual track with riding balls, skip pipes, add pucks, policy dais and floating labels (layer view). */
+/** Same pink as the residual track the balls ride. */
+const RESIDUAL_TAG = THEME.accent.rose;
+
+function ScaffoldTag({ position, color, center, children }: { position: [number, number, number]; color: string; center?: boolean; children: string }) {
+  return (
+    <SceneHtml position={position} pointerEvents="none">
+      <div className={`lb-scaffold-tag${center ? ' lb-scaffold-tag--center' : ''}`} style={{ ['--c' as string]: color }}>
+        {children}
+      </div>
+    </SceneHtml>
+  );
+}
+
 export function LayerExtras() {
   const holder = useRef<Group>(null);
   const built = useRef<Built | null>(null);
@@ -245,6 +259,16 @@ export function LayerExtras() {
       {SLOTS.filter((s) => s.views.includes('layer') && s.layerAnchor[0] === DAIS_X).map((s) => (
         <SlotLabel key={s.id} slot={s.id} position={[DAIS_X + 2.2, s.layerAnchor[1], 0]} />
       ))}
+      {/* Passive callouts naming the scaffold itself (not clickable, clear of every slot label). */}
+      <ScaffoldTag position={[SPINE_X - 0.55, A.posencY, 0]} color={RESIDUAL_TAG}>
+        Residual stream
+      </ScaffoldTag>
+      <ScaffoldTag position={[SPINE_X - 0.55, A.residual2Y, 0]} color={RESIDUAL_TAG}>
+        ⊕ Residual add
+      </ScaffoldTag>
+      <ScaffoldTag position={[DAIS_X, A.layerBottomY + 0.65, 3.1]} color={CLAY.slate} center>
+        Training policies
+      </ScaffoldTag>
     </>
   );
 }

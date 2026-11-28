@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { attentionMetrics, attentionStats, groupedShape, modelShapeIssues } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './mha.visual';
+import { groupedAttentionKey } from '@/visuals/visualKeys';
 
 /** Multi-head attention: every query head has its own K and V head (n_kv = n_h). */
 export default defineModule({
@@ -21,7 +22,7 @@ export default defineModule({
   },
   computeMetrics: (ctx, p) => attentionMetrics(ctx, groupedShape(ctx, ctx.model.nHeads, p.qkvBias)),
   compatibility: (ctx) => modelShapeIssues(ctx),
-  inspect: (_p, ctx, r) => {
+  inspect: (p, ctx, r) => {
     const { dModel: d, nHeads: h, headDim: hd } = ctx.model;
     return {
       tensorIO: [
@@ -36,6 +37,7 @@ export default defineModule({
       ],
       notes: ['Reference point for every KV-cache reduction figure in the app.'],
       stats: attentionStats(r),
+      visualKey: groupedAttentionKey('mha', p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

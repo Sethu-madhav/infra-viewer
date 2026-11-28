@@ -13,8 +13,8 @@ import {
   type BufferGeometry,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { FrameState, PipelineSchedule, Vec3 } from '@/core/types';
-import { clusterLayout } from '@/core/layout';
+import type { AcceleratorSpec, FrameState, PipelineSchedule, Vec3 } from '@/core/types';
+import { clusterLayout, type ClusterLayout } from '@/core/layout';
 import { registry } from '@/core/registry';
 import { THEME } from '@/visuals/theme';
 import { FnCurve } from '@/visuals/lib/geo';
@@ -46,6 +46,32 @@ function lanePoint(l: Lane, u: number, out: Vector3): Vector3 {
  * while its collective runs (see trafficLanes: laneActivity follows the pipeline schedule and the
  * ZeRO stage, and EP only appears on MoE models).
  */
+/**
+ * Cluster caption in the hardware's own units: NVL72 racks, HGX / OAM nodes or TPU trays and pods,
+ * with a partly populated last node or rack reported as such (never rounded up to a full one).
+ */
+export function formatClusterHeadline(acc: AcceleratorSpec | null | undefined, layout: Pick<ClusterLayout, 'nodeCount'>, gpuCount: number, shortName?: string): string {
+  const n = Math.max(0, Math.round(gpuCount));
+  if (!acc) return `${fmtInt(layout.nodeCount)} nodes = ${fmtInt(n)} GPUs`;
+  const dpn = Math.max(1, acc.devicesPerNode);
+  const short = shortName ?? registry.get(acc.id)?.meta.shortName ?? acc.id.toUpperCase();
+  const nodes = Math.max(1, layout.nodeCount);
+  const rem = n % dpn;
+  const plural = (k: number, w: string) => `${fmtInt(k)} ${w}${k === 1 ? '' : 's'}`;
+  if (acc.vendor === 'Google') {
+    const pods = Math.max(1, Math.ceil(n / Math.max(1, acc.scaleUpDomain)));
+    const last = rem && nodes > 1 ? ` (last tray ${rem} / ${dpn})` : rem ? ` (${rem} / ${dpn} populated)` : '';
+    return `${plural(nodes, 'TPU tray')} × ${dpn} ${short}${last} = ${fmtInt(n)} TPU chips · ${plural(pods, 'pod')}`;
+  }
+  if (dpn >= 36) {
+    if (n < dpn) return `1 rack (${n} / ${dpn} populated) = ${fmtInt(n)} GPUs`;
+    return `${plural(nodes, 'rack')} × ${dpn} ${short}${rem ? ` (last rack ${rem} / ${dpn})` : ''} = ${fmtInt(n)} GPUs`;
+  }
+  const unit = acc.vendor === 'AMD' ? 'OAM node' : 'HGX node';
+  if (n < dpn) return `1 ${unit} (${n} / ${dpn} populated) = ${fmtInt(n)} GPUs`;
+  return `${plural(nodes, unit)} × ${dpn} ${short}${rem ? ` (last node ${rem} / ${dpn})` : ''} = ${fmtInt(n)} GPUs`;
+}
+
 export function ClusterTraffic() {
   const scene = useScene();
   const config = useStore((s) => s.configs[scene.side]);
@@ -73,7 +99,7 @@ export function ClusterTraffic() {
   const ports = layout.nodePositions.map((p, i): Vec3 => [p[0], p[1] + stages.nodeLift[i]! + top, p[2]]);
   const input: LaneInput = { positions: ports, cols: layout.cols, stageOf: stages.nodeStage, devicesPerNode, tp, cp, pp, dp, ep, virtualStages, schedule, zeroStage, hasEpTraffic };
   const key = JSON.stringify(input);
-  const legend = laneLegend(buildLanes(input), input);
+  const legend = laneLegend(buildLanes(input), input, sim?.comm, sim?.context.cluster.accelerator, sim?.context.fabric.fabric);
 
   useLayoutEffect(() => {
     const h = holder.current;
@@ -167,7 +193,7 @@ export function ClusterTraffic() {
       <SceneHtml position={[0, 7 + span * 0.12, -(layout.rows * layout.spacing) / 2 - 3]} center pointerEvents="none">
         <div className="lb-caption lb-caption--lg">
           <div>
-            <b>{fmtInt(layout.nodeCount)}</b> nodes × {devicesPerNode} {hw?.meta.shortName ?? 'GPU'} = <b>{fmtInt(gpuCount)}</b> GPUs
+            <b>{formatClusterHeadline(sim?.context.cluster.accelerator ?? null, layout, gpuCount, hw?.meta.shortName)}</b>
           </div>
           <div className="lb-muted lb-mono">
             TP {tp} · PP {pp} · DP {fmtInt(dp)} · EP {ep} · CP {cp}

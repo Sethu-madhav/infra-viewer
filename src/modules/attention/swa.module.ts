@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { attentionMetrics, attentionStats, causalMeanContext, groupedShape, kvHeadIssues, modelShapeIssues } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './swa.visual';
+import { swaKey } from '@/visuals/visualKeys';
 
 /** Sliding-window attention: each token attends to the previous `window` tokens (Mistral 7B, GQA K/V). */
 export default defineModule({
@@ -45,6 +46,7 @@ export default defineModule({
         `Context parallel: each rank only needs KV from ⌈W / (L/cp)⌉ predecessors (${Math.min(ctx.parallel.cp - 1, Math.ceil(p.window / (s / ctx.parallel.cp)))} ring steps).`,
       ],
       stats: attentionStats(r),
+      visualKey: swaKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

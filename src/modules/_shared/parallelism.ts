@@ -1,5 +1,6 @@
 import type { InspectInfo, Issue, MetricContribution, ParamSchema, PipelineSchedule, SimContext, SimulationResult } from '@/core/types';
 import { fmtBytes, fmtPct, fmtTime } from '@/engine/format';
+import { parallelismKey } from '@/visuals/visualKeys';
 
 /** Shared schema: identical keys across ddp / zero1 / zero2 / zero3 so hot-swaps carry the mesh over. */
 export const PARALLEL_SCHEMA = {
@@ -136,5 +137,6 @@ export function parallelInspect(zeroStage: 0 | 1 | 2 | 3) {
       { label: 'DP bytes / GPU / step', value: fmtBytes(r.comm.dp.bytesPerStep) },
       { label: 'Optimizer + master / GPU', value: fmtBytes(r.memory.optimizer + r.memory.masterWeights) },
     ],
+    visualKey: parallelismKey(zeroStage, ctx, r),
   });
 }

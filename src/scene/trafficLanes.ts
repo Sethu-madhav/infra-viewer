@@ -1,4 +1,4 @@
-import type { PipelineSchedule, TrainingPhase, Vec3 } from '@/core/types';
+import type { AcceleratorSpec, FabricSpec, PipelineSchedule, SimulationResult, TrainingPhase, Vec3 } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 
 export type LaneKind = 'tp' | 'cp' | 'pp' | 'dp' | 'ep';
@@ -170,12 +170,40 @@ export function buildLanes(o: LaneInput): Lane[] {
 }
 
 /** Legend badges for the lane kinds present, labelled for the schedule / ZeRO stage in use. */
-export function laneLegend(lanes: Lane[], o: Pick<LaneInput, 'schedule' | 'virtualStages' | 'zeroStage'>): { kind: LaneKind; label: string; color: string }[] {
+/** Scale-up transport name per vendor (NVLink, Infinity Fabric, ICI). */
+function scaleUpName(acc: AcceleratorSpec | null | undefined): string {
+  if (!acc) return 'scale-up';
+  return acc.vendor === 'Google' ? 'ICI' : acc.vendor === 'AMD' ? 'IF' : 'NVLink';
+}
+
+/** Scale-out transport name: DCN between TPU pods, else the fabric's family (IB / RoCE). */
+function scaleOutName(acc: AcceleratorSpec | null | undefined, fabric: FabricSpec | null | undefined): string {
+  if (acc?.vendor === 'Google') return 'DCN';
+  if (fabric?.kind === 'infiniband') return 'IB';
+  if (fabric?.kind === 'ethernet') return 'RoCE';
+  return 'scale-out';
+}
+
+/**
+ * One legend entry per lane kind on screen, named for the collective it carries and, given the
+ * simulation's comm stats, the link it rides (`TP all-reduce · NVLink`, `DP all-reduce · IB`).
+ */
+export function laneLegend(
+  lanes: Lane[],
+  o: Pick<LaneInput, 'schedule' | 'virtualStages' | 'zeroStage'>,
+  comm?: SimulationResult['comm'],
+  acc?: AcceleratorSpec | null,
+  fabric?: FabricSpec | null,
+): { kind: LaneKind; label: string; color: string }[] {
   const present = new Set(lanes.map((l) => l.kind));
   const out: { kind: LaneKind; label: string; color: string }[] = [];
   const pp = o.schedule === 'dualpipe' ? 'DualPipe fwd ⇄ bwd' : o.schedule === 'interleaved' || o.virtualStages > 1 ? 'PP interleaved' : 'PP activations';
   const dp = o.zeroStage >= 3 ? 'DP ZeRO-3 gather / scatter' : o.zeroStage === 2 ? 'DP ZeRO-2 reduce-scatter' : 'DP all-reduce';
   const label: Record<LaneKind, string> = { tp: 'TP all-reduce', cp: 'CP ring KV', pp, dp, ep: 'EP all-to-all' };
-  for (const k of KINDS) if (present.has(k)) out.push({ kind: k, label: label[k], color: BALL_COLOR[k] });
+  const transport = (k: LaneKind) => {
+    const link = comm?.[k]?.link;
+    return link === 'scale-up' ? ` · ${scaleUpName(acc)}` : link === 'scale-out' ? ` · ${scaleOutName(acc, fabric)}` : '';
+  };
+  for (const k of KINDS) if (present.has(k)) out.push({ kind: k, label: label[k] + transport(k), color: BALL_COLOR[k] });
   return out;
 }

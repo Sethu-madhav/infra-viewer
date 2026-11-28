@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { denseFfnIssues, denseFfnMetrics, ffnDimParam, ffnStats } from '../_shared/ffn';
 import { createMicroVisual, createVisual } from './geglu.visual';
+import { gatedFfnKey } from '@/visuals/visualKeys';
 
 /** GeGLU: (GELU(xW_g) ⊙ xW_u)·W_d (T5 v1.1, Gemma). */
 export default defineModule({
@@ -30,6 +31,7 @@ export default defineModule({
       equations: ['FFN(x) = (GELU(x·W_g) ⊙ x·W_u)·W_d', 'GELU(z) ≈ ½z(1 + tanh(√(2/π)(z + 0.044715z³)))'],
       notes: ['Used by Gemma; GELU costs a few more elementwise FLOPs than SiLU (negligible vs the GEMMs).'],
       stats: ffnStats(p.ffnDim, ctx, r),
+      visualKey: gatedFfnKey('geglu', p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

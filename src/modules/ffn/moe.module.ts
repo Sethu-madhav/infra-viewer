@@ -3,6 +3,7 @@ import type { Issue } from '@/core/types';
 import type { ExtendedContribution } from '@/engine/extensions';
 import { fmtBytes, fmtCount, fmtPct, fmtTime } from '@/engine/format';
 import { createMicroVisual, createVisual } from './moe.visual';
+import { moeKey } from '@/visuals/visualKeys';
 
 /**
  * Fine-grained MoE with shared experts (DeepSeekMoE). Each MoE layer: E routed SwiGLU experts of
@@ -98,6 +99,7 @@ export default defineModule({
         { label: 'A2A bytes / GPU / step', value: fmtBytes(r.comm.ep.bytesPerStep) },
         { label: 'A2A exposed', value: `${fmtTime(r.comm.ep.exposedS)} (${r.comm.ep.link})` },
       ],
+      visualKey: moeKey(p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { optimizerInspect } from '../_shared/optimizer';
 import { createVisual } from './adafactor.visual';
+import { optimizerKey } from '@/visuals/visualKeys';
 
 /** Adafactor: factored second moment (row + column statistics), optional momentum. */
 export default defineModule({
@@ -25,10 +26,12 @@ export default defineModule({
     const sb = v + (p.momentum ? 2 : 0);
     return { optimizer: { stateBytesPerParam: sb, flopsPerParam: 16, bytesPerParam: 2 + 2 * sb + 8 + 2 } };
   },
-  inspect: (p, ctx, r) =>
-    optimizerInspect(r, [{ label: 'State', shape: p.factored ? `R ∈ ℝ^{n_rows}, C ∈ ℝ^{n_cols}  (≈ 2/${ctx.model.dModel} per param)` : 'V ∈ ℝ^Ψ' }], [
+  inspect: (p, ctx, r) => ({
+    ...optimizerInspect(r, [{ label: 'State', shape: p.factored ? `R ∈ ℝ^{n_rows}, C ∈ ℝ^{n_cols}  (≈ 2/${ctx.model.dModel} per param)` : 'V ∈ ℝ^Ψ' }], [
       'Rₜ = β₂Rₜ₋₁ + (1−β₂)(Gₜ² + ε)·1ₘ,   Cₜ = β₂Cₜ₋₁ + (1−β₂)1ₙᵀ(Gₜ² + ε)',
       'V̂ₜ = RₜCₜ / (1ₙᵀRₜ),   Uₜ = Gₜ / √V̂ₜ  (clipped to RMS ≤ d)',
     ], [p.momentum ? 'Momentum kept in BF16 (2 B/param).' : 'No first moment: near-zero optimizer memory.']),
+    visualKey: optimizerKey('adafactor', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

@@ -606,6 +606,14 @@ export interface VisualHandle {
   setGhost?(on: boolean): void;
 }
 
+/** One entry of a visual's legend: the clay colour on screen and what that part stands for. */
+export interface VisualKeyItem {
+  /** Hex colour of the part as the 3D builder paints it. */
+  swatch: string;
+  label: string;
+  detail?: string;
+}
+
 export interface InspectInfo {
   /** Tensor I/O, e.g. { label: 'KV down-proj', shape: '[B, L, d_model] → [B, L, d_c]' }. */
   tensorIO: { label: string; shape: string }[];
@@ -613,6 +621,8 @@ export interface InspectInfo {
   equations: string[];
   notes?: string[];
   stats?: { label: string; value: string }[];
+  /** How to read the module's 3D visual (2–5 items that follow the params and context). */
+  visualKey?: VisualKeyItem[];
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */

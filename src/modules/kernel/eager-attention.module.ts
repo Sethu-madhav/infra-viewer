@@ -2,6 +2,7 @@ import { defineModule } from '@/core/defineModule';
 import { fmtBytes, fmtPct } from '@/engine/format';
 import { EAGER_BYTES_PER_SCORE, EAGER_QUADRATIC_ELEMS_PER_SCORE } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './eager-attention.visual';
+import { eagerKey } from '@/visuals/visualKeys';
 
 /** Unfused attention: S = QKᵀ and P = softmax(S) are written to and read back from HBM. */
 export default defineModule({
@@ -43,6 +44,7 @@ export default defineModule({
         { label: 'Attention-core intensity', value: core ? `${core.arithmeticIntensity.toFixed(1)} FLOP/B` : '—' },
         { label: 'Step-time share', value: fmtPct(r.bottleneck.bySlot.kernel.score) },
       ],
+      visualKey: eagerKey(ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

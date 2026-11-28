@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { attentionMetrics, attentionStats, groupedShape, kvHeadIssues, modelShapeIssues } from '../_shared/attention';
 import { createMicroVisual, createVisual } from './gqa.visual';
+import { groupedAttentionKey } from '@/visuals/visualKeys';
 
 /** Grouped-query attention: n_h query heads share n_kv K/V heads (Llama 2 70B, Llama 3). */
 export default defineModule({
@@ -37,6 +38,7 @@ export default defineModule({
       ],
       notes: ['KV heads are broadcast across each query group inside the kernel; no extra FLOPs vs MHA in the attention core.'],
       stats: attentionStats(r),
+      visualKey: groupedAttentionKey('gqa', p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

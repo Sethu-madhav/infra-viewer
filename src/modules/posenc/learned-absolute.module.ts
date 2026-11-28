@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { fmtCount } from '@/engine/format';
 import { createMicroVisual, createVisual } from './learned-absolute.visual';
+import { learnedAbsoluteKey } from '@/visuals/visualKeys';
 
 /** Learned absolute positions (GPT-2/3): P ∈ ℝ^{L_max×d} added to token embeddings. */
 export default defineModule({
@@ -32,6 +33,7 @@ export default defineModule({
     equations: ['h₀ = E[x] + P[0:L],   P ∈ ℝ^{L_max × d}'],
     notes: ['Used by GPT-2 / GPT-3 (L_max = 2048). No extrapolation beyond L_max.'],
     stats: [{ label: 'Params', value: fmtCount(p.maxPositions * ctx.model.dModel) }],
+    visualKey: learnedAbsoluteKey(p, ctx),
   }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
   createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),

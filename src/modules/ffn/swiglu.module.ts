@@ -1,6 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import { denseFfnIssues, denseFfnMetrics, ffnDimParam, ffnStats } from '../_shared/ffn';
 import { createMicroVisual, createVisual } from './swiglu.visual';
+import { gatedFfnKey } from '@/visuals/visualKeys';
 
 /** SwiGLU: (SiLU(xW_g) ⊙ xW_u)·W_d — three d×f matrices (Llama, Mistral, DeepSeek dense layers). */
 export default defineModule({
@@ -30,6 +31,7 @@ export default defineModule({
       equations: ['FFN(x) = (SiLU(x·W_g) ⊙ x·W_u)·W_d', 'SiLU(z) = z·σ(z)', `params = 3·d·d_ff = ${(3 * d * p.ffnDim).toLocaleString()}`],
       notes: ['Activations saved: input, gate, up and gated product (d + 3·d_ff per token).'],
       stats: ffnStats(p.ffnDim, ctx, r),
+      visualKey: gatedFfnKey('swiglu', p, ctx),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

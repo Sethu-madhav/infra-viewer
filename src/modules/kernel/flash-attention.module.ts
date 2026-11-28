@@ -3,6 +3,7 @@ import type { AcceleratorFamily, Issue } from '@/core/types';
 import { fmtBytes, fmtPct } from '@/engine/format';
 import { attentionDtype, isBlackwellClass, supportsFp8Attention } from '@/engine/hardware';
 import { createMicroVisual, createVisual } from './flash-attention.visual';
+import { flashKey } from '@/visuals/visualKeys';
 
 /**
  * Achieved fraction of the attention dtype's dense peak for forward+backward, by kernel generation and
@@ -108,6 +109,7 @@ export default defineModule({
         { label: 'On-chip SRAM', value: `${ctx.cluster.accelerator.sramMB} MB` },
         { label: 'Bottleneck', value: r.bottleneck.bySlot.kernel.note ?? '' },
       ],
+      visualKey: flashKey(p, ctx, r),
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),

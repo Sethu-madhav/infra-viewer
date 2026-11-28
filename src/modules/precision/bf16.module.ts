@@ -2,6 +2,7 @@ import { defineModule } from '@/core/defineModule';
 import { resolveDtype } from '@/engine/hardware';
 import { precisionInspect } from '../_shared/precision';
 import { createVisual } from './bf16.visual';
+import { precisionKey } from '@/visuals/visualKeys';
 
 /** BF16 mixed precision: BF16 weights/activations, FP32 master weights + optimizer states (Ψ·(2+2+12)). */
 export default defineModule({
@@ -32,10 +33,12 @@ export default defineModule({
       efficiency: 1,
     },
   }),
-  inspect: (_p, ctx, r) =>
-    precisionInspect(r.context.numerics, ctx, r, [
+  inspect: (p, ctx, r) => ({
+    ...precisionInspect(r.context.numerics, ctx, r, [
       'BF16: 1 sign · 8 exp · 7 mantissa bits',
       'M/param = 2 (w) + 2|4 (g) + 4 (master) + optimizer states   → 16 B with AdamW',
     ], ['Kalamkar et al. 2019 (arXiv:1905.12322) showed BF16 matches FP32 convergence without loss scaling.']),
+    visualKey: precisionKey('bf16', p, ctx),
+  }),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
 });

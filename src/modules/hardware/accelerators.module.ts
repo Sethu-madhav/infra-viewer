@@ -3,6 +3,7 @@ import { defineModule } from '@/core/defineModule';
 import { ACCELERATORS } from '@/data/registries/accelerators';
 import { fmtBytes, fmtUsd } from '@/engine/format';
 import { createVisual } from './accelerator.visual';
+import { hardwareKey } from '@/visuals/visualKeys';
 
 /** Per-accelerator badge label and accent colour (UI only). */
 const LOOK: Record<string, { short: string; color: string }> = {
@@ -94,6 +95,7 @@ function makeAccelerator(spec: AcceleratorSpec, i: number): AtomicModule {
         { label: 'Cluster $/hr', value: fmtUsd(r.run.costPerHourUsd) },
         { label: 'IT power', value: `${r.run.powerMW.toFixed(2)} MW` },
       ],
+      visualKey: hardwareKey(spec, p.gpuCount),
     }),
     createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx, spec),
   });
