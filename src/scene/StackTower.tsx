@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { SceneHtml } from './SceneHtml';
-import { Color, Group, InstancedMesh, Mesh, MeshBasicMaterial, Object3D, SphereGeometry } from 'three';
+import { Color, Group, InstancedMesh, Mesh, Object3D, SphereGeometry } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { FrameState, SimulationResult } from '@/core/types';
 import { registry } from '@/core/registry';
@@ -8,15 +8,11 @@ import { CLAY, THEME } from '@/visuals/theme';
 import { stagePalette } from '@/visuals/lib/hardware';
 import { enableShadows } from '@/visuals/lib/shadows';
 import { ClockIntegrator } from '@/visuals/lib/kit';
-import { GHOST_COLOR, GHOST_OPACITY } from '@/visuals/lib/heat';
 import { makeClayMaterial } from '@/visuals/lib/materials';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { ppOf, towerMetrics, VIEW_ORIGIN, type TowerMetrics } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
-
-/** Ghost (B overlay) tint, shared with the shader `uGhost` colour. */
-const GHOST_TINT = new Color(GHOST_COLOR); // side B colour
 
 /** Same stage colours as the cluster diorama's stepped platforms. */
 const STAGE_PALETTE = stagePalette(THEME);
@@ -46,7 +42,7 @@ interface TowerSpec {
 interface BuiltTower {
   group: Group;
   m: TowerMetrics;
-  update(f: FrameState, sim: SimulationResult | null, ghost: boolean): void;
+  update(f: FrameState, sim: SimulationResult | null): void;
   dispose(): void;
 }
 
@@ -182,7 +178,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
   return {
     group,
     m,
-    update(f, sim, ghost) {
+    update(f, sim) {
       const t = clk.step(f).t;
       const H = m.height;
       let py = 0;
@@ -191,7 +187,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
       else py = H;
       const pc = phaseColors[f.phase];
       ball.position.y = Math.max(BALL_R, py);
-      ball.visible = !ghost && f.phase !== 'sync';
+      ball.visible = f.phase !== 'sync';
       ball.scale.setScalar(f.phase === 'loss' ? 1 + 0.18 * Math.sin(f.phaseT * Math.PI) : 1);
       ballMat.color.copy(pc);
       ballMat.emissive.copy(pc);
@@ -224,7 +220,7 @@ function buildTower(spec: TowerSpec): BuiltTower {
 /** Scene-built "Model Stack" tower: clay slabs per layer group, coloured by pipeline stage, on a plinth. */
 export function StackTower() {
   const scene = useScene();
-  const config = useStore((s) => s.configs[scene.side]);
+  const config = useStore((s) => s.config);
   const sim = simulateSafe(config);
   const holder = useRef<Group>(null);
   const built = useRef<BuiltTower | null>(null);
@@ -248,19 +244,6 @@ export function StackTower() {
     const h = holder.current;
     if (!h) return;
     const t = buildTower(JSON.parse(specKey) as TowerSpec);
-    if (scene.ghost) {
-      t.group.traverse((o) => {
-        const mat = (o as Mesh).material as MeshBasicMaterial | undefined;
-        if (mat && 'opacity' in mat) {
-          mat.transparent = true;
-          mat.opacity = GHOST_OPACITY;
-          mat.depthWrite = false;
-          if ((mat as MeshBasicMaterial).color) mat.color.lerp(GHOST_TINT, 0.6); // side-B clay, as the slot visuals
-        }
-        o.raycast = () => {};
-      });
-    }
-    // After the ghost pass, so the translucent overlay neither casts nor receives.
     enableShadows(t.group);
     h.add(t.group);
     built.current = t;
@@ -269,13 +252,13 @@ export function StackTower() {
       t.dispose();
       built.current = null;
     };
-  }, [specKey, scene.ghost]);
+  }, [specKey]);
 
-  useSceneUpdater((f) => built.current?.update(f, scene.sim.current, scene.ghost));
+  useSceneUpdater((f) => built.current?.update(f, scene.sim.current));
 
   const stages = spec.pp;
   const stageLabels =
-    !scene.ghost && stages > 1 && stages <= 16
+    stages > 1 && stages <= 16
       ? Array.from({ length: stages }, (_, s) => {
           const first = Math.floor((s * spec.nLayers) / stages);
           const last = Math.floor(((s + 1) * spec.nLayers) / stages) - 1;
@@ -290,51 +273,39 @@ export function StackTower() {
     <group position={[VIEW_ORIGIN.stack[0], VIEW_ORIGIN.stack[1] + RAISE, VIEW_ORIGIN.stack[2]]}>
       <group
         ref={holder}
-        onClick={
-          scene.ghost
-            ? undefined
-            : (e) => {
-                e.stopPropagation();
-                useStore.getState().setZoom('layer');
-              }
-        }
-        onPointerOver={
-          scene.ghost
-            ? undefined
-            : (e) => {
-                e.stopPropagation();
-                document.body.style.cursor = 'zoom-in';
-              }
-        }
-        onPointerOut={scene.ghost ? undefined : () => (document.body.style.cursor = '')}
+        onClick={(e) => {
+          e.stopPropagation();
+          useStore.getState().setZoom('layer');
+        }}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          document.body.style.cursor = 'zoom-in';
+        }}
+        onPointerOut={() => (document.body.style.cursor = '')}
       />
-      {!scene.ghost && (
-        <>
-          <SceneHtml position={[0, m.height + 1.6, 0]} center pointerEvents="none">
-            <div className="lb-caption">
-              <div>
-                <b>{spec.nLayers}</b> layers{stages > 1 ? ` · ${stages} pipeline stages` : ''}
-              </div>
-              <div className="lb-muted">
-                {spec.moe ? `MoE · ${spec.numExperts} experts${spec.denseLayers > 0 ? ` · first ${spec.denseLayers} dense` : ''}` : 'Dense FFN'}
-                {m.layersPerSlab > 1 ? ` · 1 slab = ${m.layersPerSlab} layers` : ''}
-              </div>
-            </div>
-          </SceneHtml>
-          {stageLabels.map((l) => (
-            <SceneHtml key={l.s} position={[-m.width / 2 - STAGE_JOG - 0.6, l.y, 0]} pointerEvents="none">
-              <div className="lb-stage-label" style={{ ['--c' as string]: STAGE_PALETTE[l.s % STAGE_PALETTE.length] }}>
-                PP{l.s} · L{l.first}–{l.last}
-              </div>
-            </SceneHtml>
-          ))}
-          <SceneHtml position={[-1.4, PLINTH_TOP - PLINTH_H / 2, m.depth / 2 + 1.7]} center pointerEvents="none">
-            <div className="lb-legend-mini">
-              <span style={{ background: spec.attnColor }} /> attn <span style={{ background: spec.ffnColor }} /> {spec.moe ? 'experts' : 'ffn'}
-            </div>
-          </SceneHtml>
-        </>
-      )}
+      <SceneHtml position={[0, m.height + 1.6, 0]} center pointerEvents="none">
+        <div className="lb-caption">
+          <div>
+            <b>{spec.nLayers}</b> layers{stages > 1 ? ` · ${stages} pipeline stages` : ''}
+          </div>
+          <div className="lb-muted">
+            {spec.moe ? `MoE · ${spec.numExperts} experts${spec.denseLayers > 0 ? ` · first ${spec.denseLayers} dense` : ''}` : 'Dense FFN'}
+            {m.layersPerSlab > 1 ? ` · 1 slab = ${m.layersPerSlab} layers` : ''}
+          </div>
+        </div>
+      </SceneHtml>
+      {stageLabels.map((l) => (
+        <SceneHtml key={l.s} position={[-m.width / 2 - STAGE_JOG - 0.6, l.y, 0]} pointerEvents="none">
+          <div className="lb-stage-label" style={{ ['--c' as string]: STAGE_PALETTE[l.s % STAGE_PALETTE.length] }}>
+            PP{l.s} · L{l.first}–{l.last}
+          </div>
+        </SceneHtml>
+      ))}
+      <SceneHtml position={[-1.4, PLINTH_TOP - PLINTH_H / 2, m.depth / 2 + 1.7]} center pointerEvents="none">
+        <div className="lb-legend-mini">
+          <span style={{ background: spec.attnColor }} /> attn <span style={{ background: spec.ffnColor }} /> {spec.moe ? 'experts' : 'ffn'}
+        </div>
+      </SceneHtml>
     </group>
   );
 }

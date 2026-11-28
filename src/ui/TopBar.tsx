@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import type { ZoomLevel } from '@/core/types';
 import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
-import { useStore, shareUrl, currentShared, goToZoom, ZOOM_LEVELS, type AbMode } from '@/state/store';
-import { useActiveSim } from '@/state/sim';
+import { useStore, shareUrl, currentShared, goToZoom, ZOOM_LEVELS } from '@/state/store';
+import { useSim } from '@/state/sim';
 import { PRESETS } from '@/state/presets';
 import { downloadJson, parseImported } from '@/state/url';
 import { fetchHfConfig, hfConfigToArch, hfPreset, parseHfRepoId, type HfImport } from '@/data/huggingface';
@@ -15,10 +15,9 @@ import { toggleGuide } from './guide';
 const ADD_HF = '__add-hf__';
 
 function PresetPicker({ onAddHf }: { onAddHf: () => void }) {
-  const side = useStore((s) => s.activeSide);
-  const presetId = useStore((s) => s.presetIds[s.activeSide]);
-  const pristine = useStore((s) => s.pristine[s.activeSide]);
-  const name = useStore((s) => s.configs[s.activeSide].name);
+  const presetId = useStore((s) => s.presetId);
+  const pristine = useStore((s) => s.pristine);
+  const name = useStore((s) => s.config.name);
   const userPresets = useStore((s) => s.userPresets);
   const loadPreset = useStore((s) => s.loadPreset);
   const removeUserPreset = useStore((s) => s.removeUserPreset);
@@ -38,7 +37,7 @@ function PresetPicker({ onAddHf }: { onAddHf: () => void }) {
         onChange={(e) => {
           const v = e.target.value;
           if (v === ADD_HF) onAddHf();
-          else if (v) loadPreset(side, v);
+          else if (v) loadPreset(v);
         }}
         className="lb-select lb-select--bare"
       >
@@ -76,7 +75,6 @@ function HfImportDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<HfImport | null>(null);
   const ctrl = useRef<AbortController | null>(null);
-  const side = useStore((s) => s.activeSide);
   const addUserPreset = useStore((s) => s.addUserPreset);
   const pushToast = useStore((s) => s.pushToast);
   const repoId = parseHfRepoId(repo);
@@ -99,7 +97,7 @@ function HfImportDialog({ onClose }: { onClose: () => void }) {
       } else raw = await fetchHfConfig(repoId, token.trim() || undefined, ac.signal);
       if (ac.signal.aborted) return;
       const imp = hfConfigToArch(raw, repoId);
-      addUserPreset(hfPreset(repoId, imp), side);
+      addUserPreset(hfPreset(repoId, imp));
       pushToast('success', `Added "${imp.config.name}" from Hugging Face`);
       // Keep the mapping notes on screen: they say what was approximated or defaulted.
       if (imp.notes.length > 0) setDone(imp);
@@ -209,52 +207,6 @@ function HfImportDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AbControls() {
-  const abMode = useStore((s) => s.abMode);
-  const setAbMode = useStore((s) => s.setAbMode);
-  const activeSide = useStore((s) => s.activeSide);
-  const setActiveSide = useStore((s) => s.setActiveSide);
-  const swapAB = useStore((s) => s.swapAB);
-  const copyAtoB = useStore((s) => s.copyAtoB);
-  const loadAbDemo = useStore((s) => s.loadAbDemo);
-  const modes: { id: AbMode; label: string }[] = [
-    { id: 'off', label: 'Single' },
-    { id: 'split', label: 'Split A|B' },
-    { id: 'ghost', label: 'Ghost' },
-  ];
-  return (
-    <div className="lb-ab">
-      <div className="lb-seg lb-seg--top" role="radiogroup" aria-label="A/B diff mode (B)">
-        {modes.map((m) => (
-          <button type="button" aria-pressed={abMode === m.id} key={m.id} className={abMode === m.id ? 'is-on' : ''} onClick={() => setAbMode(m.id)} title="Toggle A/B (B)">
-            {m.label}
-          </button>
-        ))}
-      </div>
-      <button type="button" className="lb-btn" onClick={loadAbDemo} title="Load Classic Baseline (128× H200 · MHA · RoPE · Dense) as A vs Frontier Showcase (128× B300 · MLA · NoPE · MoE) as B">
-        A/B demo
-      </button>
-      {abMode !== 'off' && (
-        <>
-          <div className="lb-seg lb-seg--top" aria-label="Editing side">
-            {(['a', 'b'] as const).map((s) => (
-              <button type="button" key={s} className={`lb-side-btn lb-side-btn--${s} ${activeSide === s ? 'is-on' : ''}`} aria-pressed={activeSide === s} onClick={() => setActiveSide(s)} title={`Edit config ${s.toUpperCase()}`}>
-                Edit {s.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="lb-icon-btn" title="Swap A and B" aria-label="Swap A and B" onClick={swapAB}>
-            <Icon name="swap" />
-          </button>
-          <button type="button" className="lb-icon-btn" title="Copy A → B" aria-label="Copy A → B" onClick={copyAtoB}>
-            <Icon name="copy" />
-          </button>
-        </>
-      )}
-    </div>
-  );
-}
-
 const ZOOM_NAV: Record<ZoomLevel, { label: string; long: string }> = {
   cluster: { label: 'Cluster', long: 'Cluster' },
   stack: { label: 'Model', long: 'Model stack' },
@@ -269,10 +221,10 @@ const ZOOM_NAV: Record<ZoomLevel, { label: string; long: string }> = {
  */
 function ZoomNav() {
   const zoom = useStore((s) => s.zoom);
-  const nLayers = useStore((s) => s.configs[s.activeSide].model.nLayers);
+  const nLayers = useStore((s) => s.config.model.nLayers);
   const microSlot = useStore((s) => s.microSlot);
-  const micro = useStore((s) => s.configs[s.activeSide].slots[s.microSlot]);
-  const sim = useActiveSim();
+  const micro = useStore((s) => s.config.slots[s.microSlot]);
+  const sim = useSim();
   // The close-up's subject: the FlashAttention generation when pinned, else the module's short name.
   const version = micro.params.version;
   const microName =
@@ -324,7 +276,7 @@ function RunButton() {
 function ImportDialog({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
-  const loadConfigs = useStore((s) => s.loadConfigs);
+  const loadConfig = useStore((s) => s.loadConfig);
   const pushToast = useStore((s) => s.pushToast);
   const apply = (raw: string, source: string) => {
     const parsed = parseImported(raw);
@@ -332,7 +284,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       pushToast('error', 'Could not parse configuration JSON or share link.');
       return;
     }
-    loadConfigs(parsed, source);
+    loadConfig(parsed, source);
     onClose();
   };
   return (
@@ -358,7 +310,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
           </button>
         </header>
         <p className="lb-muted">Paste exported JSON, a single ArchConfig, or a share link.</p>
-        <textarea className="lb-textarea" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder='{"a": {...}, "b": {...}}' rows={9} />
+        <textarea className="lb-textarea" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder='{"a": {...}}' rows={9} />
         <div className="lb-modal-actions">
           <input
             ref={fileRef}
@@ -419,7 +371,6 @@ export function TopBar() {
         <button type="button" className="lb-btn" onClick={() => setAddingHf(true)} title="Import model config.json from Hugging Face Hub">
           + HF
         </button>
-        <AbControls />
       </div>
       <div className="lb-topbar-right">
         <RunButton />

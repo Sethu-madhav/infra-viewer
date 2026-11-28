@@ -41,9 +41,8 @@ pnpm build        # typecheck + production bundle
   - **Micro-kernel**: close-ups of the attention, positional-encoding, kernel and FFN modules.
 - **Animated training loop.** Forward, loss, backward and gradient-sync phases play at a speed proportional to the simulated step time.
 - **Bottleneck heatmap** (`H`). Tints each module by its share of step time, coloured by kind: compute, HBM, communication or pipeline bubble.
-- **A/B diff** (`B`). Split-screen or a ghost overlay tinted in side B's colour, with delta badges for throughput, KV cache, $/hr, run cost, training days, MFU and VRAM. When the two sides train in different precisions the banner also compares achieved TFLOP/s per GPU, because each side's MFU is measured against its own dtype's peak. On windows narrower than 1500 px, split mode folds the side panels away. The **A/B demo** button loads *Classic Baseline* (H200 · MHA · RoPE · dense · BF16) against *Frontier Showcase* (B300 · MLA · NoPE · MoE · NVFP4 · Muon).
 - **Click to inspect** any module. The card shows tensor shapes, equations, live stats, the source paper and the swap controls; attention, positional-encoding, kernel and FFN cards have a button that zooms into their micro-kernel view.
-- **Share and save.** The A/B state lives in a compact URL hash (default params stripped, B only while A/B is on; older links still open), with JSON export/import. **Reset** in the sidebar header reverts edits to the loaded preset.
+- **Share and save.** The configuration lives in a compact URL hash (default params stripped; older links still open), with JSON export/import. **Reset** in the sidebar header reverts edits to the loaded preset.
 
 ## How the numbers are computed
 
@@ -101,5 +100,4 @@ which ships in the app) and documents the contract.
 | `1` `2` `3` `4` | Cluster / Model stack / Layer / Micro-kernel |
 | `Space` | play / pause the training loop |
 | `H` | bottleneck heatmap |
-| `B` | cycle A/B mode (single → split → ghost) |
 | `Esc` | deselect and reframe |

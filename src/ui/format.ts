@@ -116,19 +116,6 @@ export function fmtParamValue(v: number, unit?: string): string {
   return unit ? `${s} ${unit}` : s;
 }
 
-export function fmtRatio(r: number): string {
-  if (!Number.isFinite(r)) return '—';
-  return (r >= 10 ? nf0.format(r) : r >= 1.995 ? nf1.format(r) : nf2.format(r)) + '×';
-}
-
-/** Signed percentage delta, e.g. −0.88 → "−88%". */
-export function fmtDeltaPct(d: number): string {
-  if (!Number.isFinite(d)) return '—';
-  const v = d * 100;
-  const s = Math.abs(v) >= 10 ? nf0.format(Math.abs(v)) : nf1.format(Math.abs(v));
-  return (v > 0 ? '+' : v < 0 ? '−' : '±') + s + '%';
-}
-
 /**
  * Split a formatted figure into its number and unit at the first space ("3.76 s" → ["3.76", "s"],
  * "4.46M tok/s" → ["4.46M", "tok/s"]) so large KPI values can set the unit small beside them.

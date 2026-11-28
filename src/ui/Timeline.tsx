@@ -14,20 +14,17 @@ import { phaseNarration } from './narration';
 const PHASE_LABEL = { forward: 'Forward', loss: 'Loss', backward: 'Backward', sync: 'Grad sync' } as const;
 
 function Scrubber() {
-  const activeSide = useStore((s) => s.activeSide);
-  const abMode = useStore((s) => s.abMode);
-  const sim = useSim(activeSide);
+  const sim = useSim();
   const fr = phaseFractions(sim);
   const trackRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
-  const headBRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<HTMLSpanElement>(null);
   const phaseRef = useRef<HTMLSpanElement>(null);
   const phaseDotRef = useRef<HTMLSpanElement>(null);
   const narrationRef = useRef<HTMLSpanElement>(null);
   const zoom = useStore((s) => s.zoom);
   const microSlot = useStore((s) => s.microSlot);
-  const config = useStore((s) => s.configs[activeSide]);
+  const config = useStore((s) => s.config);
   // The four phase lines are built once per config / zoom; the RAF loop only swaps text.
   const narration = useMemo(
     () => Object.fromEntries(PHASES.map((p) => [p, phaseNarration(p, zoom, microSlot, config, sim)])) as Record<(typeof PHASES)[number], string>,
@@ -35,9 +32,6 @@ function Scrubber() {
   );
   const narrationTable = useRef(narration);
   narrationTable.current = narration;
-  const sideRef = useRef(activeSide);
-  sideRef.current = activeSide;
-  const showB = abMode !== 'off';
 
   // Ref-driven HUD updates: no React renders per frame.
   useEffect(() => {
@@ -45,13 +39,9 @@ function Scrubber() {
     let lastText = '';
     const out = { phase: 'forward' as (typeof PHASES)[number], phaseT: 0, stepT: 0, stepIndex: 0 };
     const loop = () => {
-      const side = sideRef.current;
-      clock.phaseInto(side, out);
-      if (headRef.current) headRef.current.style.left = `${clock.sides.a.stepT * 100}%`;
-      if (headBRef.current) headBRef.current.style.left = `${clock.sides.b.stepT * 100}%`;
-      const a = clock.sides.a.stepIndex;
-      const b = clock.sides.b.stepIndex;
-      const txt = showB ? `A ${fmtInt(a)} · B ${fmtInt(b)}` : fmtInt(a);
+      clock.phaseInto(out);
+      if (headRef.current) headRef.current.style.left = `${clock.stepT * 100}%`;
+      const txt = fmtInt(clock.stepIndex);
       if (txt !== lastText && stepRef.current) {
         stepRef.current.textContent = txt;
         lastText = txt;
@@ -77,7 +67,7 @@ function Scrubber() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [showB]);
+  }, []);
 
   const scrub = (clientX: number) => {
     const el = trackRef.current;
@@ -110,7 +100,7 @@ function Scrubber() {
           const st = useStore.getState();
           const step = (dir: number) => {
             st.setPlaying(false);
-            clock.scrubTo(clock.sides[sideRef.current].stepT + dir * (e.shiftKey ? 0.1 : 0.02));
+            clock.scrubTo(clock.stepT + dir * (e.shiftKey ? 0.1 : 0.02));
           };
           switch (e.key) {
             case 'ArrowLeft':
@@ -152,7 +142,6 @@ function Scrubber() {
           ))}
         </div>
         <div ref={headRef} className="lb-scrub-head" />
-        {showB && <div ref={headBRef} className="lb-scrub-head lb-scrub-head--b" />}
       </div>
       <div className="lb-scrub-meta">
         <div className="lb-scrub-step">
@@ -177,7 +166,7 @@ function Scrubber() {
 function MicroChips() {
   const microSlot = useStore((s) => s.microSlot);
   const setMicroSlot = useStore((s) => s.setMicroSlot);
-  const config = useStore((s) => s.configs[s.activeSide]);
+  const config = useStore((s) => s.config);
   return (
     <div className="lb-seg lb-seg--sm" aria-label="Micro-kernel subject">
       {MICRO_SLOTS.map((s) => {

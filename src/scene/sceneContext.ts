@@ -1,16 +1,13 @@
 import { createContext, useContext, useEffect, useRef } from 'react';
 import type { ArchConfig, FrameState, SimulationResult } from '@/core/types';
-import type { Side } from '@/state/store';
 import type { MountedEntry } from './mounted';
 
 export interface RuntimeEntry extends MountedEntry {
   broken?: boolean;
 }
 
-/** Per-scene (per side) runtime shared by the slot visuals and scene-built extras. */
+/** Scene runtime shared by the slot visuals and scene-built extras. */
 export interface SceneRuntime {
-  side: Side;
-  ghost: boolean;
   quality: 'high' | 'low';
   /** Slot visuals currently mounted in this scene (updated in the scene's single useFrame). */
   entries: Set<RuntimeEntry>;

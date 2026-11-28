@@ -83,6 +83,6 @@ void main() {
   vec3 paint = mix(vec3(0.91, 0.86, 0.79), uPhaseColor, clamp(uPhaseMix * uActivity, 0.0, 1.0)) * light;
   float k = band * clamp(uIntensity, 0.0, 3.2) * 0.6 * (0.35 + 0.65 * uActivity) * vActive;
   vec3 col = mix(body, paint, clamp(k, 0.0, 0.9));
-  gl_FragColor = vec4(fxApply(col), fxAlpha(1.0));
+  gl_FragColor = vec4(fxApply(col), 1.0);
 }
 `;

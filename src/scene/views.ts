@@ -10,22 +10,12 @@ export const VIEW_ORIGIN: Record<ZoomLevel, Vec3> = {
   micro: [0, 5, 0],
 };
 
-/** Ghost (config B in 'ghost' mode) offset so the overlay reads as "behind". */
-export const GHOST_OFFSET: Vec3 = [0, 0, -1.5];
-
 /** Residual-stream spine x position in the layer view. */
 export const SPINE_X = -5.5;
 
 /** Layer view: orbit target (layer-local) and camera offset from it. */
 export const LAYER_VIEW_TARGET: Vec3 = [0.5, 1.7, 1.5];
 export const LAYER_VIEW_OFFSET: Vec3 = [11, 13, 46];
-/**
- * Layer-view distance multiplier per A/B mode: split canvases are half-width (portrait-ish), so pull
- * back until the bench and its outer callouts still fit; ghost frames A and its offset ghost (B sits
- * at GHOST_OFFSET z) together.
- */
-export const LAYER_VIEW_DISTANCE = { off: 1, split: 1.32, ghost: 1.04 } as const;
-export type LayerViewMode = keyof typeof LAYER_VIEW_DISTANCE;
 
 export const MAX_VISIBLE_SLABS = 128;
 
@@ -68,18 +58,16 @@ export interface CameraPose {
 }
 
 /** Default camera pose for a zoom level (world space). */
-export function viewPose(zoom: ZoomLevel, config: ArchConfig, sim: SimulationResult | null, abMode: LayerViewMode = 'off'): CameraPose {
+export function viewPose(zoom: ZoomLevel, config: ArchConfig, sim: SimulationResult | null): CameraPose {
   const o = VIEW_ORIGIN[zoom];
   switch (zoom) {
     case 'layer': {
       // Frame the whole column (runtime bench at the stage floor → LM head) from a front-right 3/4
       // view, high enough that the low bench instruments sit under the embedding, never across it.
       const t = LAYER_VIEW_TARGET;
-      const k = LAYER_VIEW_DISTANCE[abMode] ?? 1;
-      const dz = abMode === 'ghost' ? GHOST_OFFSET[2] / 2 : 0;
-      const target: Vec3 = [o[0] + t[0], o[1] + t[1], o[2] + t[2] + dz];
+      const target: Vec3 = [o[0] + t[0], o[1] + t[1], o[2] + t[2]];
       const v = LAYER_VIEW_OFFSET;
-      return { pos: [target[0] + v[0] * k, target[1] + v[1] * k, target[2] + v[2] * k], target };
+      return { pos: [target[0] + v[0], target[1] + v[1], target[2] + v[2]], target };
     }
     case 'stack': {
       const t = towerMetrics(config.model.nLayers, ppOf(config, sim));

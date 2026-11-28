@@ -8,8 +8,6 @@ export interface Preset {
   name: string;
   description: string;
   config: ArchConfig;
-  /** Preset loaded as config B when this preset is A in A/B diff mode. */
-  abPartner?: string;
 }
 
 /** Slot → module id, or [module id, param overrides]. Omitted slots use the slot default. */
@@ -35,9 +33,9 @@ export function cloneConfig(config: ArchConfig): ArchConfig {
   return JSON.parse(JSON.stringify(config)) as ArchConfig;
 }
 
-const preset = (id: string, name: string, description: string, config: ArchConfig, abPartner?: string): Preset => ({ id, name, description, config, ...(abPartner ? { abPartner } : {}) });
+const preset = (id: string, name: string, description: string, config: ArchConfig): Preset => ({ id, name, description, config });
 
-/* Shared dims for the A/B showcase pair at 8K context: ~17B dense (Classic) / ~13–14B-active MoE (Frontier) class. */
+/* Shared dims for the showcase presets at 8K context: ~17B dense (Classic) / ~13–14B-active MoE (Frontier) class. */
 const SHOWCASE_MODEL: ModelDims = { nLayers: 48, dModel: 5120, nHeads: 40, headDim: 128 };
 const SHOWCASE_TRAINING: TrainingConfig = { seqLen: 8192, globalBatchSeqs: 1024, microBatchSeqs: 1, totalTokens: 5e12 };
 
@@ -165,7 +163,7 @@ export const PRESETS: Preset[] = [
   preset(
     'frontier-showcase',
     'Frontier Showcase',
-    'Everything new at once: 128× B300 (Blackwell Ultra) on XDR, NVFP4 training, Muon, MLA latent KV, NoPE, fine-grained MoE with EP8. Pair with Classic Baseline in A/B.',
+    'Everything new at once: 128× B300 (Blackwell Ultra) on XDR, NVFP4 training, Muon, MLA latent KV, NoPE, fine-grained MoE with EP8.',
     makeConfig('Frontier Showcase', SHOWCASE_MODEL, SHOWCASE_TRAINING, {
       hardware: ['b300', { gpuCount: 128 }],
       fabric: 'ib-xdr',
@@ -180,12 +178,11 @@ export const PRESETS: Preset[] = [
       attention: ['mla', { ropeHeadDim: 0 }],
       ffn: ['moe', { numExperts: 128, topK: 8, numShared: 1, expertDim: 1536, capacityFactor: 1, denseLayers: 1, denseFfnDim: 13824, nodeLimit: 0 }],
     }),
-    'classic-baseline',
   ),
   preset(
     'classic-baseline',
     'Classic Baseline',
-    'The 2023 recipe on the same dims: 128× H200, MHA, RoPE, dense SwiGLU, BF16 + AdamW, FlashAttention-2, TP8 ZeRO-1. A/B partner of Frontier Showcase.',
+    'The 2023 recipe on the same dims: 128× H200, MHA, RoPE, dense SwiGLU, BF16 + AdamW, FlashAttention-2, TP8 ZeRO-1.',
     makeConfig('Classic Baseline', SHOWCASE_MODEL, SHOWCASE_TRAINING, {
       hardware: ['h200', { gpuCount: 128 }],
       fabric: 'ib-ndr',
@@ -200,14 +197,10 @@ export const PRESETS: Preset[] = [
       attention: ['mha', { qkvBias: false }],
       ffn: ['swiglu', { ffnDim: 13824 }],
     }),
-    'frontier-showcase',
   ),
 ];
 
 export const DEFAULT_PRESET_ID = 'llama3-70b';
-
-/** The canonical A/B demo pair from the spec: classic 2023 recipe vs. frontier 2025 recipe. */
-export const AB_DEMO = { a: 'classic-baseline', b: 'frontier-showcase' } as const;
 
 export function presetById(id: string): Preset | undefined {
   return PRESETS.find((p) => p.id === id);

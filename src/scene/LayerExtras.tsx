@@ -394,8 +394,8 @@ function ScaffoldTag({ position, color, side, children }: { position: Vec3; colo
  */
 export function LayerExtras() {
   const scene = useScene();
-  const posencId = useStore((s) => s.configs[scene.side].slots.posenc.moduleId);
-  const nLayers = useStore((s) => s.configs[scene.side].model.nLayers);
+  const posencId = useStore((s) => s.config.slots.posenc.moduleId);
+  const nLayers = useStore((s) => s.config.model.nLayers);
   const holder = useRef<Group>(null);
   const built = useRef<Built | null>(null);
 

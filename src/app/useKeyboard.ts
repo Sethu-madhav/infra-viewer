@@ -9,7 +9,7 @@ function isTyping(t: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
-/** Global shortcuts: 1–4 zoom, Space play/pause, H heatmap, B A/B toggle, ? field guide, Esc deselect / close guide. */
+/** Global shortcuts: 1–4 zoom, Space play/pause, H heatmap, ? field guide, Esc deselect / close guide. */
 export function useKeyboard(): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -26,8 +26,6 @@ export function useKeyboard(): void {
         e.preventDefault();
       } else if (e.key === 'h' || e.key === 'H') {
         st.toggleHeatmap();
-      } else if (e.key === 'b' || e.key === 'B') {
-        st.cycleAbMode();
       } else if (e.key === '?') {
         toggleGuide();
       } else if (e.key === 'Escape') {

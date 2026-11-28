@@ -71,7 +71,7 @@ export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuild
 `update(anim)` squashes each donut by `tanh(α·4·sin(anim.flow·2.2 + i))`.
 
 Save the file and Vite hot-reloads. DyT appears as a third pill next to RMS / LN in the sidebar and
-inspect card, the telemetry updates, A/B diff and share links work, and `pnpm test` adds it to the
+inspect card, the telemetry updates, share links work, and `pnpm test` adds it to the
 "hot-swap every module into every slot of every preset" sweep.
 
 ## The contract (`src/core/types.ts`)
@@ -134,7 +134,7 @@ Larger modules split their visuals into a sibling `<id>.visual.ts` that delegate
 |---|---|
 | An accelerator | One entry in `src/data/registries/accelerators.ts` (HBM, bandwidth, peak TFLOPs per dtype, NVLink domain, TDP, price, `sources`). `accelerators.module.ts` turns each entry into a module. |
 | A network fabric | `src/data/registries/fabrics.ts` |
-| A preset | `src/data/presets.ts`: `makeConfig(name, model, training, { slot: id \| [id, params] })`. Omitted slots use the slot default. Set `abPartner` to auto-load a B side in A/B mode. |
+| A preset | `src/data/presets.ts`: `makeConfig(name, model, training, { slot: id \| [id, params] })`. Omitted slots use the slot default. |
 | Shared math for siblings | `src/modules/_shared/<slot>.ts`. Siblings that share **param keys** (`numKvHeads`, `ffnDim`, `gpuCount`, `tp`, …) keep the user's values when hot-swapped (`carryOverParams`). |
 
 ## Checklist

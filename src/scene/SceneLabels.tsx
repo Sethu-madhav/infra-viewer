@@ -4,20 +4,19 @@ import { Box3, Vector3 } from 'three';
 import type { SlotId, Vec3, VisualKeyItem } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
-import { useStore, type Side } from '@/state/store';
+import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { getMounted, mountedVersion, subscribeMounted } from './mounted';
-import { useScene } from './sceneContext';
 import { VIEW_ORIGIN } from './views';
 
 const box = new Box3();
 
 /** World-space anchor (bbox centre / top / bottom-front / radius) of a mounted slot visual, recomputed on rebuild. */
-export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector3; top: Vector3; bottom: Vector3; radius: number } | null {
+export function useSlotAnchor(slot: SlotId | null): { center: Vector3; top: Vector3; bottom: Vector3; radius: number } | null {
   const version = useSyncExternalStore(subscribeMounted, mountedVersion);
   return useMemo(() => {
     if (!slot) return null;
-    const e = getMounted(side, slot);
+    const e = getMounted(slot);
     if (!e) return null;
     const o = e.handle.object;
     o.updateWorldMatrix(true, true);
@@ -29,20 +28,19 @@ export function useSlotAnchor(side: Side, slot: SlotId | null): { center: Vector
     return { center, top: new Vector3(center.x, box.max.y, center.z), bottom: new Vector3(center.x, box.min.y, box.max.z), radius };
     // version: recompute whenever visuals are (re)mounted
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [side, slot, version]);
+  }, [slot, version]);
 }
 
 /** Two-digit index of a slot's tier, shared with the sidebar's tier badges ("04" = attention). */
 const tierIndex = (slot: SlotId) => String(SLOTS.find((s) => s.id === slot)!.tier).padStart(2, '0');
 
-/** Name tag above the hovered slot, on a short stem (only in the scene that owns the hover). */
+/** Name tag above the hovered slot, on a short stem. */
 export function HoverTooltip() {
-  const scene = useScene();
-  const hovered = useStore((s) => (s.hoveredSide === scene.side ? s.hoveredSlot : null));
-  const selected = useStore((s) => (s.activeSide === scene.side ? s.selectedSlot : null));
-  const config = useStore((s) => s.configs[scene.side]);
+  const hovered = useStore((s) => s.hoveredSlot);
+  const selected = useStore((s) => s.selectedSlot);
+  const config = useStore((s) => s.config);
   const slot = hovered && hovered !== selected ? hovered : null;
-  const anchor = useSlotAnchor(scene.side, slot);
+  const anchor = useSlotAnchor(slot);
   if (!slot || !anchor) return null;
   const mod = registry.get(config.slots[slot].moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
@@ -63,9 +61,8 @@ export function HoverTooltip() {
  * the slot name and the module in bold. Clicking selects the slot; the selected one turns ink.
  */
 export function SlotLabel({ slot, position, align = 'left', children }: { slot: SlotId; position: Vec3; align?: 'left' | 'right'; children?: ReactNode }) {
-  const scene = useScene();
-  const sel = useStore((s) => s.configs[scene.side].slots[slot]);
-  const isSelected = useStore((s) => s.selectedSlot === slot && s.activeSide === scene.side);
+  const sel = useStore((s) => s.config.slots[slot]);
+  const isSelected = useStore((s) => s.selectedSlot === slot);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
   const color = mod?.meta.color ?? '#8e948d';
@@ -79,9 +76,7 @@ export function SlotLabel({ slot, position, align = 'left', children }: { slot: 
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
-          const st = useStore.getState();
-          st.setActiveSide(scene.side);
-          st.select(slot);
+          useStore.getState().select(slot);
         }}
       >
         <span className="lb-scene-label-k">
@@ -102,18 +97,17 @@ const MICRO_ORIGIN = new Vector3(...VIEW_ORIGIN.micro);
 
 /** Caption under the micro-kernel close-up. */
 export function MicroCaption() {
-  const scene = useScene();
   const microSlot = useStore((s) => s.microSlot);
-  const sel = useStore((s) => s.configs[scene.side].slots[microSlot]);
+  const sel = useStore((s) => s.config.slots[microSlot]);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === microSlot)!;
   const hasMicro = !!mod?.createMicroGeometry;
   // Hang the caption from the bottom-front edge of the mounted close-up (world space), so it never
   // covers geometry that reaches below a fixed line (e.g. the GQA mask tile under the KV bar).
   // Rendered inside the VIEW_ORIGIN.micro group, so convert the world-space anchor to local.
-  const anchor = useSlotAnchor(scene.side, microSlot);
+  const anchor = useSlotAnchor(microSlot);
   const pos = useMemo(() => (anchor ? anchor.bottom.clone().sub(MICRO_ORIGIN) : FALLBACK_CAPTION_POS), [anchor]);
-  const config = useStore((s) => s.configs[scene.side]);
+  const config = useStore((s) => s.config);
   const sim = simulateSafe(config);
   let keys: VisualKeyItem[] = [];
   if (hasMicro && mod?.inspect && sim) {

@@ -4,7 +4,7 @@ import { carryOverParams } from '@/core/defineModule';
 import { registry } from '@/core/registry';
 import { acceleratorById } from '@/data/registries/accelerators';
 import { THEME } from '@/visuals/theme';
-import { useStore, type Side } from '@/state/store';
+import { useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { fmtParamValue, fmtPct } from './format';
 
@@ -172,8 +172,8 @@ export function ParamControl({ def, value, onChange }: { def: ParamDef; value: P
 }
 
 /** All params of the module currently selected in `slot` — 100% generated from its schema. */
-export function ParamControls({ side, slot }: { side: Side; slot: SlotId }) {
-  const sel = useStore((s) => s.configs[side].slots[slot]);
+export function ParamControls({ slot }: { slot: SlotId }) {
+  const sel = useStore((s) => s.config.slots[slot]);
   const setParam = useStore((s) => s.setParam);
   const mod = registry.get(sel.moduleId);
   if (!mod) return null;
@@ -184,13 +184,13 @@ export function ParamControls({ side, slot }: { side: Side; slot: SlotId }) {
   return (
     <div className="lb-params">
       {basic.map(([k, d]) => (
-        <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(side, slot, k, v)} />
+        <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(slot, k, v)} />
       ))}
       {advanced.length > 0 && (
         <details className="lb-adv">
           <summary>Advanced ({advanced.length})</summary>
           {advanced.map(([k, d]) => (
-            <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(side, slot, k, v)} />
+            <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(slot, k, v)} />
           ))}
         </details>
       )}
@@ -202,11 +202,11 @@ export function ParamControls({ side, slot }: { side: Side; slot: SlotId }) {
 
 type ChipStatus = { severity: 'error' | 'warning'; message: string };
 
-export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
-  const current = useStore((s) => s.configs[side].slots[slot].moduleId);
-  const params = useStore((s) => s.configs[side].slots[slot].params);
+export function ModuleChips({ slot }: { slot: SlotId }) {
+  const current = useStore((s) => s.config.slots[slot].moduleId);
+  const params = useStore((s) => s.config.slots[slot].params);
   const setModule = useStore((s) => s.setModule);
-  const sim = useSim(side);
+  const sim = useSim();
   const mods = registry.forSlot(slot);
   // Would each option be compatible with the rest of this config? Run its compatibility check
   // against the live context with the params it would inherit on a swap.
@@ -238,7 +238,7 @@ export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
         {[...groups].map(([vendor, list]) => (
           <div key={vendor} className="lb-chip-group">
             <span className="lb-chip-vendor">{vendor}</span>
-            <Chips mods={list} current={current} status={status} onPick={(id) => setModule(side, slot, id)} />
+            <Chips mods={list} current={current} status={status} onPick={(id) => setModule(slot, id)} />
           </div>
         ))}
       </div>
@@ -246,7 +246,7 @@ export function ModuleChips({ side, slot }: { side: Side; slot: SlotId }) {
   }
   return (
     <div className="lb-chips" role="radiogroup">
-      <Chips mods={mods} current={current} status={status} onPick={(id) => setModule(side, slot, id)} inline />
+      <Chips mods={mods} current={current} status={status} onPick={(id) => setModule(slot, id)} inline />
     </div>
   );
 }

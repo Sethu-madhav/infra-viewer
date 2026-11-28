@@ -14,7 +14,7 @@ import {
 import { registry } from '@/core/registry';
 import { THEME } from '@/visuals/theme';
 import { NORM_SPINE_X } from '@/visuals/lib/normSites';
-import { LAYER_VIEW_DISTANCE, SPINE_X, viewPose } from './views';
+import { SPINE_X, viewPose } from './views';
 import {
   BAYS,
   BENCH_X,
@@ -146,27 +146,25 @@ describe('layer view: runtime bench', () => {
   });
 
   it('does not occlude Embedding or Attention from the default camera', () => {
-    for (const mode of ['off', 'split', 'ghost'] as const) {
-      const pose = viewPose('layer', config(), null, mode);
-      const eye = new Vector3(pose.pos[0], pose.pos[1] - 11, pose.pos[2]); // layer-local (VIEW_ORIGIN.layer y = 11)
-      const glyphs = BENCH_SLOTS.map((s) => {
-        const [x, y, z] = slotDef(s).layerAnchor;
-        return box([x - GLYPH.half, y - GLYPH.below, z - GLYPH.half], [x + GLYPH.half, y + GLYPH.above, z + GLYPH.half]);
-      });
-      // Sample the embedding plinth's front face and the attention body front.
-      const targets: Vector3[] = [];
-      for (const x of [-2.2, 0, 2.2]) {
-        targets.push(new Vector3(x, A.embeddingY - 0.6, 1.3), new Vector3(x, A.embeddingY + 0.2, 1.3));
-        targets.push(new Vector3(x, A.attentionY - 1.5, 1.2), new Vector3(x, A.attentionY, 1.2));
-      }
-      for (const t of targets) {
-        const dir = t.clone().sub(eye);
-        const len = dir.length();
-        dir.normalize();
-        for (const g of glyphs) {
-          const p = new Ray(eye, dir).intersectBox(g, new Vector3());
-          expect(p === null || p.distanceTo(eye) > len, `${mode}: bench glyph occludes ${t.toArray().map((v) => v.toFixed(1))}`).toBe(true);
-        }
+    const pose = viewPose('layer', config(), null);
+    const eye = new Vector3(pose.pos[0], pose.pos[1] - 11, pose.pos[2]); // layer-local (VIEW_ORIGIN.layer y = 11)
+    const glyphs = BENCH_SLOTS.map((s) => {
+      const [x, y, z] = slotDef(s).layerAnchor;
+      return box([x - GLYPH.half, y - GLYPH.below, z - GLYPH.half], [x + GLYPH.half, y + GLYPH.above, z + GLYPH.half]);
+    });
+    // Sample the embedding plinth's front face and the attention body front.
+    const targets: Vector3[] = [];
+    for (const x of [-2.2, 0, 2.2]) {
+      targets.push(new Vector3(x, A.embeddingY - 0.6, 1.3), new Vector3(x, A.embeddingY + 0.2, 1.3));
+      targets.push(new Vector3(x, A.attentionY - 1.5, 1.2), new Vector3(x, A.attentionY, 1.2));
+    }
+    for (const t of targets) {
+      const dir = t.clone().sub(eye);
+      const len = dir.length();
+      dir.normalize();
+      for (const g of glyphs) {
+        const p = new Ray(eye, dir).intersectBox(g, new Vector3());
+        expect(p === null || p.distanceTo(eye) > len, `bench glyph occludes ${t.toArray().map((v) => v.toFixed(1))}`).toBe(true);
       }
     }
   });
@@ -321,8 +319,8 @@ function project(cam: PerspectiveCamera, p: Vec3, w: number, h: number) {
   return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h };
 }
 
-function rects(posencId: string, w: number, h: number, mode: 'off' | 'split' | 'ghost'): Rect[] {
-  const pose = viewPose('layer', config(), null, mode);
+function rects(posencId: string, w: number, h: number): Rect[] {
+  const pose = viewPose('layer', config(), null);
   const cam = new PerspectiveCamera(40, w / h, 0.1, 1500);
   cam.position.set(...pose.pos);
   cam.lookAt(new Vector3(...pose.target));
@@ -344,18 +342,15 @@ function rects(posencId: string, w: number, h: number, mode: 'off' | 'split' | '
 }
 
 describe('layer view: callouts', () => {
-  // Typical canvases: a laptop single view, and one half of the split view.
   const CASES = [
-    { mode: 'off' as const, w: 1280, h: 760 },
-    { mode: 'off' as const, w: 1600, h: 900 },
-    { mode: 'ghost' as const, w: 1280, h: 760 },
-    { mode: 'split' as const, w: 700, h: 760 },
+    { w: 1280, h: 760 },
+    { w: 1600, h: 900 },
   ];
 
   for (const c of CASES) {
     for (const id of POSENC_IDS) {
-      it(`labels and tags never overlap and stay on screen (${c.mode} ${c.w}×${c.h}, ${id})`, () => {
-        const rs = rects(id, c.w, c.h, c.mode);
+      it(`labels and tags never overlap and stay on screen (${c.w}×${c.h}, ${id})`, () => {
+        const rs = rects(id, c.w, c.h);
         for (let i = 0; i < rs.length; i++) {
           const a = rs[i];
           expect(a.x0, `${a.name} off left`).toBeGreaterThan(0);
@@ -374,14 +369,5 @@ describe('layer view: callouts', () => {
 
   it('the layer tag counts config.model.nLayers', () => {
     expect(tagText('layer', 61)).toBe('Transformer layer × 61');
-  });
-
-  it('split mode pulls back, ghost frames A and its ghost', () => {
-    const off = viewPose('layer', config(), null, 'off');
-    const split = viewPose('layer', config(), null, 'split');
-    const ghost = viewPose('layer', config(), null, 'ghost');
-    const dist = (p: typeof off) => new Vector3(...p.pos).distanceTo(new Vector3(...p.target));
-    expect(dist(split) / dist(off)).toBeCloseTo(LAYER_VIEW_DISTANCE.split, 5);
-    expect(ghost.target[2]).toBeLessThan(off.target[2]);
   });
 });

@@ -9,8 +9,6 @@ export type IconName =
   | 'upload'
   | 'layers'
   | 'chart'
-  | 'swap'
-  | 'copy'
   | 'flame'
   | 'close'
   | 'warn'
@@ -44,13 +42,6 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       {name === 'upload' && <path d="M12 20V9m-5 5 5-5 5 5M5 4h14" />}
       {name === 'layers' && <path d="M12 3 3 8l9 5 9-5zm-9 9 9 5 9-5M3 16l9 5 9-5" />}
       {name === 'chart' && <path d="M4 20V10m6 10V4m6 16v-7m4 7H3" />}
-      {name === 'swap' && <path d="M7 7h12l-3-3M17 17H5l3 3" />}
-      {name === 'copy' && (
-        <>
-          <rect x="8" y="8" width="12" height="12" />
-          <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
-        </>
-      )}
       {name === 'sun' && (
         <>
           <circle cx="12" cy="12" r="4" />

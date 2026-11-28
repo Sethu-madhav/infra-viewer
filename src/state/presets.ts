@@ -6,9 +6,7 @@ import { defaultsOf } from '@/core/defineModule';
 export type { Preset as PresetLike } from '@/data/presets';
 import type { Preset } from '@/data/presets';
 
-import { PRESETS as DATA_PRESETS, DEFAULT_PRESET_ID as DATA_DEFAULT, AB_DEMO } from '@/data/presets';
-
-export { AB_DEMO };
+import { PRESETS as DATA_PRESETS, DEFAULT_PRESET_ID as DATA_DEFAULT } from '@/data/presets';
 
 /** Module selection for a slot from registry defaults (slot default id, else first sibling). */
 export function defaultSelection(slot: SlotId): ModuleSelection {

@@ -3,15 +3,14 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { Box3, Sphere, Vector3, type Object3D, type PerspectiveCamera } from 'three';
 import type { Vec3 } from '@/core/types';
-import { useStore, type Side } from '@/state/store';
+import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { allMounted, getMounted } from './mounted';
 import { viewPose } from './views';
 
 /**
- * Shared camera state. All canvases (A, and B in split mode) render from this pose, so their
- * cameras stay in sync. The canvas the user is dragging becomes the `leader` and writes its
- * OrbitControls pose back; fly-to animations damp `pos/target` toward `goal*`.
+ * Shared camera state. Fly-to animations damp `pos/target` toward `goal*`; when the user drags
+ * OrbitControls, `userDriving` writes the live pose back so Stage's key light can follow it.
  */
 export const cam = {
   pos: new Vector3(30, 20, 40),
@@ -19,7 +18,7 @@ export const cam = {
   goalPos: new Vector3(30, 20, 40),
   goalTarget: new Vector3(0, 8, 0),
   flying: false,
-  leader: null as Side | null,
+  userDriving: false,
   last: -1,
   initialised: false,
 };
@@ -35,7 +34,7 @@ export function flyTo(pos: Vec3 | Vector3, target: Vec3 | Vector3, instant = fal
   else cam.goalPos.set(pos[0], pos[1], pos[2]);
   if (target instanceof Vector3) cam.goalTarget.copy(target);
   else cam.goalTarget.set(target[0], target[1], target[2]);
-  cam.leader = null;
+  cam.userDriving = false;
   cam.flying = true;
   if (instant || !cam.initialised) {
     cam.pos.copy(cam.goalPos);
@@ -63,7 +62,7 @@ export function fitObjects(objects: Object3D[], padding = 1.25, dir?: Vector3): 
   return true;
 }
 
-/** Advance the fly-to animation (wall-clock based; safe to call from several canvases). */
+/** Advance the fly-to animation (wall-clock based). */
 function stepCam(nowMs: number) {
   if (cam.last < 0) cam.last = nowMs;
   const dt = Math.min(0.1, (nowMs - cam.last) / 1000);
@@ -81,10 +80,10 @@ function stepCam(nowMs: number) {
 
 /**
  * Pixel shift of the projection centre so it sits mid-way between the open HUD panels. Null when no
- * shift applies: split view (each canvas is its own half), phones, or when the panels leave < 200px.
+ * shift applies: phones, or when the panels leave < 200px.
  */
-export function stageOffset(w: number, h: number, sidebarOpen: boolean, telemetryOpen: boolean, abMode: string): { dx: number; dy: number } | null {
-  if (abMode === 'split' || w < 760 || h <= 0) return null;
+export function stageOffset(w: number, h: number, sidebarOpen: boolean, telemetryOpen: boolean): { dx: number; dy: number } | null {
+  if (w < 760 || h <= 0) return null;
   const leftW = sidebarOpen ? (w <= 1280 ? 292 : 320) : 0;
   const rightW = telemetryOpen ? (w <= 1280 ? 316 : 360) : 0;
   if (w - leftW - rightW < 200) return null;
@@ -95,15 +94,14 @@ export function stageOffset(w: number, h: number, sidebarOpen: boolean, telemetr
   return dx === 0 && dy === 0 ? null : { dx, dy };
 }
 
-/** OrbitControls + shared-pose sync for one canvas. */
-export function CameraRig({ side }: { side: Side }) {
+/** OrbitControls + pose sync for the canvas. */
+export function CameraRig() {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const width = useThree((s) => s.size.width);
   const height = useThree((s) => s.size.height);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const telemetryOpen = useStore((s) => s.telemetryOpen);
-  const abMode = useStore((s) => s.abMode);
 
   useEffect(() => {
     camera.fov = FOV;
@@ -115,11 +113,11 @@ export function CameraRig({ side }: { side: Side }) {
   // Centre the projection on the stage left between the HUD panels (sidebar, telemetry drawer,
   // top bar, timeline) instead of the full canvas, so framed visuals are not hidden behind them.
   useEffect(() => {
-    const off = stageOffset(width, height, sidebarOpen, telemetryOpen, abMode);
+    const off = stageOffset(width, height, sidebarOpen, telemetryOpen);
     if (off) camera.setViewOffset(width, height, -off.dx, -off.dy, width, height);
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
-  }, [camera, width, height, sidebarOpen, telemetryOpen, abMode]);
+  }, [camera, width, height, sidebarOpen, telemetryOpen]);
 
   useEffect(
     () => () => {
@@ -133,7 +131,7 @@ export function CameraRig({ side }: { side: Side }) {
     stepCam(performance.now());
     const c = controls.current;
     if (!c) return;
-    if (cam.leader === side && !cam.flying) {
+    if (cam.userDriving && !cam.flying) {
       cam.pos.copy(camera.position);
       cam.target.copy(c.target);
     } else {
@@ -155,7 +153,7 @@ export function CameraRig({ side }: { side: Side }) {
       maxDistance={600}
       maxPolarAngle={Math.PI * 0.495}
       onStart={() => {
-        cam.leader = side;
+        cam.userDriving = true;
         cam.flying = false;
       }}
     />
@@ -163,29 +161,25 @@ export function CameraRig({ side }: { side: Side }) {
 }
 
 /**
- * Lives in canvas A. Flies the camera when the zoom level changes (or is re-requested),
+ * Flies the camera when the zoom level changes (or is re-requested),
  * fits to mounted visuals for cluster/micro views, and focuses the selected slot.
  */
 export function CameraDirector() {
   const zoom = useStore((s) => s.zoom);
   const flyNonce = useStore((s) => s.flyNonce);
   const selectedSlot = useStore((s) => s.selectedSlot);
-  const activeSide = useStore((s) => s.activeSide);
   const microSlot = useStore((s) => s.microSlot);
-  const abMode = useStore((s) => s.abMode);
 
   useEffect(() => {
-    const st = useStore.getState();
-    const config = st.configs.a;
-    const pose = viewPose(zoom, config, simulateSafe(config), abMode);
+    const config = useStore.getState().config;
+    const pose = viewPose(zoom, config, simulateSafe(config));
     flyTo(pose.pos, pose.target);
     if (zoom !== 'cluster' && zoom !== 'micro') return;
     // Visuals mount in the same commit; wait two frames so world matrices are valid, then fit.
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        // Frame everything on stage: A, B's ghost overlay, and B's canvas when split.
-        const objs = [...allMounted('a').filter((e) => !e.ghost || abMode === 'ghost'), ...(abMode === 'split' ? allMounted('b').filter((e) => !e.ghost) : [])].map((e) => e.handle.object);
+        const objs = allMounted().map((e) => e.handle.object);
         if (objs.length === 0) return;
         const dir = new Vector3(pose.pos[0] - pose.target[0], pose.pos[1] - pose.target[1], pose.pos[2] - pose.target[2]);
         fitObjects(objs, zoom === 'micro' ? 1.15 : 1.05, dir);
@@ -195,11 +189,11 @@ export function CameraDirector() {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [zoom, flyNonce, microSlot, abMode]);
+  }, [zoom, flyNonce, microSlot]);
 
   useEffect(() => {
     if (!selectedSlot) return;
-    const now = getMounted(activeSide, selectedSlot);
+    const now = getMounted(selectedSlot);
     if (now) {
       fitObjects([now.handle.object], 1.6);
       return;
@@ -208,7 +202,7 @@ export function CameraDirector() {
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        const e = getMounted(activeSide, selectedSlot);
+        const e = getMounted(selectedSlot);
         if (e) fitObjects([e.handle.object], 1.6);
       });
     });
@@ -216,7 +210,7 @@ export function CameraDirector() {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [selectedSlot, activeSide]);
+  }, [selectedSlot]);
 
   return null;
 }

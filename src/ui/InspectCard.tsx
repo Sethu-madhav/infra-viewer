@@ -1,7 +1,7 @@
 import type { InspectInfo, SlotId } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
-import { MICRO_SLOTS, useStore, type MicroSlot, type Side } from '@/state/store';
+import { MICRO_SLOTS, useStore, type MicroSlot } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { ModuleChips, ParamControls, SeverityChip } from './controls';
 import { Icon } from './icons';
@@ -9,10 +9,9 @@ import { Icon } from './icons';
 const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 
 /** Click-to-inspect card: module identity, tensor I/O, equations, stats, quick-swap & params. */
-export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
-  const sel = useStore((s) => s.configs[side].slots[slot]);
+export function InspectCard({ slot }: { slot: SlotId }) {
+  const sel = useStore((s) => s.config.slots[slot]);
   const select = useStore((s) => s.select);
-  const abMode = useStore((s) => s.abMode);
   const zoom = useStore((s) => s.zoom);
   const microSlot = MICRO_SLOTS.includes(slot as MicroSlot) ? (slot as MicroSlot) : null;
   const zoomMicro = () => {
@@ -20,7 +19,7 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
     st.setMicroSlot(microSlot!);
     st.setZoom('micro');
   };
-  const sim = useSim(side);
+  const sim = useSim();
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
   // Byline under the name: the paper's authors and year ("Ainslie et al. 2023"), else the short name.
@@ -50,7 +49,6 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
           <div className="lb-kicker">
             <span className="lb-index lb-mono">{String(def.tier).padStart(2, '0')}</span>
             {def.tierLabel} · {def.label}
-            {abMode !== 'off' && <span className={`lb-side-tag lb-side-tag--${side}`}>{side.toUpperCase()}</span>}
           </div>
           <h3>{mod?.meta.name ?? sel.moduleId}</h3>
           {byline && byline !== mod?.meta.name && <div className="lb-inspect-byline">{byline}</div>}
@@ -134,9 +132,9 @@ export function InspectCard({ side, slot }: { side: Side; slot: SlotId }) {
 
       <div className="lb-inspect-block">
         <div className="lb-kicker lb-kicker--rule">Swap module</div>
-        <ModuleChips side={side} slot={slot} />
+        <ModuleChips slot={slot} />
       </div>
-      <ParamControls side={side} slot={slot} />
+      <ParamControls slot={slot} />
     </div>
   );
 }

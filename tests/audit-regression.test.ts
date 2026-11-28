@@ -80,14 +80,14 @@ describe('preset calibration & invariants', () => {
 describe('store hardware swap', () => {
   const initial = useStore.getState();
   beforeEach(() => useStore.setState(initial, true));
-  const a = () => useStore.getState().configs.a;
+  const a = () => useStore.getState().config;
 
   it('swapping DeepSeek-V3 (H800 @ $2/hr, IB NDR) to B300 resets the price override and follows to IB XDR', () => {
-    useStore.getState().loadPreset('a', 'deepseek-v3');
+    useStore.getState().loadPreset('deepseek-v3');
     expect(a().slots.hardware.params).toMatchObject({ pricePerHour: 2 });
     expect(a().slots.fabric.moduleId).toBe('ib-ndr');
 
-    useStore.getState().setModule('a', 'hardware', 'b300');
+    useStore.getState().setModule('hardware', 'b300');
     expect(a().slots.hardware).toEqual({ moduleId: 'b300', params: { gpuCount: 2048, pricePerHour: 0 } });
     expect(a().slots.fabric.moduleId).toBe('ib-xdr');
     // pricePerHour 0 = registry price: B300 at $9.50/hr, not the H800 preset's $2/hr.
@@ -97,17 +97,17 @@ describe('store hardware swap', () => {
   });
 
   it('swapping to TPU v7 switches the fabric to TPU ICI and keeps NIC / oversubscription params', () => {
-    useStore.getState().loadPreset('a', 'deepseek-v3');
+    useStore.getState().loadPreset('deepseek-v3');
     const fabricParams = a().slots.fabric.params;
-    useStore.getState().setModule('a', 'hardware', 'tpu-v7');
+    useStore.getState().setModule('hardware', 'tpu-v7');
     expect(a().slots.hardware.moduleId).toBe('tpu-v7');
     expect(a().slots.hardware.params.pricePerHour).toBe(0);
     expect(a().slots.fabric).toEqual({ moduleId: 'tpu-ici', params: fabricParams });
   });
 
   it('a swap to an accelerator already on its native fabric leaves the fabric untouched', () => {
-    useStore.getState().loadPreset('a', 'llama3-70b'); // H100 on IB NDR
-    useStore.getState().setModule('a', 'hardware', 'h200');
+    useStore.getState().loadPreset('llama3-70b'); // H100 on IB NDR
+    useStore.getState().setModule('hardware', 'h200');
     expect(a().slots.fabric.moduleId).toBe('ib-ndr');
     expect(useStore.getState().toasts.some((t) => /Switched fabric/.test(t.message))).toBe(false);
   });
@@ -336,13 +336,13 @@ describe('looped / recurrent-depth transformer physics', () => {
   it('sanitizeConfig + compact share links round-trip looped configs and omit loop keys on plain ones', () => {
     const cfg = sanitizeConfig(looped({ backpropPasses: 2, shareLoopKv: true })).config;
     expect(cfg.model).toEqual({ ...presetConfig('minimal-1b').model, loopStart: 4, loopEnd: 12, loopPasses: 3, backpropPasses: 2, shareLoopKv: true });
-    const d = decodeShared('#' + encodeSharedCompact({ a: cfg, ab: 'off', zoom: 'layer' }))!;
+    const d = decodeShared('#' + encodeSharedCompact({ a: cfg, zoom: 'layer' }))!;
     expect(sanitizeConfig(d.a)).toEqual({ config: cfg, warnings: [] });
 
     for (const p of PRESETS) {
       const plainCfg = sanitizeConfig(p.config).config;
       expect(Object.keys(plainCfg.model).sort(), p.id).toEqual(['dModel', 'headDim', 'nHeads', 'nLayers']);
-      const back = sanitizeConfig(decodeShared('#' + encodeSharedCompact({ a: plainCfg, ab: 'off', zoom: 'layer' }))!.a).config;
+      const back = sanitizeConfig(decodeShared('#' + encodeSharedCompact({ a: plainCfg, zoom: 'layer' }))!.a).config;
       expect(Object.keys(back.model).sort(), p.id).toEqual(['dModel', 'headDim', 'nHeads', 'nLayers']);
     }
     // loopPasses ≤ 1 is a plain stack: stray loop fields are dropped.
