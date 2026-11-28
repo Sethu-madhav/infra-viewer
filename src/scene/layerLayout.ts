@@ -1,8 +1,8 @@
 import { CurvePath, LineCurve3, QuadraticBezierCurve3, Vector3 } from 'three';
-import type { SlotId, TrainingPhase, Vec3 } from '@/core/types';
+import type { Params, SlotId, TrainingPhase, Vec3 } from '@/core/types';
 import { BENCH_GLYPH_Y, BENCH_SLOTS, LAYER_ANCHORS as A, RUNTIME_BENCH as B, posencDock, type BenchSlot } from '@/core/slots';
-import { FINAL_NORM_DROP } from '@/visuals/lib/normSites';
-import { SPINE_X, VIEW_ORIGIN } from './views';
+import { FINAL_NORM_DROP, normSites } from '@/visuals/lib/normSites';
+import { LAYER_VIEW_OFFSET, LAYER_VIEW_TARGET, SPINE_X, VIEW_ORIGIN } from './views';
 
 /**
  * Layer-view scaffold layout (layer-local coordinates), shared by `LayerExtras` and its tests.
@@ -200,7 +200,14 @@ export function roundedPath(points: Vec3[], r = 0.4): CurvePath<Vector3> {
 
 export interface LabelSpot {
   slot: SlotId;
-  position: Vec3;
+  /** Where the card's near edge sits (the leader ends here). */
+  card: Vec3;
+  /**
+   * A point inside the module the callout names. The pin lands where the default camera's sight
+   * line to it first meets the module's surface (see `surfacePoint`); `aim` itself is the fallback.
+   */
+  aim: Vec3;
+  /** Card hangs to the right of `card` ('left'), or to the left of it ('right'). */
   align: 'left' | 'right';
 }
 
@@ -212,46 +219,69 @@ export interface TagSpot {
   side: 'west' | 'east' | 'center';
 }
 
+/** Default layer-view camera position (layer-local): the eye the callout pins are resolved from. */
+export const LAYER_EYE: Vec3 = [LAYER_VIEW_TARGET[0] + LAYER_VIEW_OFFSET[0], LAYER_VIEW_TARGET[1] + LAYER_VIEW_OFFSET[1], LAYER_VIEW_TARGET[2] + LAYER_VIEW_OFFSET[2]];
+
 /** Left-hand column for the highway callouts (cards hang to the left of it). */
 const LEFT_X = SPINE_X - 0.75;
-const RIGHT_X = 3.05;
+/** Right-hand column for the structure cards: clear of the frame's service post and its lanes. */
+const RIGHT_X = LAYER_FRAME.x1 + LAYER_FRAME.serviceW / 2 + 0.9;
+
+/** Column for the two left bench cards: just off the bench's left end. */
+const BENCH_COL_X = BENCH_X.x0 - 0.3;
 
 /**
- * Slot callouts: structure on the open right side of the column (posenc follows its dock), norm on
- * the highway side, and the four runtime instruments around their bench stations (outer two
- * beside their glyph, inner two hanging off the bench front, clear of the centred bench tag).
+ * Aim for the norm callout: the collar nearest the first ⊕, whatever the placement. A block collar
+ * (pre / sandwich) is aimed on its front-left rim, toward the card; a spine collar (post) on its
+ * front face, which the default camera sees past the card.
  */
-export function layerLabelSpots(posencId: string): LabelSpot[] {
+function normAim(normParams: Params): Vec3 {
+  const sites = normSites(normParams, A).filter((s) => s.name !== 'final-norm');
+  const s = sites.reduce((a, b) => (Math.abs(b.y - A.residual1Y) < Math.abs(a.y - A.residual1Y) ? b : a));
+  const r = s.rIn + 0.2;
+  const a = s.x === 0 ? (5 * Math.PI) / 6 : Math.PI / 3;
+  return [s.x + r * Math.cos(a), s.y, r * Math.sin(a)];
+}
+
+/**
+ * Slot callouts. Every pin sits on the module it names; the cards stand in open space: structure on
+ * the right of the service post (posenc beside its dock), norm on the highway side, and the four
+ * runtime instruments beside / above their bench stations, clear of the timeline at the bottom.
+ */
+export function layerLabelSpots(posencId: string, normParams: Params = {}): LabelSpot[] {
   const d = posencDock(posencId);
   const [ax, ay, az] = d.anchor;
-  const posenc: Vec3 =
-    d.kind === 'embedding' ? [RIGHT_X - 0.1, ay + 1.55, 0.6] : [ax + d.halfW + 0.15, ay + (d.kind === 'qk-wing' ? -0.45 : -1.2), az];
+  const posencCard: Vec3 =
+    d.kind === 'embedding' ? [RIGHT_X, ay + 0.9, 0.6] : d.kind === 'score-board' ? [ax + d.halfW + 0.3, ay - 0.7, az] : [ax + d.halfW + 0.3, ay - 0.1, az];
   const st = B.stations;
-  const benchFront = B.z1 + 0.1;
+  const gy = BENCH_GLYPH_Y;
+  const sz = B.stationZ;
+  const bench = (s: BenchSlot): Vec3 => [st[s], gy + 0.1, sz];
   return [
-    { slot: 'embedding', position: [RIGHT_X - 0.1, A.embeddingY + 0.25, 1.2], align: 'left' },
-    { slot: 'posenc', position: posenc, align: 'left' },
-    { slot: 'attention', position: [RIGHT_X, A.attentionY + 1.6, 1.2], align: 'left' },
-    { slot: 'kernel', position: [2.3, A.attentionY + 3.85, -3.85], align: 'left' },
-    { slot: 'ffn', position: [RIGHT_X - 0.4, A.ffnY + 0.2, 1.2], align: 'left' },
-    { slot: 'norm', position: [LEFT_X, A.residual1Y + 0.6, 0], align: 'right' },
-    { slot: 'precision', position: [st.precision - B.padR - 0.2, BENCH_GLYPH_Y + 0.5, B.stationZ], align: 'right' },
-    { slot: 'parallelism', position: [st.parallelism + B.padR + 0.2, BENCH_GLYPH_Y + 0.85, B.stationZ], align: 'left' },
-    { slot: 'recompute', position: [st.recompute - 0.9, B.topY - 0.6, benchFront], align: 'right' },
-    { slot: 'optimizer', position: [st.optimizer + 0.9, B.topY - 0.6, benchFront], align: 'left' },
+    { slot: 'embedding', card: [RIGHT_X, A.embeddingY + 0.2, 1.2], aim: [1.2, A.embeddingY + 0.1, 0.6], align: 'left' },
+    { slot: 'posenc', card: posencCard, aim: [ax + d.halfW * 0.45, ay + 0.2, az], align: 'left' },
+    { slot: 'attention', card: [RIGHT_X, A.attentionY + 1.3, 1.2], aim: [1.3, A.attentionY - 1.0, 1.3], align: 'left' },
+    { slot: 'kernel', card: [RIGHT_X, A.attentionY + 3.4, -1.6], aim: [1.6, A.attentionY + 1.6, -3.6], align: 'left' },
+    { slot: 'ffn', card: [RIGHT_X, A.ffnY + 0.4, 1.0], aim: [1.2, A.ffnY - 0.4, 0.6], align: 'left' },
+    { slot: 'norm', card: [LEFT_X, A.residual1Y + 1.3, 0], aim: normAim(normParams), align: 'right' },
+    // Precision and recompute share one column off the bench's left end, recompute on top, so the
+    // long "Activation checkpointing" card never lands on the precision glyph or the input tag.
+    { slot: 'precision', card: [BENCH_COL_X, gy + 0.1, sz], aim: bench('precision'), align: 'right' },
+    { slot: 'recompute', card: [BENCH_COL_X, gy + 3.0, sz], aim: bench('recompute'), align: 'right' },
+    { slot: 'optimizer', card: [st.optimizer + 0.3, gy + 1.1, sz], aim: bench('optimizer'), align: 'left' },
+    { slot: 'parallelism', card: [st.parallelism + B.padR + 0.3, gy + 1.0, sz], aim: bench('parallelism'), align: 'left' },
   ];
 }
 
 /** Passive scaffold tags (not clickable): highway, ⊕, the repeated-layer frame, the bookends and the bench. */
 export function layerTagSpots(): TagSpot[] {
-  const st = B.stations;
   return [
     { kind: 'residual', position: [LEFT_X, A.attentionY - 0.9, 0], side: 'west' },
     { kind: 'add', position: [LEFT_X, A.residual2Y, 0], side: 'west' },
     { kind: 'layer', position: [LAYER_FRAME.x1 + LAYER_FRAME.serviceW / 2 + 0.25, LAYER_FRAME.topY + 0.1, LAYER_FRAME.z], side: 'east' },
     { kind: 'input', position: [-2.95, A.embeddingY + 0.2, 1.2], side: 'west' },
     { kind: 'output', position: [-2.6, LM_HEAD_PLINTH_Y + 0.75, 0.4], side: 'west' },
-    { kind: 'bench', position: [(st.recompute + st.optimizer) / 2, B.topY + 0.02, B.z1 + 0.1], side: 'center' },
+    { kind: 'bench', position: [BENCH_X.x0 - 0.1, B.topY, B.z1], side: 'west' },
   ];
 }
 

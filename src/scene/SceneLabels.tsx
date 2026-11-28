@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { SceneHtml } from './SceneHtml';
 import { Box3, Vector3 } from 'three';
 import type { SlotId, Vec3, VisualKeyItem } from '@/core/types';
@@ -6,8 +6,9 @@ import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
-import { getMounted, mountedVersion, subscribeMounted } from './mounted';
+import { allMounted, getMounted, mountedVersion, subscribeMounted } from './mounted';
 import { VIEW_ORIGIN } from './views';
+import { solidBox, surfacePoint } from './calloutAnchor';
 
 const box = new Box3();
 
@@ -18,9 +19,9 @@ export function useSlotAnchor(slot: SlotId | null): { center: Vector3; top: Vect
     if (!slot) return null;
     const e = getMounted(slot);
     if (!e) return null;
-    const o = e.handle.object;
-    o.updateWorldMatrix(true, true);
-    box.setFromObject(o);
+    // Solid meshes only: a visual's invisible pick plane is wider than the model and would push the
+    // box (and the tooltip / inspect card hung off it) out into empty space.
+    solidBox(e.handle.object, box);
     if (box.isEmpty()) return null;
     const center = box.getCenter(new Vector3());
     const size = box.getSize(new Vector3());
@@ -57,17 +58,68 @@ export function HoverTooltip() {
 }
 
 /**
- * Callout anchored in 3D: a dot on the anchor, a thin ink leader, then a card with the tier index,
- * the slot name and the module in bold. Clicking selects the slot; the selected one turns ink.
+ * Pin for a callout, in the parent group's local space: where the sight line from `eye` to `aim`
+ * first meets the slot's mounted visual (so the pin is on the module, on its camera-facing side),
+ * recomputed whenever visuals are (re)mounted. Falls back to `aim` before the visual mounts.
  */
-export function SlotLabel({ slot, position, align = 'left', children }: { slot: SlotId; position: Vec3; align?: 'left' | 'right'; children?: ReactNode }) {
+export function useSurfacePin(slot: SlotId, aim: Vec3, eye: Vec3, origin: Vec3): Vector3 {
+  const version = useSyncExternalStore(subscribeMounted, mountedVersion);
+  const [ax, ay, az] = aim;
+  const [ex, ey, ez] = eye;
+  const [ox, oy, oz] = origin;
+  return useMemo(() => {
+    const local = new Vector3(ax, ay, az);
+    const e = getMounted(slot);
+    if (!e) return local;
+    const o = new Vector3(ox, oy, oz);
+    const others = allMounted().map((m) => m.handle.object);
+    const hit = surfacePoint(e.handle.object, local.clone().add(o), new Vector3(ex, ey, ez).add(o), others);
+    return hit ? hit.sub(o) : local;
+    // version: recompute whenever visuals are (re)mounted
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slot, ax, ay, az, ex, ey, ez, ox, oy, oz, version]);
+}
+
+/**
+ * Callout: a pin on the module's surface, a thin ink leader, then a card (tier index · slot name,
+ * module in bold) standing in open space at `card`. Both ends are projected every frame, so the
+ * leader stays attached while the camera orbits. Clicking selects the slot; the selected one turns ink.
+ */
+export function SlotLabel({
+  slot,
+  card,
+  pin,
+  align = 'left',
+  children,
+}: {
+  slot: SlotId;
+  card: Vec3;
+  pin: Vector3;
+  align?: 'left' | 'right';
+  children?: ReactNode;
+}) {
   const sel = useStore((s) => s.config.slots[slot]);
   const isSelected = useStore((s) => s.selectedSlot === slot);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
   const color = mod?.meta.color ?? '#8e948d';
+  const leader = useRef<HTMLSpanElement>(null);
+  const dot = useRef<HTMLSpanElement>(null);
+  const last = useRef('');
+  // Leader from the card's near edge (the wrapper origin) to the projected pin.
+  const place = (_el: HTMLDivElement, x: number, y: number, tx: number, ty: number) => {
+    const dx = tx - x, dy = ty - y;
+    const key = `${dx.toFixed(1)},${dy.toFixed(1)}`;
+    if (key === last.current || !leader.current || !dot.current) return;
+    last.current = key;
+    leader.current.style.width = `${Math.hypot(dx, dy).toFixed(1)}px`;
+    leader.current.style.transform = `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`;
+    dot.current.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+  };
   return (
-    <SceneHtml position={position as unknown as [number, number, number]}>
+    <SceneHtml position={card as unknown as [number, number, number]} target={pin} onFrame={place}>
+      <span ref={leader} className="lb-callout-leader" aria-hidden="true" />
+      <span ref={dot} className="lb-callout-pin" aria-hidden="true" />
       <button
         type="button"
         className={`lb-scene-label ${align === 'right' ? 'lb-scene-label--right' : ''} ${isSelected ? 'is-selected' : ''}`}

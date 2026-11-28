@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Box3, Matrix4, Mesh, PerspectiveCamera, Ray, TubeGeometry, Vector3, type InstancedMesh, type Object3D } from 'three';
+import { Box3, Group, Matrix4, Mesh, PerspectiveCamera, Ray, Raycaster, TubeGeometry, Vector3, type InstancedMesh, type Object3D } from 'three';
 import type { ArchConfig, Params, SlotId, Theme, Vec3, VisualBuildContext, VisualHandle } from '@/core/types';
 import {
   BENCH_GLYPH_Y,
@@ -15,11 +15,13 @@ import { registry } from '@/core/registry';
 import { THEME } from '@/visuals/theme';
 import { NORM_SPINE_X } from '@/visuals/lib/normSites';
 import { SPINE_X, viewPose } from './views';
+import { solidMeshes, surfacePoint } from './calloutAnchor';
 import {
   BAYS,
   BENCH_X,
   LANE_Z,
   LAYER_FRAME as F,
+  LAYER_EYE,
   LM_HEAD_PLINTH_Y,
   PLINTH,
   SERVICE_LANES,
@@ -302,7 +304,6 @@ interface Rect {
   y1: number;
 }
 
-const STEM = 22;
 const SANS = 6.4; // ≈ px per char, 11.5px Geist
 const SANS_V = 8.2; // ≈ px per char, 14px Geist semibold
 const MONO = 6.7; // px per char, 11px Geist Mono
@@ -327,9 +328,9 @@ function rects(posencId: string, w: number, h: number): Rect[] {
   cam.updateMatrixWorld(true);
   const out: Rect[] = [];
   for (const l of layerLabelSpots(posencId)) {
-    const { x, y } = project(cam, l.position, w, h);
+    const { x, y } = project(cam, l.card, w, h);
     const lw = labelWidth(l.slot), lh = 48;
-    const x0 = l.align === 'left' ? x + STEM : x - STEM - lw;
+    const x0 = l.align === 'left' ? x : x - lw;
     out.push({ name: `label:${l.slot}`, x0, x1: x0 + lw, y0: y - lh / 2, y1: y + lh / 2 });
   }
   for (const t of layerTagSpots()) {
@@ -370,4 +371,73 @@ describe('layer view: callouts', () => {
   it('the layer tag counts config.model.nLayers', () => {
     expect(tagText('layer', 61)).toBe('Transformer layer × 61');
   });
+});
+
+/* ───────────────────────── Callout pins (raycast onto the module) ───────────────────────── */
+
+type Mounted = { slot: SlotId; object: Object3D; dispose: () => void };
+
+function mountAll(choice: Partial<Record<SlotId, string>>, normParams: Params): Mounted[] {
+  const cfg = config();
+  return layerLabelSpots(choice.posenc ?? 'rope', normParams).map(({ slot }) => {
+    const id = choice[slot] ?? slotDef(slot).defaultModuleId;
+    const params = slot === 'norm' ? normParams : {};
+    const h = factory(`${slot}/${id}`)(params, THEME, { theme: THEME, view: 'layer', slot, config: cfg, sim: null, anchors: A, quality: 'high' });
+    const g = new Group();
+    const p = layerPlacement(slot, id);
+    g.position.set(...p.position);
+    g.scale.setScalar(p.scale);
+    g.add(h.object);
+    g.updateMatrixWorld(true);
+    return { slot, object: g, dispose: () => h.dispose() };
+  });
+}
+
+const eye = new Vector3(...LAYER_EYE);
+const sight = new Raycaster();
+
+/** Every label's pin lands on its own module, on a face the default camera actually sees. */
+function checkPins(choice: Partial<Record<SlotId, string>>, normParams: Params = {}) {
+  const mounted = mountAll(choice, normParams);
+  const problems: string[] = [];
+  try {
+    for (const spot of layerLabelSpots(choice.posenc ?? 'rope', normParams)) {
+      const own = mounted.find((m) => m.slot === spot.slot)!;
+      const tag = `${spot.slot}:${choice[spot.slot] ?? slotDef(spot.slot).defaultModuleId}`;
+      const pin = surfacePoint(own.object, new Vector3(...spot.aim), eye, mounted.map((m) => m.object));
+      if (!pin) {
+        problems.push(`${tag} sight line misses its module`);
+        continue;
+      }
+      const d = pin.distanceTo(eye);
+      sight.set(eye, pin.clone().sub(eye).normalize());
+      for (const other of mounted) {
+        if (other === own) continue;
+        const hit = sight.intersectObjects(solidMeshes(other.object), false)[0];
+        if (hit && hit.distance < d - 0.05) problems.push(`${tag} pin hidden behind ${other.slot}`);
+      }
+    }
+  } finally {
+    for (const m of mounted) m.dispose();
+  }
+  if (problems.length) console.log(`PINS ${JSON.stringify(problems)}`);
+  expect(problems).toEqual([]);
+}
+
+describe('layer view: callout pins', () => {
+  const PIN_SLOTS: SlotId[] = ['embedding', 'posenc', 'attention', 'kernel', 'ffn', 'norm', ...BENCH_SLOTS];
+
+  it('defaults', () => checkPins({}));
+
+  for (const slot of PIN_SLOTS) {
+    for (const m of registry.forSlot(slot)) {
+      it(`${slot}/${m.meta.id}`, () => checkPins({ [slot]: m.meta.id }));
+    }
+  }
+
+  for (const placement of ['pre', 'post', 'sandwich']) {
+    for (const n of ['rmsnorm', 'layernorm', 'dyt']) {
+      it(`norm/${n} ${placement}`, () => checkPins({ norm: n }, { placement }));
+    }
+  }
 });
