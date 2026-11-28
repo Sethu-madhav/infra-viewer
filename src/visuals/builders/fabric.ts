@@ -1,9 +1,9 @@
-import { TorusGeometry, Vector3, type Curve, type ShaderMaterial } from 'three';
+import { Color, TorusGeometry, Vector3, type Curve, type Mesh, type ShaderMaterial } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { FabricSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { clusterLayout } from '@/core/layout';
 import { CLAY } from '../theme';
-import { createKit, finishKit } from '../lib/kit';
+import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { arcCurve, lineCurve } from '../lib/geo';
@@ -11,104 +11,214 @@ import { beamBundle } from '../lib/beams';
 import { clusterPP, clusterStages, nodeTopFor } from '../lib/hardware';
 import { num } from '../lib/params';
 
+/** Per-fabric look: cable colour, band boldness and behaviour. */
+interface FabricLook {
+  color: string;
+  /** Base band intensity (fwd / bwd); sync boosts it ~1.8–2.15× under beam.ts's 3.2 ceiling. */
+  intensity: number;
+  jitter: boolean;
+  /** XDR: two cores per rail and twin port strips per switch. */
+  dual: boolean;
+  /** Adaptive packet spraying: every leaf uplinks to every spine. */
+  spray: boolean;
+}
+
+function fabricLook(spec: FabricSpec, theme: Theme): FabricLook {
+  const a = theme.accent;
+  const fast = spec.perDeviceBandwidthGBs >= 90;
+  switch (spec.id) {
+    case 'ib-ndr':
+      return { color: a.cobalt, intensity: 0.85, jitter: false, dual: false, spray: false };
+    case 'ib-xdr':
+      return { color: new Color(a.ice).lerp(new Color(a.cyan), 0.35).getStyle(), intensity: 1.15, jitter: false, dual: true, spray: false };
+    case 'roce-400':
+      return { color: a.amber, intensity: 0.85, jitter: true, dual: false, spray: false };
+    case 'roce-800':
+      // Spectrum-X800 / Ultra Ethernet: lime-gold, loss-resilient packet spraying (no PFC stutter).
+      return { color: new Color(a.amber).lerp(new Color(a.emerald), 0.38).getStyle(), intensity: 1.15, jitter: false, dual: false, spray: true };
+    case 'tpu-ici':
+      return { color: a.teal, intensity: 1.0, jitter: false, dual: false, spray: false };
+  }
+  if (spec.kind === 'ici') return { color: a.teal, intensity: 1.0, jitter: false, dual: false, spray: false };
+  if (spec.kind === 'ethernet') return { color: fast ? new Color(a.amber).lerp(new Color(a.emerald), 0.38).getStyle() : a.amber, intensity: fast ? 1.15 : 0.85, jitter: !fast, dual: false, spray: fast };
+  return { color: fast ? a.ice : a.cobalt, intensity: fast ? 1.15 : 0.85, jitter: false, dual: fast, spray: false };
+}
+
+/** Cable radius / band speed from a link bandwidth in GB/s. */
+const cableR = (bw: number) => 0.03 + 0.022 * Math.min(3, Math.max(0.4, bw / 50));
+const bandSpeed = (bw: number) => 0.25 + Math.min(200, bw) / 70;
+
+/** Parallel rails per node-to-spine uplink for `nicsPerGpu` NICs (1, 2, 3, 4 bundles). */
+export function railCount(nicsPerGpu: number, low = false): number {
+  const n = nicsPerGpu <= 1 ? 1 : nicsPerGpu <= 2 ? 2 : nicsPerGpu <= 4 ? 3 : 4;
+  return Math.min(low ? 2 : 4, n);
+}
+
+/** Spine switches for a non-blocking fat tree, tapered by the oversubscription ratio. */
+export function spineCount(nodes: number, oversubscription: number, low = false): number {
+  const full = Math.max(nodes > 1 ? 2 : 1, Math.min(Math.ceil(nodes / 2), low ? 4 : 8));
+  return Math.max(1, Math.round(full / Math.max(1, oversubscription)));
+}
+
+function switches(kit: Kit, at: Vector3[], color: string, name: string, w = 1.9): void {
+  const sw = instanced(kit, kit.bag.add(new RoundedBoxGeometry(w, 0.6, 1.2, kit.seg(3, 1), 0.22)), clayMat(kit, color, { roughness: 0.7, clearcoat: 0.2 }), at.length, name);
+  at.forEach((p, i) => setTRS(sw, i, p.x, p.y, p.z));
+  commit(sw);
+  kit.root.add(sw);
+}
+
 /**
  * Scale-out fabric as clay cabling between the clusterLayout nodes (on their stage platforms).
- * InfiniBand / RoCE: spine-leaf. A leaf pad on every node, rounded spine switches overhead, and
- * solid clay cables between them with a painted band that travels along each cable; cable thickness
- * and band speed scale with bandwidth.
- * NDR = cobalt single cable, XDR = pale ice double cable, RoCE = amber with a stuttering band,
- * TPU ICI = teal 3D torus (grid links, wrap-around arcs and a loop over each node), no switches.
+ * InfiniBand / RoCE: spine-leaf. A leaf pad on every node, rounded spine switches overhead (fewer as
+ * the oversubscription tapers the tree), and solid clay cables with a painted band that travels
+ * along each; one cable per rail (`nicsPerGpu`), thickness and band speed from the effective
+ * bandwidth. NDR = cobalt, XDR = ice-cyan dual-core with twin port strips, RoCE 400 = amber with
+ * a stuttering PFC band, RoCE 800 = lime-gold sprayed to every spine.
+ * TPU ICI: a teal torus at the chip's real ICI axis bandwidth (grid links and wrap-around arcs,
+ * plus a loop over each node for the third axis on 3D-torus chips only). Past one pod, the torus
+ * stays inside each pod slice and thinner, slower DCN bridges join the pods through gateways.
  */
 export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContext, spec: FabricSpec): VisualHandle {
   const kit = createKit(theme, ctx, `fabric-${spec.id}`);
   const acc = ctx.sim?.context.cluster.accelerator ?? null;
   const dpn = acc?.devicesPerNode ?? 8;
   const gpuCount = Math.round(ctx.sim?.context.cluster.gpuCount ?? num(params, 'gpuCount', num(ctx.config.slots.hardware?.params, 'gpuCount', 64), 1, 1e7));
-  const L = clusterLayout(gpuCount, dpn, kit.low ? 16 : 32);
+  const L = clusterLayout(gpuCount, dpn, kit.low ? 16 : 32, 7, acc?.scaleUpDomain);
   const stages = clusterStages(L, clusterPP(ctx));
   const top = nodeTopFor(acc);
-  const bw = Math.max(1, spec.perDeviceBandwidthGBs || 50);
-  const bwN = Math.min(3, Math.max(0.4, bw / 50));
-  const radius = 0.03 + 0.022 * bwN;
-  const speed = 0.25 + bw / 70;
+  const look = fabricLook(spec, theme);
+  const nics = Math.round(num(params, 'nicsPerGpu', 1, 1, 8));
+  const over = num(params, 'oversubscription', 1, 1, 4);
+  const specBw = Math.max(1, spec.perDeviceBandwidthGBs || 50);
+  // Matches sim.context.fabric.fabric.perDeviceBandwidthGBs: bw · NICs / oversubscription.
+  const effBw = (specBw * nics) / over;
   const isIci = spec.kind === 'ici';
-  const isEth = spec.kind === 'ethernet';
-  const isXdr = !isIci && !isEth && (spec.id.includes('xdr') || bw >= 90);
-  const color = isIci ? theme.accent.teal : isEth ? theme.accent.amber : isXdr ? theme.accent.ice : theme.accent.cobalt;
   const nodes = L.nodePositions.map((p, i) => new Vector3(p[0], top + stages.nodeLift[i] + 0.13, p[2]));
   const highest = top + Math.max(0, ...stages.nodeLift);
   const curves: Curve<Vector3>[] = [];
+  const dcn: Curve<Vector3>[] = [];
   let spineY = highest;
+  let radius = cableR(specBw / over);
+  let speed = bandSpeed(effBw);
+  // Band boldness follows the effective bandwidth a little (NICs up, oversubscription down).
+  let intensity = look.intensity * Math.min(1.25, Math.max(0.7, 0.85 + (0.15 * effBw) / specBw));
   if (!isIci) {
-    const S = Math.max(1, Math.min(Math.ceil(nodes.length / 4), kit.low ? 3 : 6));
-    const width = Math.max(0, (L.cols - 1) * L.spacing * 0.8);
+    const S = spineCount(nodes.length, over, kit.low);
+    const width = Math.max((L.cols - 1) * L.spacing * 0.8, (S - 1) * 2.4);
     spineY = highest + 4.5 + Math.min(3, L.rows * 0.4);
     const spines: Vector3[] = [];
     for (let s = 0; s < S; s++) spines.push(new Vector3(S === 1 ? 0 : -width / 2 + (width * s) / (S - 1), spineY, 0));
-    const sw = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.9, 0.6, 1.2, kit.seg(3, 1), 0.22)), clayMat(kit, color, { roughness: 0.7, clearcoat: 0.2 }), S, 'spine-switches');
-    spines.forEach((p, i) => setTRS(sw, i, p.x, p.y, p.z));
-    commit(sw);
-    kit.root.add(sw);
-    // A navy port strip under each spine, where the cables plug in.
-    const ports = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.6, 0.14, 0.9, 1, 0.05)), clayMat(kit, CLAY.navy), S, 'spine-ports');
-    spines.forEach((p, i) => setTRS(ports, i, p.x, p.y - 0.34, p.z));
+    switches(kit, spines, look.color, 'spine-switches');
+    // Navy port strips under each spine, where the cables plug in (XDR: twin strips).
+    const strips = look.dual ? [-0.24, 0.24] : [0];
+    const ports = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.6, 0.14, look.dual ? 0.42 : 0.9, 1, 0.05)), clayMat(kit, CLAY.navy), S * strips.length, 'spine-ports');
+    let pi = 0;
+    for (const p of spines) for (const dz of strips) setTRS(ports, pi++, p.x, p.y - 0.34, p.z + dz);
     commit(ports);
     kit.root.add(ports);
-    const leaf = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.1, 0.26, 0.7, 1, 0.1)), clayMat(kit, color, { roughness: 0.75 }), nodes.length, 'leaf-switches');
+    const leaf = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.1, 0.26, 0.7, 1, 0.1)), clayMat(kit, look.color, { roughness: 0.75 }), nodes.length, 'leaf-switches');
     nodes.forEach((p, i) => setTRS(leaf, i, p.x, p.y, p.z));
     commit(leaf);
     kit.root.add(leaf);
-    const fanout = Math.min(S, kit.low ? 2 : 4);
-    const lanes = isXdr ? [-0.13, 0.13] : [0];
+    // One cable per rail, two cores per rail on XDR.
+    const rails = railCount(nics, kit.low);
+    const offs: number[] = [];
+    for (let r = 0; r < rails; r++) {
+      const c = (r - (rails - 1) / 2) * (look.dual ? 0.26 : 0.16);
+      if (look.dual) offs.push(c - 0.055, c + 0.055);
+      else offs.push(c);
+    }
+    let fanout = look.spray ? S : Math.min(S, kit.low ? 2 : 4);
+    const budget = kit.low ? 256 : 640;
+    while (fanout > 1 && nodes.length * fanout * offs.length > budget) fanout--;
     for (const n of nodes) {
       const order = spines.map((s, i) => ({ i, d: Math.abs(s.x - n.x) })).sort((a, b) => a.d - b.d).slice(0, fanout);
       for (const o of order)
-        for (const off of lanes) {
+        for (const off of offs) {
           const a = n.clone().add(new Vector3(off, 0.12, 0));
-          const b = spines[o.i].clone().add(new Vector3(off, -0.4, 0));
+          const b = spines[o.i].clone().add(new Vector3(off * 0.6, -0.4, 0));
           curves.push(arcCurve(a, b, 1.2 + Math.abs(n.z) * 0.08));
         }
     }
+    if (look.dual) radius *= 0.8;
   } else {
+    // In-pod links ride the chip's ICI torus (scaleUp / 2 / dims per axis per direction), not DCN.
+    const dims = acc?.iciTorusDims ?? 3;
+    const iciAxisBw = acc?.iciTorusDims ? acc.scaleUpBandwidthGBs / 2 / acc.iciTorusDims : 200;
+    radius = cableR(iciAxisBw);
+    speed = 0.25 + iciAxisBw / 140;
+    intensity = look.intensity;
+    const multiPod = gpuCount > (acc?.scaleUpDomain ?? Infinity) && L.scaleUpGroups.length > 1;
+    const groups = multiPod ? L.scaleUpGroups : [nodes.map((_, i) => i)];
+    const groupOf = new Int32Array(nodes.length);
+    groups.forEach((g, gi) => g.forEach((i) => (groupOf[i] = gi)));
     const idx = (r: number, c: number) => r * L.cols + c;
-    const at = (r: number, c: number) => nodes[idx(r, c)];
+    const at = (r: number, c: number) => (idx(r, c) < nodes.length ? nodes[idx(r, c)] : undefined);
+    const same = (a: number, b: number) => groupOf[a] === groupOf[b];
     for (let r = 0; r < L.rows; r++)
       for (let c = 0; c < L.cols; c++) {
+        const i = idx(r, c);
         const p = at(r, c);
         if (!p) continue;
-        const right = c + 1 < L.cols ? at(r, c + 1) : null;
-        const down = r + 1 < L.rows ? at(r + 1, c) : null;
-        if (right) curves.push(lineCurve(p, right));
-        if (down) curves.push(lineCurve(p, down));
+        const right = c + 1 < L.cols ? at(r, c + 1) : undefined;
+        const down = r + 1 < L.rows ? at(r + 1, c) : undefined;
+        if (right && same(i, i + 1)) curves.push(lineCurve(p, right));
+        if (down && same(i, idx(r + 1, c))) curves.push(lineCurve(p, down));
       }
-    // Torus wrap-around links.
-    for (let r = 0; r < L.rows; r++) {
-      const last = Math.min(L.cols - 1, nodes.length - 1 - r * L.cols);
-      if (last >= 2) curves.push(arcCurve(at(r, 0), at(r, last), 2.2));
+    // Torus wrap-around links inside each pod slice (lower arcs where a ring is only two nodes).
+    for (let g = 0; g < groups.length; g++) {
+      for (let r = 0; r < L.rows; r++) {
+        const cs: number[] = [];
+        for (let c = 0; c < L.cols; c++) if (at(r, c) && groupOf[idx(r, c)] === g) cs.push(c);
+        if (cs.length >= 2) curves.push(arcCurve(at(r, cs[0])!, at(r, cs[cs.length - 1])!, cs.length === 2 ? 1.0 : 2.2));
+      }
+      for (let c = 0; c < L.cols; c++) {
+        const rs: number[] = [];
+        for (let r = 0; r < L.rows; r++) if (at(r, c) && groupOf[idx(r, c)] === g) rs.push(r);
+        if (rs.length >= 2) curves.push(arcCurve(at(rs[0], c)!, at(rs[rs.length - 1], c)!, rs.length === 2 ? 1.0 : 2.2));
+      }
     }
-    for (let c = 0; c < L.cols; c++) {
-      let last = L.rows - 1;
-      while (last > 0 && !at(last, c)) last--;
-      if (last >= 2) curves.push(arcCurve(at(0, c), at(last, c), 2.2));
+    // Third torus axis (v5p / v7 only): an upright clay loop over each node.
+    if (dims === 3) {
+      const loops = instanced(kit, kit.bag.add(new TorusGeometry(0.7, radius * 1.3, kit.seg(10, 6), kit.seg(32, 16))), clayMat(kit, look.color, { roughness: 0.7 }), nodes.length, 'ici-z-loops');
+      nodes.forEach((p, i) => setTRS(loops, i, p.x, p.y + 0.62, p.z, 0, Math.PI / 4, 0));
+      commit(loops);
+      kit.root.add(loops);
     }
-    // Third torus dimension: an upright clay loop over each node.
-    const loops = instanced(kit, kit.bag.add(new TorusGeometry(0.7, radius * 1.3, kit.seg(10, 6), kit.seg(32, 16))), clayMat(kit, color, { roughness: 0.7 }), nodes.length, 'ici-z-loops');
-    nodes.forEach((p, i) => setTRS(loops, i, p.x, p.y + 0.62, p.z, 0, Math.PI / 4, 0));
-    commit(loops);
-    kit.root.add(loops);
+    if (multiPod) {
+      // DCN between pods: a gateway over each pod slice, an uplink from its nearest node, and
+      // bridges between every pair of gateways at the (much slower) data-centre bandwidth.
+      spineY = highest + 4.0;
+      const gates = groups.map((g) => {
+        const c = g.reduce((s, i) => s.add(nodes[i]), new Vector3()).multiplyScalar(1 / g.length);
+        return new Vector3(c.x, spineY, c.z);
+      });
+      switches(kit, gates, theme.accent.cobalt, 'dcn-gateways', 1.5);
+      groups.forEach((g, gi) => {
+        const near = g.reduce((b, i) => (nodes[i].distanceToSquared(gates[gi]) < nodes[b].distanceToSquared(gates[gi]) ? i : b), g[0]);
+        dcn.push(lineCurve(nodes[near].clone().add(new Vector3(0, 0.3, 0)), gates[gi].clone().add(new Vector3(0, -0.32, 0))));
+      });
+      for (let a = 0; a < gates.length; a++) for (let b = a + 1; b < gates.length; b++) dcn.push(arcCurve(gates[a], gates[b], 1.6));
+    }
   }
-  const bundle = beamBundle(kit, curves, { radius, tubular: isIci ? 24 : 32, radial: 6 }, { color, intensity: isXdr ? 2.8 : 2.2, base: 0.3, dash: isIci ? 2 : 4, speed, jitter: isEth, phaseMix: 0.2 });
-  bundle.name = 'fabric-cables';
-  kit.root.add(bundle);
-  const mat = bundle.material as ShaderMaterial;
-  const baseI = mat.uniforms.uIntensity.value as number;
+  const beams: { mat: ShaderMaterial; base: number }[] = [];
+  const addBeams = (list: Curve<Vector3>[], name: string, r: number, color: string, sp: number, base: number, jitter: boolean, dash: number) => {
+    if (!list.length) return;
+    const mesh: Mesh = beamBundle(kit, list, { radius: r, tubular: isIci ? 24 : 32, radial: 6 }, { color, intensity: base, base: 0.3, dash, speed: sp, jitter, phaseMix: 0.2 });
+    mesh.name = name;
+    kit.root.add(mesh);
+    const mat = mesh.material as ShaderMaterial;
+    beams.push({ mat, base: mat.uniforms.uIntensity.value as number });
+  };
+  addBeams(curves, 'fabric-cables', radius, look.color, speed, intensity, look.jitter, isIci ? 2 : 4);
+  addBeams(dcn, 'dcn-bridges', cableR(specBw) * 0.7, theme.accent.cobalt, bandSpeed(specBw), 0.85, false, 3);
   return finishKit(kit, {
     radius: Math.max(4, Math.hypot(L.cols, L.rows) * L.spacing * 0.5 + 3, spineY),
     halo: false,
     update(a) {
       // Gradient sync is the fabric's busy phase: the painted bands get bolder.
-      const boost = a.phase === 'sync' ? 1.7 + 0.3 * Math.sin(a.t * 9) : 1;
-      mat.uniforms.uIntensity.value = baseI * boost * (0.6 + 0.4 * a.activity);
+      const boost = a.phase === 'sync' ? 1.8 + 0.35 * Math.sin(a.t * 9) : 1;
+      for (const b of beams) b.mat.uniforms.uIntensity.value = b.base * boost * (0.6 + 0.4 * a.activity);
     },
   });
 }

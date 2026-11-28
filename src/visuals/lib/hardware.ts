@@ -1,24 +1,36 @@
-import type { AcceleratorFamily, AcceleratorSpec, Theme, VisualBuildContext } from '@/core/types';
+import type { Theme, VisualBuildContext } from '@/core/types';
 import type { ClusterLayout } from '@/core/layout';
 import { CLAY } from '../theme';
+import { formOf, hwVariant, nodeRecipe, type HwVariant, type NodeForm, type RecipeSpec } from './nodeRecipes';
 
-export type NodeForm = 'hgx' | 'rack' | 'oam' | 'tpu';
+export type { HwVariant, NodeForm } from './nodeRecipes';
 
 export interface FamilyStyle {
+  variant: HwVariant;
   form: NodeForm;
   /** Tray / rack-frame clay the GPUs sit in (dark, so the candy dies read against the bone stage). */
   chassis: string;
-  /** Scale-up accent: NVSwitch chips, rack switch trays, Infinity Fabric rails, ICI bridges and torus. */
+  /** Scale-up accent: NVSwitch chips, rack switch trays, Infinity Fabric links, ICI bridges and torus. */
   trim: string;
-  /** GPU die colour: the family's identity colour. */
+  /** GPU die colour: the generation's identity colour. */
   blade: string;
-  /** Secondary accent: cooling loops, OAM chiplets. */
+  /** Secondary accent: cooling loops and supply headers. */
   glow: string;
+  /** Die-to-die seam (Blackwell NV-HBI) and HBM cap tiles. */
+  seam: string;
+  cap: string;
+  /** Grace / Vera CPU tiles on rack compute trays. */
+  cpu: string;
   cooling: boolean;
 }
 
 /** HBM stacks are unpainted grey clay on every family (as on the H100 package mock). */
 export const HBM_CLAY = '#c9cdd6';
+/** Dark recessed pad left where a device slot is unpopulated. */
+export const EMPTY_SOCKET = '#151a33';
+/** NVLink copper cable cartridges (GB300 rack spine) and the Rubin midplane PCB. */
+export const COPPER = '#c98a5a';
+export const MIDPLANE = '#2f4d48';
 
 const NVIDIA_TRAY = CLAY.navy;
 const NVIDIA_TRAY_DEEP = '#232a52';
@@ -26,54 +38,71 @@ const AMD_TRAY = '#4a2c2a';
 const TPU_TRAY = '#1d4a3c';
 
 /**
- * Clay identity per accelerator family. The node form (HGX tray, NVL72 rack, OAM tray, TPU tray)
- * separates vendors and scale-up domains; the die colour separates generations within a form:
- * Hopper emerald on navy, Blackwell cobalt, Blackwell Ultra periwinkle + cooling loops, Rubin gold
- * rack, CDNA 3 coral / CDNA 4 amber modules on a warm tray, TPU v5p teal / v6e cyan / v7 blue cubes
- * on a sage tray. Liquid-cooled families carry clay cooling pipes.
+ * Clay identity per accelerator. The node form (HGX tray, NVL72 rack, OAM tray, TPU tray) separates
+ * vendors and scale-up domains; the die colour and the node recipe (see nodeRecipes) separate every
+ * part: H100 emerald, H800 sage-lime with a throttled NVLink spine, H200 deep emerald with ice-capped
+ * HBM3e, B200 cobalt twin reticles, B300 periwinkle twin reticles on liquid, GB300 / Rubin racks,
+ * MI300X coral / MI325X crimson / MI355X amber chiplets, TPU v5p teal / v6e cyan / v7 ultraviolet.
  */
-export function familyStyle(spec: Pick<AcceleratorSpec, 'family' | 'devicesPerNode'>, theme: Theme): FamilyStyle {
-  const fam: AcceleratorFamily = spec.family;
-  const rack = spec.devicesPerNode >= 36;
+export function familyStyle(
+  spec: Pick<RecipeSpec, 'family' | 'devicesPerNode'> & Partial<RecipeSpec>,
+  theme: Theme,
+): FamilyStyle {
+  const variant = hwVariant(spec);
   const a = theme.accent;
-  switch (fam) {
-    case 'hopper':
-      return { form: 'hgx', chassis: NVIDIA_TRAY, trim: a.gold, blade: a.emerald, glow: a.ice, cooling: false };
-    case 'blackwell':
-      return { form: rack ? 'rack' : 'hgx', chassis: NVIDIA_TRAY, trim: a.ice, blade: a.cobalt, glow: a.ice, cooling: rack };
-    case 'blackwell-ultra':
-      return { form: rack ? 'rack' : 'hgx', chassis: NVIDIA_TRAY_DEEP, trim: a.cyan, blade: a.violet, glow: a.cyan, cooling: true };
+  const base = { variant, form: formOf(variant), chassis: NVIDIA_TRAY, trim: a.gold, blade: a.emerald, glow: a.ice, seam: a.ice, cap: a.ice, cpu: CLAY.cream, cooling: false };
+  const blackwellRack = spec.family === 'blackwell';
+  switch (variant) {
+    case 'h100':
+      return base;
+    case 'h800':
+      return { ...base, blade: '#84b84c' };
+    case 'h200':
+      return { ...base, blade: '#3fa46a' };
+    case 'b200':
+      return { ...base, trim: a.ice, blade: a.cobalt };
+    case 'b300':
+      return spec.family === 'rubin'
+        ? { ...base, chassis: NVIDIA_TRAY_DEEP, trim: a.amber, blade: a.gold, glow: a.cyan, seam: a.ice, cooling: true }
+        : { ...base, chassis: NVIDIA_TRAY_DEEP, trim: a.cyan, blade: a.violet, glow: a.cyan, seam: a.cyan, cooling: true };
+    case 'gb300':
+      return blackwellRack
+        ? { ...base, trim: a.ice, blade: a.cobalt, glow: a.ice, seam: a.ice, cooling: true }
+        : { ...base, chassis: NVIDIA_TRAY_DEEP, trim: a.cyan, blade: a.violet, glow: a.cyan, seam: a.cyan, cooling: true };
     case 'rubin':
-      return { form: 'rack', chassis: NVIDIA_TRAY_DEEP, trim: a.amber, blade: a.gold, glow: a.cyan, cooling: true };
-    case 'cdna3':
-      return { form: 'oam', chassis: AMD_TRAY, trim: a.rose, blade: a.coral, glow: CLAY.cream, cooling: false };
-    case 'cdna4':
-      return { form: 'oam', chassis: AMD_TRAY, trim: a.gold, blade: a.amber, glow: CLAY.cream, cooling: true };
-    case 'tpu-v5':
-      return { form: 'tpu', chassis: TPU_TRAY, trim: a.ice, blade: a.teal, glow: a.ice, cooling: true };
-    case 'tpu-v6':
-      return { form: 'tpu', chassis: TPU_TRAY, trim: a.ice, blade: a.cyan, glow: a.ice, cooling: false };
-    case 'tpu-v7':
-      return { form: 'tpu', chassis: TPU_TRAY, trim: a.ice, blade: a.ultraviolet, glow: a.cyan, cooling: true };
-    default:
-      return { form: 'hgx', chassis: NVIDIA_TRAY, trim: a.ice, blade: a.cyan, glow: a.ice, cooling: false };
+      return { ...base, chassis: NVIDIA_TRAY_DEEP, trim: a.amber, blade: a.gold, glow: a.cyan, seam: a.ice, cap: a.ice, cpu: '#e9dcae', cooling: true };
+    case 'mi300x':
+      return { ...base, chassis: AMD_TRAY, trim: a.rose, blade: a.coral, glow: CLAY.cream, seam: CLAY.cream, cap: CLAY.cream };
+    case 'mi325x':
+      return { ...base, chassis: AMD_TRAY, trim: a.rose, blade: '#e04868', glow: CLAY.cream, seam: CLAY.cream, cap: CLAY.cream };
+    case 'mi355x':
+      return { ...base, chassis: AMD_TRAY, trim: a.gold, blade: a.amber, glow: a.cyan, seam: CLAY.cream, cap: CLAY.cream, cooling: true };
+    case 'v5p':
+      return { ...base, chassis: TPU_TRAY, trim: a.ice, blade: a.teal, glow: a.ice, cooling: true };
+    case 'v6e':
+      return { ...base, chassis: TPU_TRAY, trim: a.ice, blade: a.cyan, glow: a.ice, cooling: false };
+    case 'v7':
+      return { ...base, chassis: TPU_TRAY, trim: a.ice, blade: a.ultraviolet, glow: a.cyan, cooling: true };
   }
 }
 
+const topCache = new Map<string, number>();
+
 /**
  * Height of the top of a node above its base in the cluster view (fabric leaf ports and traffic
- * pipes attach here). Add `clusterStages().nodeLift` for the node's pipeline-stage platform.
+ * pipes attach here): the measured top of the node recipe the cluster builder draws, so the pads
+ * land flush on every accelerator. Add `clusterStages().nodeLift` for the node's pipeline-stage platform.
  */
-export function nodeTopFor(spec: Pick<AcceleratorSpec, 'family' | 'devicesPerNode' | 'hbmGB'> | null | undefined): number {
+export function nodeTopFor(spec: (Pick<RecipeSpec, 'family' | 'devicesPerNode'> & Partial<RecipeSpec>) | null | undefined): number {
   if (!spec) return 1.6;
-  const form = familyStyle(spec, FALLBACK_THEME).form;
-  if (form === 'rack') return 7.0;
-  if (form === 'tpu') return 2.0;
-  if (form === 'oam') return 1.3;
-  return 1.6;
+  const key = `${spec.id ?? ''}|${spec.family}|${spec.devicesPerNode}|${spec.hbmGB ?? ''}|${spec.scaleUpBandwidthGBs ?? ''}|${spec.tdpWatts ?? ''}`;
+  let top = topCache.get(key);
+  if (top === undefined) {
+    top = nodeRecipe(spec).top;
+    topCache.set(key, top);
+  }
+  return top;
 }
-
-const FALLBACK_THEME = { accent: { gold: '', ice: '', coral: '', teal: '', emerald: '', cobalt: '', cyan: '', amber: '', ultraviolet: '', violet: '', rose: '' } } as unknown as Theme;
 
 /* ───────────────────────── Pipeline stages in the cluster diorama ───────────────────────── */
 

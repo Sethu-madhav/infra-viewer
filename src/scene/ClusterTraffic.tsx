@@ -13,7 +13,7 @@ import {
   type BufferGeometry,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { FrameState, TrainingPhase, Vec3 } from '@/core/types';
+import type { FrameState, PipelineSchedule, Vec3 } from '@/core/types';
 import { clusterLayout } from '@/core/layout';
 import { registry } from '@/core/registry';
 import { THEME } from '@/visuals/theme';
@@ -25,33 +25,11 @@ import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { clusterInfo } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
+import { BALL_COLOR, BALL_R, buildLanes, DUALPIPE_BACK, KINDS, laneActivity, laneLegend, PIPE_R, type Lane, type LaneInput, type LaneKind } from './trafficLanes';
 import { fmtInt } from '@/ui/format';
 
-type LaneKind = 'pp' | 'dp' | 'ep';
-interface Lane {
-  from: Vec3;
-  to: Vec3;
-  kind: LaneKind;
-  height: number;
-  /** DP all-reduce runs both ways along one pipe: alternate balls travel back. */
-  both: boolean;
-}
-
 const PER_LANE = 4;
-const KINDS: LaneKind[] = ['pp', 'dp', 'ep'];
-/** Pipe and ball radius per lane kind: PP is the chunky pipe between stages, DP / EP thinner overhead. */
-const PIPE_R: Record<LaneKind, number> = { pp: 0.17, dp: 0.08, ep: 0.1 };
-const BALL_R: Record<LaneKind, number> = { pp: 0.32, dp: 0.24, ep: 0.26 };
-/** Ball colours (also the legend): yellow activations, cobalt gradients, orange expert tokens. */
-const BALL_COLOR: Record<LaneKind, string> = { pp: THEME.accent.gold, dp: THEME.accent.cobalt, ep: THEME.accent.magenta };
 const dummy = new Object3D();
-
-/** Which lane kinds are active (and in which direction) per phase. */
-function laneActivity(kind: LaneKind, phase: TrainingPhase): number {
-  if (kind === 'dp') return phase === 'sync' ? 1 : 0;
-  if (kind === 'pp') return phase === 'forward' ? 1 : phase === 'backward' ? -1 : 0;
-  return phase === 'forward' || phase === 'backward' ? 1 : 0;
-}
 
 /** Point on a lane at u ∈ [0, 1]: straight in plan, arched by `height` (pipes and balls share it). */
 function lanePoint(l: Lane, u: number, out: Vector3): Vector3 {
@@ -63,44 +41,10 @@ function lanePoint(l: Lane, u: number, out: Vector3): Vector3 {
 }
 
 /**
- * Lanes between visible nodes (positions are already the tops of the nodes on their platforms).
- * PP: node → the next column where the pipeline stage changes (up the steps). DP: each node and its
- * replica half the cluster away. EP: a fixed random sample of node pairs.
- */
-function buildLanes(positions: Vec3[], cols: number, stageOf: number[], pp: number, dp: number, ep: number): Lane[] {
-  const n = positions.length;
-  const lanes: Lane[] = [];
-  if (n < 2) return lanes;
-  if (pp > 1)
-    for (let i = 0; i < n; i++) {
-      const c = i % cols;
-      const j = i + 1;
-      if (c + 1 < cols && j < n && stageOf[j] !== stageOf[i]) lanes.push({ from: positions[i]!, to: positions[j]!, kind: 'pp', height: 1.4, both: false });
-    }
-  if (dp > 1) {
-    const half = Math.max(1, Math.floor(n / 2));
-    for (let i = 0; i < n; i++) {
-      const j = (i + half) % n;
-      if (j > i) lanes.push({ from: positions[i]!, to: positions[j]!, kind: 'dp', height: 5.5, both: true });
-    }
-  }
-  if (ep > 1) {
-    let seed = 1337;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let k = 0; k < Math.min(24, n * 2); k++) {
-      const a = Math.floor(rnd() * n);
-      let b = Math.floor(rnd() * n);
-      if (b === a) b = (a + 1) % n;
-      lanes.push({ from: positions[a]!, to: positions[b]!, kind: 'ep', height: 3.4, both: false });
-    }
-  }
-  return lanes.slice(0, 96);
-}
-
-/**
- * PP / DP / EP traffic as clay balls riding pink pipes between the visible nodes, plus the
- * real-count overlay (cluster view). The pipes stay put; a lane's balls only roll while its
- * collective runs (PP forward and back, EP in both passes, DP during gradient sync).
+ * TP / CP / PP / DP / EP traffic as clay balls riding pink pipes between (and over) the visible
+ * nodes, plus the real-count overlay (cluster view). The pipes stay put; a lane's balls only roll
+ * while its collective runs (see trafficLanes: laneActivity follows the pipeline schedule and the
+ * ZeRO stage, and EP only appears on MoE models).
  */
 export function ClusterTraffic() {
   const scene = useScene();
@@ -119,16 +63,23 @@ export function ClusterTraffic() {
   const tp = par?.tp ?? (typeof pr.tp === 'number' ? pr.tp : 1);
   const cp = par?.cp ?? (typeof pr.cp === 'number' ? pr.cp : 1);
   const dp = par?.dp ?? Math.max(1, Math.floor(gpuCount / Math.max(1, tp * pp * cp)));
+  const virtualStages = par?.virtualStages ?? (typeof pr.virtualStages === 'number' ? pr.virtualStages : 1);
+  const schedule: PipelineSchedule =
+    par?.schedule ?? (pp > 1 && pr.schedule === 'dualpipe' ? 'dualpipe' : pp > 1 && virtualStages > 1 ? 'interleaved' : '1f1b');
+  const zeroStage = par?.zeroStage ?? Number(/zero(\d)/.exec(config.slots.parallelism?.moduleId ?? '')?.[1] ?? 0);
+  const hasEpTraffic = ep > 1 && (sim ? sim.comm.ep.bytesPerStep > 0 : config.slots.ffn?.moduleId === 'moe');
   const stages = clusterStages(layout, pp);
   const top = nodeTopFor(sim?.context.cluster.accelerator) + 0.15;
   const ports = layout.nodePositions.map((p, i): Vec3 => [p[0], p[1] + stages.nodeLift[i]! + top, p[2]]);
-  const key = JSON.stringify([ports, layout.cols, stages.nodeStage, pp, dp, ep]);
+  const input: LaneInput = { positions: ports, cols: layout.cols, stageOf: stages.nodeStage, devicesPerNode, tp, cp, pp, dp, ep, virtualStages, schedule, zeroStage, hasEpTraffic };
+  const key = JSON.stringify(input);
+  const legend = laneLegend(buildLanes(input), input);
 
   useLayoutEffect(() => {
     const h = holder.current;
     if (!h) return;
-    const [positions, cols, stageOf, ppv, dpv, epv] = JSON.parse(key) as [Vec3[], number, number[], number, number, number];
-    const lanes = buildLanes(positions, cols, stageOf, ppv, dpv, epv);
+    const lane = JSON.parse(key) as LaneInput;
+    const lanes = buildLanes(lane);
     const group = new Group();
     const disposables: { dispose(): void }[] = [];
     const track = <T extends { dispose(): void }>(x: T) => (disposables.push(x), x);
@@ -160,9 +111,11 @@ export function ClusterTraffic() {
     balls.instanceMatrix.setUsage(DynamicDrawUsage);
     balls.frustumCulled = false;
     balls.castShadow = true;
-    const colors: Record<LaneKind, Color> = { pp: new Color(BALL_COLOR.pp), dp: new Color(BALL_COLOR.dp), ep: new Color(BALL_COLOR.ep) };
+    const colors = Object.fromEntries(KINDS.map((k) => [k, new Color(BALL_COLOR[k])])) as Record<LaneKind, Color>;
+    const back = new Color(DUALPIPE_BACK);
     lanes.forEach((l, li) => {
-      for (let k = 0; k < PER_LANE; k++) balls.setColorAt(li * PER_LANE + k, colors[l.kind]);
+      // DualPipe: even balls are forward micro-batches (gold), odd ones the overlapped backward (coral).
+      for (let k = 0; k < PER_LANE; k++) balls.setColorAt(li * PER_LANE + k, l.dualpipe && k % 2 ? back : colors[l.kind]);
     });
     if (balls.instanceColor) balls.instanceColor.needsUpdate = true;
     group.add(balls);
@@ -175,7 +128,7 @@ export function ClusterTraffic() {
       const t = clk.step(f).t;
       for (let li = 0; li < lanes.length; li++) {
         const l = lanes[li]!;
-        const act = laneActivity(l.kind, f.phase);
+        const act = laneActivity(l, f.phase, lane.zeroStage);
         const r = BALL_R[l.kind];
         for (let k = 0; k < PER_LANE; k++) {
           const idx = li * PER_LANE + k;
@@ -224,11 +177,15 @@ export function ClusterTraffic() {
               showing {layout.visibleNodes} of {fmtInt(layout.nodeCount)} nodes
             </div>
           )}
-          <div className="lb-traffic-legend">
-            <span style={{ ['--c' as string]: BALL_COLOR.pp }}>PP activations</span>
-            <span style={{ ['--c' as string]: BALL_COLOR.dp }}>DP all-reduce</span>
-            <span style={{ ['--c' as string]: BALL_COLOR.ep }}>EP all-to-all</span>
-          </div>
+          {legend.length > 0 && (
+            <div className="lb-traffic-legend">
+              {legend.map((b) => (
+                <span key={b.kind} style={{ ['--c' as string]: b.color }}>
+                  {b.label}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </SceneHtml>
     </>

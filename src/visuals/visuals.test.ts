@@ -23,6 +23,12 @@ import { instanceClay } from './lib/clay';
 import { GHOST_COLOR } from './lib/heat';
 import { NORM_SPINE_X } from './lib/normSites';
 import { SPINE_X } from '@/scene/views';
+import { clusterLayout } from '@/core/layout';
+import { acceleratorById, ACCELERATORS } from '@/data/registries/accelerators';
+import { fabricById } from '@/data/registries/fabrics';
+import { nodeTopFor } from './lib/hardware';
+import { nodeRecipe } from './lib/nodeRecipes';
+import { buildLanes, laneActivity, type LaneInput } from '@/scene/trafficLanes';
 
 type Factory = (params: Params, theme: Theme, ctx: VisualBuildContext, spec?: unknown) => VisualHandle;
 type VisualModule = Record<string, unknown>;
@@ -774,5 +780,305 @@ describe('ffn / embedding / norm behaviour', () => {
     for (const part of ['embedding/embedding', 'norm/rmsnorm', 'norm/layernorm', 'norm/dyt', 'ffn/relu-mlp', 'ffn/moe'])
       for (const quality of ['high', 'low'] as const)
         PARAM_VARIANTS.forEach((p, i) => probe(fn(`${part}.visual`, 'createMicroVisual'), p, ctxFor(part.split('/')[0] as SlotId, 'micro', quality), `${part} micro [${i},${quality}]`, () => 0));
+  });
+});
+
+/* ───────────────────────── Behaviour: hardware cluster, fabrics, traffic ───────────────────────── */
+
+describe('cluster layout / accelerators / fabrics / traffic', () => {
+  const accel = (id: string) => acceleratorById(id)!;
+  const clusterFn = () => fn('hardware/accelerator.visual', 'createVisual');
+  const fabricFn = () => fn('fabric/fabric.visual', 'createVisual');
+  const simFor = (acc: AcceleratorSpec, gpuCount: number, tp = 8) => {
+    const s = fakeSim(acc, gpuCount) as unknown as { context: { parallel: Record<string, number> } };
+    s.context.parallel = { ...s.context.parallel, tp };
+    return s as unknown as SimulationResult;
+  };
+  /** Builds a cluster (optionally driving it), reads, then runs the full finite / dispose check. */
+  function hw<T>(id: string, gpuCount: number, read: (h: VisualHandle) => T, sim: SimulationResult | null = null): T {
+    const h = clusterFn()({ gpuCount }, THEME, ctxFor('hardware', 'cluster', 'high', sim), accel(id));
+    const out = read(h);
+    check(h, `${id}x${gpuCount}`);
+    return out;
+  }
+  function fab<T>(id: string, accId: string, gpuCount: number, p: Params, read: (h: VisualHandle) => T): T {
+    const h = fabricFn()(p, THEME, ctxFor('fabric', 'cluster', 'high', simFor(accel(accId), gpuCount)), fabricById(id)!);
+    const out = read(h);
+    check(h, `${id}/${accId}/${gpuCount}`);
+    return out;
+  }
+  const all = (h: VisualHandle, name: string) => {
+    const out: Object3D[] = [];
+    h.object.traverse((o) => o.name === name && out.push(o));
+    return out;
+  };
+  const total = (name: string) => (h: VisualHandle) => all(h, name).reduce((s, o) => s + ((o as InstancedMesh).count ?? 1), 0);
+  const topOf = (name: string) => (h: VisualHandle) => {
+    h.object.updateMatrixWorld(true);
+    const b = new Box3();
+    for (const o of all(h, name)) b.expandByObject(o, true);
+    return b.max.y;
+  };
+  const tubes = (name: string) => (h: VisualHandle) => {
+    const m = h.object.getObjectByName(name) as Mesh | undefined;
+    const a = m?.geometry.getAttribute('aIdx');
+    if (!a) return 0;
+    let mx = -1;
+    for (const v of a.array as Float32Array) if (v > mx) mx = v;
+    return mx + 1;
+  };
+
+  it('clusterLayout groups scale-up domains and keeps 2–4 arg callers unchanged', () => {
+    const plain = clusterLayout(64, 8);
+    expect(plain.scaleUpGroups).toEqual(plain.nodePositions.map((_, i) => [i]));
+    expect(clusterLayout(64, 8, 32, 7, 8).nodePositions).toEqual(plain.nodePositions);
+    // Every node drawn: consecutive domains of ceil(domain / dpn) nodes.
+    expect(clusterLayout(64, 4, 32, 7, 16).scaleUpGroups).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]]);
+    // Capped multi-pod grid (512 × v6e: 2 pods of 256, 64 trays, 32 drawn): two stand-in pods.
+    const multi = clusterLayout(512, 8, 32, 7, 256).scaleUpGroups;
+    expect(multi).toHaveLength(2);
+    expect(multi.flat()).toEqual(Array.from({ length: 32 }, (_, i) => i));
+    // One pod bigger than the visible grid: a single domain.
+    expect(clusterLayout(4096, 4, 32, 7, 8960).scaleUpGroups).toHaveLength(1);
+  });
+
+  it('nodeTopFor matches the top of every accelerator recipe (pads and ports land flush)', () => {
+    expect(ACCELERATORS).toHaveLength(13);
+    for (const spec of ACCELERATORS) {
+      const top = nodeTopFor(spec);
+      const measured = hw(spec.id, spec.devicesPerNode, (h) => {
+        h.object.updateMatrixWorld(true);
+        const b = new Box3();
+        h.object.traverse((o) => {
+          if ((o as Mesh).isMesh && o.name !== 'ground-plinth' && !o.name.startsWith('stage-platform')) b.expandByObject(o, true);
+        });
+        return b.max.y;
+      });
+      // One stage platform (0.35) under the node.
+      expect(Math.abs(measured - (0.35 + top)), spec.id).toBeLessThan(0.03);
+    }
+    // Every accelerator gets its own recipe.
+    expect(new Set(ACCELERATORS.map((a) => nodeRecipe(a).variant)).size).toBe(13);
+  });
+
+  it('Hopper: H800 throttles the NVLink spine, H200 carries capped HBM3e', () => {
+    const h100 = hw('h100', 8, (h) => ({ bus: total('scale-up-bus')(h), die: colorOf(h, 'gpu-dies').getHexString(), rate: (h.object.getObjectByName('scale-up-bus') as Mesh).userData.pulseRate as number, hbm: total('hbm-stacks')(h) }));
+    const h800 = hw('h800', 8, (h) => ({ bus: total('scale-up-bus')(h), die: colorOf(h, 'gpu-dies').getHexString(), rate: (h.object.getObjectByName('scale-up-bus') as Mesh).userData.pulseRate as number, hbm: total('hbm-stacks')(h) }));
+    expect(h100.bus).toBe(4);
+    expect(h800.bus).toBe(2);
+    expect(h800.die).not.toBe(h100.die);
+    expect(h800.rate / h100.rate).toBeCloseTo(400 / 900, 2);
+    expect(h100.hbm).toBe(48);
+    expect(hw('h200', 8, total('hbm-caps'))).toBe(48);
+    expect(hw('h100', 8, has('hbm-caps'))).toBe(false);
+  });
+
+  it('Blackwell: twin reticles with NV-HBI seams, two NVSwitch-5s, taller B300 HBM on liquid', () => {
+    for (const id of ['b200', 'b300']) {
+      expect(hw(id, 8, total('gpu-dies')), id).toBe(16);
+      expect(hw(id, 8, total('nv-hbi-seams')), id).toBe(8);
+      expect(hw(id, 8, total('scale-up-bus')), id).toBe(2);
+      expect(hw(id, 8, total('hbm-stacks')), id).toBe(64);
+    }
+    expect(hw('b300', 8, topOf('hbm-stacks'))).toBeGreaterThan(hw('b200', 8, topOf('hbm-stacks')) + 0.1);
+    expect(hw('b200', 8, has('cooling-loops'))).toBe(false);
+    expect(hw('b300', 8, has('cooling-loops'))).toBe(true);
+    // A cold-plate arch over every GPU column (plus the perimeter loop).
+    const arches = nodeRecipe(accel('b300')).pipes.filter((p) => p.pts.length === 4);
+    expect(new Set(arches.map((p) => p.pts[0][0].toFixed(2))).size).toBe(4);
+  });
+
+  it('NVL72 racks keep 27 slots when part-filled; GB300 cables vs Rubin midplane + dual coolant', () => {
+    const half = hw('gb300-nvl72', 36, (h) => ({
+      switches: total('scale-up-bus')(h),
+      shelves: total('tray-shelves')(h),
+      dies: total('gpu-dies')(h),
+      empty: total('empty-sockets')(h),
+      cpus: total('cpu-tiles')(h),
+      cables: has('nvlink-cable-spine')(h),
+      midplane: has('orthogonal-midplane')(h),
+    }));
+    expect(half).toEqual({ switches: 9, shelves: 18, dies: 36, empty: 36, cpus: 18, cables: true, midplane: false });
+    expect(nodeRecipe(accel('gb300-nvl72')).boxes['hbm-stacks']!.every((b) => b[2] >= -0.6)).toBe(true);
+    const rubin = hw('rubin-nvl72', 72, (h) => ({
+      blades: total('midplane-blades')(h),
+      midplane: has('orthogonal-midplane')(h),
+      cables: has('nvlink-cable-spine')(h),
+      supply: has('coolant-supply')(h),
+      ret: has('coolant-return')(h),
+      reticles: total('gpu-dies')(h),
+      rate: (h.object.getObjectByName('scale-up-bus') as Mesh).userData.pulseRate as number,
+    }));
+    expect(rubin).toMatchObject({ blades: 27, midplane: true, cables: false, supply: true, ret: true, reticles: 144 });
+    const gbRate = hw('gb300-nvl72', 72, (h) => (h.object.getObjectByName('scale-up-bus') as Mesh).userData.pulseRate as number);
+    expect(rubin.rate / gbRate).toBeCloseTo(2, 2);
+  });
+
+  it('a part-filled HGX tray keeps its 8-slot chassis with dark sockets', () => {
+    const four = hw('h100', 4, (h) => ({ pk: total('gpu-packages')(h), empty: total('empty-sockets')(h), w: new Box3().setFromObject(h.object.getObjectByName('node-trays')!).getSize(new Vector3()).x }));
+    const eight = hw('h100', 8, (h) => ({ empty: has('empty-sockets')(h), w: new Box3().setFromObject(h.object.getObjectByName('node-trays')!).getSize(new Vector3()).x }));
+    expect(four.pk).toBe(4);
+    expect(four.empty).toBe(4);
+    expect(eight.empty).toBe(false);
+    expect(four.w).toBeCloseTo(eight.w, 5);
+  });
+
+  it('AMD OAM: IOD base dies under 8 XCDs, switchless Infinity Fabric full mesh', () => {
+    for (const [id, iods] of [['mi300x', 32], ['mi325x', 32], ['mi355x', 16]] as const) {
+      expect(hw(id, 8, total('iod-dies')), id).toBe(iods);
+      expect(hw(id, 8, total('gpu-dies')), id).toBe(64);
+      expect(hw(id, 8, has('scale-up-bus')), id).toBe(false);
+      expect(hw(id, 8, tubes('if-mesh')), id).toBe(28);
+    }
+    expect(hw('mi325x', 8, has('heatsink-fins'))).toBe(true);
+    expect(hw('mi325x', 8, has('hbm-caps'))).toBe(true);
+    expect(hw('mi355x', 8, has('cooling-loops'))).toBe(true);
+    expect(hw('mi300x', 8, has('cooling-loops'))).toBe(false);
+    expect(hw('mi355x', 8, topOf('hbm-stacks'))).toBeGreaterThan(hw('mi300x', 8, topOf('hbm-stacks')) + 0.1);
+  });
+
+  it('TPU trays: v6e is a planar 2×4 air-cooled grid, v5p / v7 carry 3D torus rings and OCS prisms', () => {
+    const v6e = hw('tpu-v6e', 8, (h) => {
+      const m = h.object.getObjectByName('gpu-dies') as InstancedMesh;
+      const xs = new Set<string>(), zs = new Set<string>();
+      const mat = new Matrix4(), p = new Vector3();
+      for (let i = 0; i < m.count; i++) {
+        m.getMatrixAt(i, mat);
+        p.setFromMatrixPosition(mat);
+        xs.add(p.x.toFixed(2));
+        zs.add(p.z.toFixed(2));
+      }
+      return { cols: xs.size, rows: zs.size, hbm: total('hbm-stacks')(h), rings: has('ici-rings')(h), prisms: has('ocs-prisms')(h), cool: has('cooling-loops')(h), fins: has('heatsink-fins')(h) };
+    });
+    expect(v6e).toEqual({ cols: 4, rows: 2, hbm: 16, rings: false, prisms: false, cool: false, fins: true });
+    const v5p = hw('tpu-v5p', 4, (h) => ({ hbm: total('hbm-stacks')(h), rings: total('ici-rings')(h), prisms: total('ocs-prisms')(h), cool: has('cooling-loops')(h), dies: total('gpu-dies')(h) }));
+    expect(v5p).toEqual({ hbm: 16, rings: 1, prisms: 4, cool: true, dies: 4 });
+    const v7 = hw('tpu-v7', 4, (h) => ({ hbm: total('hbm-stacks')(h), rings: total('ici-rings')(h), prisms: total('ocs-prisms')(h), dies: total('gpu-dies')(h) }));
+    expect(v7).toEqual({ hbm: 32, rings: 2, prisms: 4, dies: 8 });
+  });
+
+  it('dies inside a node shimmer out of step under tensor parallelism', () => {
+    const spread = (tp: number) =>
+      hw('h100', 8, (h) => {
+        drive(h);
+        const m = h.object.getObjectByName('gpu-dies') as InstancedMesh;
+        const ys = Array.from({ length: m.count }, (_, i) => m.instanceMatrix.array[i * 16 + 13]);
+        return Math.max(...ys) - Math.min(...ys);
+      }, simFor(accel('h100'), 8, tp));
+    // Two GPU rows share the same rest height, so any spread is the TP stagger.
+    expect(spread(1)).toBeLessThan(1e-6);
+    expect(spread(8)).toBeGreaterThan(1e-3);
+  });
+
+  it('TPU ICI: third torus axis only on 3D tori, DCN bridges between pods', () => {
+    expect(fab('tpu-ici', 'tpu-v5p', 64, {}, has('ici-z-loops'))).toBe(true);
+    expect(fab('tpu-ici', 'tpu-v6e', 64, {}, has('ici-z-loops'))).toBe(false);
+    expect(fab('tpu-ici', 'tpu-v6e', 64, {}, has('dcn-bridges'))).toBe(false);
+    expect(fab('tpu-ici', 'tpu-v6e', 512, {}, has('dcn-bridges'))).toBe(true);
+    expect(fab('tpu-ici', 'tpu-v6e', 512, {}, total('dcn-gateways'))).toBe(2);
+    // Torus links stay inside each pod; only the DCN bridges cross between them.
+    expect(fab('tpu-ici', 'tpu-v6e', 512, {}, tubes('fabric-cables'))).toBeGreaterThan(0);
+    expect(fab('tpu-ici', 'tpu-v6e', 512, {}, tubes('dcn-bridges'))).toBeGreaterThan(2);
+  });
+
+  it('spine-leaf fabrics respond to nicsPerGpu and oversubscription', () => {
+    for (const id of ['ib-ndr', 'ib-xdr', 'roce-800']) {
+      const one = fab(id, 'h100', 256, { nicsPerGpu: 1 }, tubes('fabric-cables'));
+      const four = fab(id, 'h100', 256, { nicsPerGpu: 4 }, tubes('fabric-cables'));
+      expect(four, id).toBeGreaterThan(one);
+      expect(fab(id, 'h100', 256, { oversubscription: 1 }, total('spine-switches')), id).toBe(8);
+      expect(fab(id, 'h100', 256, { oversubscription: 4 }, total('spine-switches')), id).toBe(2);
+    }
+    expect(fab('ib-xdr', 'h100', 256, {}, total('spine-ports'))).toBe(16);
+    expect(fab('ib-ndr', 'h100', 256, {}, total('spine-ports'))).toBe(8);
+    const jitter = (id: string) => fab(id, 'h100', 64, {}, (h) => 'JITTER' in ((h.object.getObjectByName('fabric-cables') as Mesh).material as ShaderMaterial).defines);
+    expect(jitter('roce-400')).toBe(true);
+    expect(jitter('roce-800')).toBe(false);
+    expect(jitter('ib-ndr')).toBe(false);
+  });
+
+  it('sync boosts the fabric bands without clipping under the beam 3.2 ceiling', () => {
+    const peaks = (id: string) =>
+      fab(id, 'h100', 256, { nicsPerGpu: 8 }, (h) => {
+        const mat = (h.object.getObjectByName('fabric-cables') as Mesh).material as ShaderMaterial;
+        const f = frame();
+        let fwd = 0, sync = 0;
+        for (const phase of ['forward', 'sync'] as const)
+          for (let i = 0; i < 90; i++) {
+            f.time += f.dt;
+            f.phase = phase;
+            h.update?.(f);
+            const v = mat.uniforms.uIntensity.value as number;
+            if (phase === 'sync') sync = Math.max(sync, v);
+            else fwd = Math.max(fwd, v);
+          }
+        return { fwd, sync };
+      });
+    const ndr = peaks('ib-ndr'), xdr = peaks('ib-xdr');
+    for (const p of [ndr, xdr]) {
+      expect(p.fwd).toBeLessThan(1.5);
+      expect(p.sync).toBeGreaterThan(p.fwd * 1.5);
+      expect(p.sync).toBeLessThan(3.2);
+    }
+    expect(xdr.sync).toBeGreaterThan(ndr.sync);
+  });
+
+  describe('traffic lanes', () => {
+    // 4 × 4 grid, two pipeline stages by column (cols 0–1, 2–3).
+    const positions = Array.from({ length: 16 }, (_, i): [number, number, number] => [(i % 4) * 7, 1, Math.floor(i / 4) * 7]);
+    const base: LaneInput = { positions, cols: 4, stageOf: positions.map((_, i) => (i % 4 < 2 ? 0 : 1)), devicesPerNode: 8, tp: 1, cp: 1, pp: 2, dp: 4, ep: 1, virtualStages: 1, schedule: '1f1b', zeroStage: 1, hasEpTraffic: false };
+    const stageAt = (p: readonly number[]) => (Math.round(p[0] / 7) < 2 ? 0 : 1);
+
+    it('TP: shuttles inside a node, arcs between nodes once TP spans nodes', () => {
+      const intra = buildLanes({ ...base, tp: 8 }).filter((l) => l.kind === 'tp');
+      expect(intra.length).toBeGreaterThan(0);
+      expect(intra.every((l) => l.height === 0.45 && l.both)).toBe(true);
+      const cross = buildLanes({ ...base, tp: 16 }).filter((l) => l.kind === 'tp');
+      expect(cross.length).toBeGreaterThan(0);
+      expect(cross.every((l) => l.height === 0.7 && stageAt(l.from) === stageAt(l.to))).toBe(true);
+      expect(laneActivity({ kind: 'tp' }, 'forward')).toBe(1);
+      expect(laneActivity({ kind: 'tp' }, 'sync')).toBe(0);
+    });
+
+    it('DP rings stay inside a stage and follow the ZeRO stage', () => {
+      const dp = buildLanes(base).filter((l) => l.kind === 'dp');
+      expect(dp.length).toBeGreaterThan(0);
+      expect(dp.every((l) => stageAt(l.from) === stageAt(l.to))).toBe(true);
+      expect(laneActivity({ kind: 'dp' }, 'forward', 1)).toBe(0);
+      expect(laneActivity({ kind: 'dp' }, 'sync', 1)).toBe(1);
+      expect(laneActivity({ kind: 'dp' }, 'backward', 2)).toBe(1);
+      expect(laneActivity({ kind: 'dp' }, 'forward', 2)).toBe(0);
+      expect(laneActivity({ kind: 'dp' }, 'forward', 3)).toBe(1);
+    });
+
+    it('PP: interleaved adds loop-backs, DualPipe runs both ways at once', () => {
+      const plain = buildLanes(base).filter((l) => l.kind === 'pp');
+      const inter = buildLanes({ ...base, virtualStages: 2, schedule: 'interleaved' }).filter((l) => l.kind === 'pp');
+      expect(plain.some((l) => l.height === 2.8)).toBe(false);
+      expect(inter.filter((l) => l.height === 2.8)).toHaveLength(4);
+      const dual = buildLanes({ ...base, schedule: 'dualpipe' }).filter((l) => l.kind === 'pp');
+      expect(dual.every((l) => l.both && l.dualpipe)).toBe(true);
+      expect(laneActivity(dual[0], 'backward')).toBe(1);
+      expect(laneActivity(plain[0], 'backward')).toBe(-1);
+    });
+
+    it('CP rings and EP chords stay inside a stage; EP only on MoE', () => {
+      const cp = buildLanes({ ...base, cp: 2 }).filter((l) => l.kind === 'cp');
+      expect(cp.length).toBeGreaterThan(0);
+      expect(cp.every((l) => stageAt(l.from) === stageAt(l.to))).toBe(true);
+      expect(laneActivity(cp[0], 'backward')).toBe(-1);
+      expect(buildLanes({ ...base, ep: 8, hasEpTraffic: false }).some((l) => l.kind === 'ep')).toBe(false);
+      const ep = buildLanes({ ...base, ep: 8, hasEpTraffic: true }).filter((l) => l.kind === 'ep');
+      expect(ep.length).toBeGreaterThan(0);
+      expect(ep.every((l) => stageAt(l.from) === stageAt(l.to))).toBe(true);
+    });
+
+    it('stays bounded and still draws on a single node', () => {
+      const big = Array.from({ length: 32 }, (_, i): [number, number, number] => [(i % 6) * 7, 1, Math.floor(i / 6) * 7]);
+      const lanes = buildLanes({ ...base, positions: big, cols: 6, stageOf: big.map((_, i) => Math.floor((i % 6) / 3)), tp: 16, cp: 4, dp: 64, ep: 16, hasEpTraffic: true, schedule: 'interleaved', virtualStages: 2 });
+      expect(lanes.length).toBeLessThanOrEqual(128);
+      const one = buildLanes({ ...base, positions: [[0, 1, 0]], stageOf: [0], cols: 1, tp: 4, dp: 2, cp: 2 });
+      expect(new Set(one.map((l) => l.kind))).toEqual(new Set(['tp', 'cp', 'dp']));
+    });
   });
 });
