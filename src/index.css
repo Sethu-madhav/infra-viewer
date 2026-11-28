@@ -426,6 +426,11 @@ button:disabled {
   transform: scale(0.985);
   transition-duration: var(--m-press);
 }
+.lb-toggle-btn.is-on {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+  border-color: var(--accent);
+  color: var(--ink);
+}
 .lb-heat-btn.is-on {
   background: color-mix(in srgb, var(--warn) 14%, var(--surface-2));
   border-color: var(--warn);
@@ -2060,6 +2065,53 @@ button:disabled {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink);
+}
+/* Slot-name row: collapses away in compact mode (width and height, so the chip hugs the module name). */
+.lb-scene-label-kwrap {
+  display: block;
+  max-width: 260px;
+  max-height: 20px;
+  overflow: hidden;
+  transition:
+    max-width var(--m-out) var(--ease),
+    max-height var(--m-out) var(--ease),
+    opacity var(--m-out) var(--ease);
+}
+.lb-scene-label-v {
+  display: flex;
+  align-items: center;
+}
+.lb-scene-label-chip {
+  display: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+}
+.lb-scene-label.is-compact {
+  padding: 4px 9px 4px 8px;
+  gap: 0;
+  transition:
+    background var(--m-out) var(--ease),
+    color var(--m-out) var(--ease),
+    padding var(--m-out) var(--ease);
+}
+.lb-scene-label.is-compact:not(:hover, :focus-visible, .is-selected) .lb-scene-label-kwrap {
+  max-width: 0;
+  max-height: 0;
+  opacity: 0;
+}
+.lb-scene-label.is-compact:not(:hover, :focus-visible, .is-selected) .lb-scene-label-chip {
+  display: inline-block;
+}
+.lb-scene-label.is-compact:not(:hover, :focus-visible, .is-selected) .lb-scene-label-v {
+  font-size: 12.5px;
+}
+.lb-scene-label.is-compact:is(:hover, :focus-visible, .is-selected) {
+  padding: 6px 11px 7px 10px;
+}
+/* An opened card rises above its neighbours. */
+.lb-scene-html:has(.lb-scene-label:is(:hover, :focus-visible)) {
+  z-index: 30 !important;
 }
 
 /* Inspect card: a HUD card (HUD theme), tied to its object by a leader drawn in the stage's ink. */

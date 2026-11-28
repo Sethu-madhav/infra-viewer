@@ -18,6 +18,16 @@ export const SPEEDS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16];
 /** Real playback multiplier behind a 1× label: the labelled speed × this drives the clock and the visuals. */
 export const SPEED_SCALE = 0.5;
 
+const LABELS_KEY = 'lb.labels';
+
+function readLabelsCompact(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(LABELS_KEY) === 'compact';
+  } catch {
+    return false;
+  }
+}
+
 export interface Toast {
   id: number;
   kind: 'info' | 'success' | 'warning' | 'error';
@@ -39,6 +49,8 @@ export interface AppState {
   playing: boolean;
   speed: number;
   heatmap: boolean;
+  /** Layer-view callouts shrink to a one-line chip (module name) and open up on hover. Per viewer. */
+  labelsCompact: boolean;
   sidebarOpen: boolean;
   telemetryOpen: boolean;
   toasts: Toast[];
@@ -72,6 +84,7 @@ export interface AppState {
   setPlaying(playing: boolean): void;
   setSpeed(speed: number): void;
   toggleHeatmap(): void;
+  toggleLabelsCompact(): void;
   setSidebarOpen(open: boolean): void;
   setTelemetryOpen(open: boolean): void;
   pushToast(kind: Toast['kind'], message: string): void;
@@ -133,6 +146,7 @@ export const useStore = create<AppState>()((set, get) => {
     playing: true,
     speed: 1,
     heatmap: init.heat,
+    labelsCompact: readLabelsCompact(),
     sidebarOpen: init.sidebarOpen,
     telemetryOpen: init.telemetryOpen,
     toasts: init.warnings.map((m) => ({ id: toastSeq++, kind: 'warning' as const, message: m })),
@@ -300,6 +314,16 @@ export const useStore = create<AppState>()((set, get) => {
 
     toggleHeatmap() {
       set((s) => ({ heatmap: !s.heatmap }));
+    },
+
+    toggleLabelsCompact() {
+      const labelsCompact = !get().labelsCompact;
+      set({ labelsCompact });
+      try {
+        localStorage.setItem(LABELS_KEY, labelsCompact ? 'compact' : 'full');
+      } catch {
+        // storage unavailable (private mode): the toggle still works for this session
+      }
     },
 
     setSidebarOpen(open) {

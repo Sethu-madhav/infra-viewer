@@ -10,6 +10,7 @@ export type IconName =
   | 'layers'
   | 'chart'
   | 'flame'
+  | 'tag'
   | 'close'
   | 'warn'
   | 'error'
@@ -61,6 +62,12 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
         </>
       )}
       {name === 'flame' && <path d="M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-4 3-6 1 2 2 2 3 2-1-2-1-5 0-7z" />}
+      {name === 'tag' && (
+        <>
+          <path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.3 7.3a1 1 0 0 1-1.4 0z" />
+          <circle cx="8" cy="8" r="1.4" />
+        </>
+      )}
       {name === 'close' && <path d="M6 6l12 12M18 6 6 18" />}
       {name === 'warn' && <path d="M12 4 2.5 20h19zM12 10v4m0 3v.5" />}
       {name === 'error' && (

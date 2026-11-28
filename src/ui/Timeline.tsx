@@ -191,6 +191,8 @@ export function Timeline() {
   const zoom = useStore((s) => s.zoom);
   const heatmap = useStore((s) => s.heatmap);
   const toggleHeatmap = useStore((s) => s.toggleHeatmap);
+  const labelsCompact = useStore((s) => s.labelsCompact);
+  const toggleLabels = useStore((s) => s.toggleLabelsCompact);
   const playing = useStore((s) => s.playing);
   const togglePlay = useStore((s) => s.togglePlay);
   const library = useLibrary((s) => s.open);
@@ -219,6 +221,18 @@ export function Timeline() {
       </div>
       <div className="lb-timeline-right">
         {zoom === 'micro' && !library && <MicroChips />}
+        {zoom === 'layer' && !library && (
+          <button
+            type="button"
+            className={`lb-btn lb-toggle-btn ${labelsCompact ? 'is-on' : ''}`}
+            aria-pressed={labelsCompact}
+            onClick={toggleLabels}
+            title={labelsCompact ? 'Show full labels (C)' : 'Collapse labels to module names (C)'}
+          >
+            <Icon name="tag" />
+            <span className="lb-hide-sm">Compact labels</span>
+          </button>
+        )}
         {!library && (
           <button type="button" className={`lb-btn lb-heat-btn ${heatmap ? 'is-on' : ''}`} aria-pressed={heatmap} onClick={toggleHeatmap} title="Bottleneck heatmap (H)">
             <Icon name="flame" />

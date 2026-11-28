@@ -84,6 +84,8 @@ export function useSurfacePin(slot: SlotId, aim: Vec3, eye: Vec3, origin: Vec3):
  * Callout: a pin on the module's surface, a thin ink leader, then a card (tier index · slot name,
  * module in bold) standing in open space at `card`. Both ends are projected every frame, so the
  * leader stays attached while the camera orbits. Clicking selects the slot; the selected one turns ink.
+ * In compact mode the card is a one-line chip (dot + module) that opens to the full card on hover,
+ * keyboard focus or selection.
  */
 export function SlotLabel({
   slot,
@@ -100,6 +102,7 @@ export function SlotLabel({
 }) {
   const sel = useStore((s) => s.config.slots[slot]);
   const isSelected = useStore((s) => s.selectedSlot === slot);
+  const compact = useStore((s) => s.labelsCompact);
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
   const color = mod?.meta.color ?? '#8e948d';
@@ -122,21 +125,27 @@ export function SlotLabel({
       <span ref={dot} className="lb-callout-pin" aria-hidden="true" />
       <button
         type="button"
-        className={`lb-scene-label ${align === 'right' ? 'lb-scene-label--right' : ''} ${isSelected ? 'is-selected' : ''}`}
+        className={`lb-scene-label ${align === 'right' ? 'lb-scene-label--right' : ''} ${isSelected ? 'is-selected' : ''} ${compact ? 'is-compact' : ''}`}
         style={{ ['--c' as string]: color }}
         aria-pressed={isSelected}
+        aria-label={`${def.label}: ${mod?.meta.shortName ?? sel.moduleId}`}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           useStore.getState().select(slot);
         }}
       >
-        <span className="lb-scene-label-k">
-          <span className="lb-dot" />
-          <span className="lb-callout-n">{tierIndex(slot)}</span>
-          {def.label}
+        <span className="lb-scene-label-kwrap">
+          <span className="lb-scene-label-k">
+            <span className="lb-dot" />
+            <span className="lb-callout-n">{tierIndex(slot)}</span>
+            {def.label}
+          </span>
         </span>
-        <span className="lb-scene-label-v">{mod?.meta.shortName ?? sel.moduleId}</span>
+        <span className="lb-scene-label-v">
+          <span className="lb-dot lb-scene-label-chip" />
+          {mod?.meta.shortName ?? sel.moduleId}
+        </span>
         {children}
       </button>
     </SceneHtml>
