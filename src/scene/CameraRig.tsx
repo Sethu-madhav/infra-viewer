@@ -177,7 +177,7 @@ export function CameraDirector() {
   useEffect(() => {
     const st = useStore.getState();
     const config = st.configs.a;
-    const pose = viewPose(zoom, config, simulateSafe(config));
+    const pose = viewPose(zoom, config, simulateSafe(config), abMode);
     flyTo(pose.pos, pose.target);
     if (zoom !== 'cluster' && zoom !== 'micro') return;
     // Visuals mount in the same commit; wait two frames so world matrices are valid, then fit.

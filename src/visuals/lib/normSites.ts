@@ -9,6 +9,8 @@ import { bool, str } from './params';
 const GAP = 0.28;
 /** Residual-stream spine x in the layer view (mirrors `SPINE_X` in scene/views, which is tested to match). */
 export const NORM_SPINE_X = -5.5;
+/** The final norm sits this far under the top of the layer view: just below the LM-head plinth, above the layer-boundary bar. */
+export const FINAL_NORM_DROP = 1.9;
 
 /** One norm collar: centre, inner radius and how much its outer rim / ledge shrink relative to a block collar. */
 export interface NormSite {
@@ -22,8 +24,8 @@ export interface NormSite {
 /**
  * Collar sites for a normalisation module, from the shared `placement` param. Every norm module uses
  * this, so a hot-swap (RMSNorm → DyT) keeps the collars where the user put them:
- * - pre: one block collar under attention and one under the FFN, plus the final norm in front of
- *   the LM head (just above the last residual add);
+ * - pre: one block collar under attention and one under the FFN, plus the final norm right under
+ *   the LM head (outside the repeated layer, above its boundary bar);
  * - sandwich: block collars both below and above each sub-block, plus the final norm;
  * - post: no final norm; the two norms wrap the residual spine just above each ⊕ add
  *   (Norm(x + F(x)) normalises the stream itself, not the sub-block input).
@@ -38,7 +40,7 @@ export function normSites(params: Params, A: LayerAnchors): NormSite[] {
     out.push({ x: 0, y: by - bh - GAP, rIn: 3.05, rOutScale: 1 });
     if (placement === 'sandwich') out.push({ x: 0, y: by + bh + GAP, rIn: 3.05, rOutScale: 1 });
   }
-  out.push({ x: 0, y: A.residual2Y + 0.32, rIn: 2.35, rOutScale: 0.78, name: 'final-norm' });
+  out.push({ x: 0, y: A.layerTopY - FINAL_NORM_DROP, rIn: 2.35, rOutScale: 0.78, name: 'final-norm' });
   return out;
 }
 

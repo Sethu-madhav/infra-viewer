@@ -2124,7 +2124,7 @@ button:disabled {
   height: 1px;
   background: color-mix(in srgb, var(--ink) 60%, transparent);
 }
-/* Passive scaffold callout in the layer view (residual stream, residual add, policy dais). */
+/* Passive scaffold callout in the layer view (residual stream, ⊕, layer frame, bookends, runtime bench). */
 .lb-scaffold-tag {
   display: flex;
   align-items: center;
@@ -2138,6 +2138,9 @@ button:disabled {
 }
 .lb-scaffold-tag--center {
   transform: translate(-50%, -50%);
+}
+.lb-scaffold-tag--east {
+  transform: translate(0, -50%);
 }
 .lb-scaffold-tag::before {
   width: 7px;

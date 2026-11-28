@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import type { FrameState, SlotBottleneck } from '@/core/types';
-import { SLOTS } from '@/core/slots';
+import { SLOTS, layerPlacement } from '@/core/slots';
 import { THEME } from '@/visuals/theme';
 import { SPEED_SCALE, useStore, type Side } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
@@ -119,9 +119,10 @@ export function ArchScene({ side, ghost = false, quality }: Props) {
   } else if (zoom === 'layer') {
     content = (
       <group position={VIEW_ORIGIN.layer as unknown as [number, number, number]}>
-        {LAYER_SLOTS.map((s) => (
-          <SlotVisual key={s.id} slot={s.id} selection={config.slots[s.id]} view="layer" position={s.layerAnchor} depsKey={slotDepsKey(s.id, config)} />
-        ))}
+        {LAYER_SLOTS.map((s) => {
+          const at = layerPlacement(s.id, config.slots[s.id].moduleId);
+          return <SlotVisual key={s.id} slot={s.id} selection={config.slots[s.id]} view="layer" position={at.position} scale={at.scale} depsKey={slotDepsKey(s.id, config)} />;
+        })}
         {!ghost && <LayerExtras />}
       </group>
     );
