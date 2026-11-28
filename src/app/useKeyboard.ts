@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { ZOOM_LEVELS, useStore } from '@/state/store';
+import { ZOOM_LEVELS, goToZoom, useStore } from '@/state/store';
 import { setGuideOpen, toggleGuide } from '@/ui/guide';
 
 function isTyping(t: EventTarget | null): boolean {
@@ -17,7 +17,7 @@ export function useKeyboard(): void {
       if (isTyping(e.target) && e.key !== 'Escape') return;
       const st = useStore.getState();
       if (e.key >= '1' && e.key <= '4') {
-        st.setZoom(ZOOM_LEVELS[Number(e.key) - 1]!);
+        goToZoom(ZOOM_LEVELS[Number(e.key) - 1]!);
         e.preventDefault();
       } else if (e.key === ' ' || e.code === 'Space') {
         // Let focused buttons keep their native Space activation.

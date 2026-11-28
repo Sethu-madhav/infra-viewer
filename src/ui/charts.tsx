@@ -1,4 +1,5 @@
-import type { SimulationResult } from '@/core/types';
+import type { KeyboardEvent } from 'react';
+import type { SimulationResult, SlotId } from '@/core/types';
 import { THEME } from '@/visuals/theme';
 import { fmtBytes, fmtPct, fmtSeconds, fmtTflops } from './format';
 import { tone } from './theme';
@@ -13,37 +14,122 @@ export interface Segment {
   display: string;
 }
 
-/** Thin stacked bar with 2px gaps, optional capacity marker, legend with values. */
-export function StackedBar({ segments, total, marker, markerLabel, danger }: { segments: Segment[]; total: number; marker?: number; markerLabel?: string; danger?: boolean }) {
-  const scale = Math.max(total, marker ?? 0, 1e-12);
+/** The other config of an A/B pair, drawn as a slimmer bar on the same ruler. */
+export interface BarCompare {
+  label: string;
+  segments: Segment[];
+  total: number;
+  marker?: number;
+  markerLabel?: string;
+  danger?: boolean;
+}
+
+function Bar({ segments, scale, marker, markerLabel, danger, peer = false }: { segments: Segment[]; scale: number; marker?: number; markerLabel?: string; danger?: boolean; peer?: boolean }) {
   return (
-    <div className="lb-stack">
-      <div className={`lb-stack-bar ${danger ? 'is-danger' : ''}`}>
-        {segments
-          .filter((s) => s.value > 0)
-          .map((s) => (
-            <div key={s.key} className="lb-stack-seg" style={{ width: `${(s.value / scale) * 100}%`, background: tone(s.color) }} title={`${s.label}: ${s.display}`} />
-          ))}
-        {marker !== undefined && (
-          <div className="lb-stack-marker" style={{ left: `${Math.min(100, (marker / scale) * 100)}%` }} title={markerLabel}>
-            <span>{markerLabel}</span>
-          </div>
-        )}
-      </div>
-      <ul className="lb-legend">
-        {segments.map((s) => (
-          <li key={s.key} title={s.label}>
-            <i style={{ background: tone(s.color) }} />
-            <span>{s.label}</span>
-            <b className="lb-mono">{s.display}</b>
-          </li>
+    <div className={`lb-stack-bar ${peer ? 'lb-stack-bar--peer' : ''} ${danger ? 'is-danger' : ''}`}>
+      {segments
+        .filter((s) => s.value > 0)
+        .map((s) => (
+          <div key={s.key} className="lb-stack-seg" style={{ width: `${(s.value / scale) * 100}%`, background: tone(s.color) }} title={`${s.label}: ${s.display}`} />
         ))}
-      </ul>
+      {marker !== undefined && (
+        <div className="lb-stack-marker" style={{ left: `${Math.min(100, (marker / scale) * 100)}%` }} title={markerLabel}>
+          <span>{markerLabel}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-export function VramBar({ sim }: { sim: SimulationResult }) {
+/**
+ * Thin stacked bar with 2px gaps, optional capacity marker, legend with values. Given `compare`,
+ * both configs share one scale: the active bar (`label`) on top, the peer's slimmer bar beneath.
+ */
+export function StackedBar({
+  segments,
+  total,
+  marker,
+  markerLabel,
+  danger,
+  label,
+  compare,
+}: {
+  segments: Segment[];
+  total: number;
+  marker?: number;
+  markerLabel?: string;
+  danger?: boolean;
+  label?: string;
+  compare?: BarCompare | null;
+}) {
+  if (!compare) {
+    const scale = Math.max(total, marker ?? 0, 1e-12);
+    return (
+      <div className="lb-stack">
+        <Bar segments={segments} scale={scale} marker={marker} markerLabel={markerLabel} danger={danger} />
+        <Legend segments={segments} />
+      </div>
+    );
+  }
+  const scale = Math.max(total, compare.total, marker ?? 0, compare.marker ?? 0, 1e-12);
+  const peerMarker = compare.marker !== undefined && compare.marker !== marker ? compare.marker : undefined;
+  return (
+    <div className="lb-stack lb-stack--ab">
+      <div className="lb-stack-row">
+        <span className="lb-stack-tag">{label ?? 'A'}</span>
+        <Bar segments={segments} scale={scale} marker={marker} markerLabel={markerLabel} danger={danger} />
+      </div>
+      <div className="lb-stack-row lb-stack-row--peer">
+        <span className="lb-stack-tag">{compare.label}</span>
+        <Bar segments={compare.segments} scale={scale} marker={peerMarker} markerLabel={compare.markerLabel} danger={compare.danger} peer />
+      </div>
+      {(markerLabel || compare.markerLabel) && (
+        <div className="lb-stack-caption lb-mono">
+          {markerLabel && (
+            <span>
+              {label ?? 'A'} {markerLabel}
+            </span>
+          )}
+          {compare.markerLabel && compare.markerLabel !== markerLabel && (
+            <span>
+              {compare.label} {compare.markerLabel}
+            </span>
+          )}
+        </div>
+      )}
+      <Legend segments={segments} compare={compare} label={label} />
+    </div>
+  );
+}
+
+function Legend({ segments, compare, label }: { segments: Segment[]; compare?: BarCompare; label?: string }) {
+  return (
+    <ul className="lb-legend">
+      {segments.map((s) => {
+        const peer = compare?.segments.find((c) => c.key === s.key);
+        return (
+          <li key={s.key} title={peer ? `${s.label}: ${label ?? 'A'} ${s.display} · ${compare!.label} ${peer.display}` : s.label}>
+            <i style={{ background: tone(s.color) }} />
+            <span>{s.label}</span>
+            <b className="lb-mono">
+              {s.display}
+              {peer && <span className="lb-legend-peer"> / {peer.display}</span>}
+            </b>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+interface CompareProps {
+  /** The other side of an A/B pair (null / omitted when A/B is off). */
+  compareSim?: SimulationResult | null;
+  activeLabel?: string;
+  compareLabel?: string;
+}
+
+function vramParts(sim: SimulationResult) {
   const m = sim.memory;
   const segs: Segment[] = [
     { key: 'w', label: 'Weights', value: m.weights, color: THEME.accent.cobalt, display: fmtBytes(m.weights) },
@@ -53,25 +139,32 @@ export function VramBar({ sim }: { sim: SimulationResult }) {
     { key: 'a', label: 'Activations', value: m.activations, color: THEME.accent.cyan, display: fmtBytes(m.activations) },
     { key: 'x', label: 'Overhead', value: m.overhead, color: '#5d6661', display: fmtBytes(m.overhead) },
   ];
-  return <StackedBar segments={segs} total={m.total} marker={m.capacity} markerLabel={`${fmtBytes(m.capacity)} HBM`} danger={m.oom} />;
+  return { segments: segs, total: m.total, marker: m.capacity, markerLabel: `${fmtBytes(m.capacity)} HBM`, danger: m.oom };
 }
 
-export function StepBar({ sim }: { sim: SimulationResult }) {
+export function VramBar({ sim, compareSim, activeLabel = 'A', compareLabel = 'B' }: { sim: SimulationResult } & CompareProps) {
+  const a = vramParts(sim);
+  return <StackedBar {...a} label={activeLabel} compare={compareSim ? { label: compareLabel, ...vramParts(compareSim) } : null} />;
+}
+
+function stepParts(sim: SimulationResult) {
   const t = sim.timing;
   const total = t.stepTimeS || 1;
   const seg = (key: string, label: string, v: number, color: string): Segment => ({ key, label, value: v, color, display: `${fmtSeconds(v)} · ${fmtPct(v / total, 0)}` });
-  return (
-    <StackedBar
-      total={total}
-      segments={[
-        seg('c', 'Compute', t.computeS, THEME.bottleneck.compute),
-        seg('m', 'Memory stall', t.memoryStallS, THEME.bottleneck.memory),
-        seg('n', 'Exposed comm', t.commExposedS, THEME.bottleneck.interconnect),
-        seg('b', 'Pipeline bubble', t.bubbleS, '#5d6661'),
-        seg('o', 'Optimizer', t.optimizerS, THEME.accent.rose),
-      ]}
-    />
-  );
+  return {
+    total,
+    segments: [
+      seg('c', 'Compute', t.computeS, THEME.bottleneck.compute),
+      seg('m', 'Memory stall', t.memoryStallS, THEME.bottleneck.memory),
+      seg('n', 'Exposed comm', t.commExposedS, THEME.bottleneck.interconnect),
+      seg('b', 'Pipeline bubble', t.bubbleS, '#5d6661'),
+      seg('o', 'Optimizer', t.optimizerS, THEME.accent.rose),
+    ],
+  };
+}
+
+export function StepBar({ sim, compareSim, activeLabel = 'A', compareLabel = 'B' }: { sim: SimulationResult } & CompareProps) {
+  return <StackedBar {...stepParts(sim)} label={activeLabel} compare={compareSim ? { label: compareLabel, ...stepParts(compareSim) } : null} />;
 }
 
 /* ───────────────────────── Communication breakdown ───────────────────────── */
@@ -107,16 +200,33 @@ const W = 300;
 const H = 190;
 const PAD = { l: 38, r: 10, t: 10, b: 26 };
 
-export function Roofline({ sim }: { sim: SimulationResult }) {
+const usable = (sim: SimulationResult) => sim.roofline.points.filter((p) => p.arithmeticIntensity > 0 && p.attainableTflops > 0);
+
+export function Roofline({
+  sim,
+  compareSim,
+  activeLabel = 'A',
+  compareLabel = 'B',
+  onSelectSlot,
+}: { sim: SimulationResult; onSelectSlot?: (slot: SlotId) => void } & CompareProps) {
   const r = sim.roofline;
-  const pts = r.points.filter((p) => p.arithmeticIntensity > 0 && p.attainableTflops > 0);
+  const pts = usable(sim);
   const peak = r.peakTflops || 1;
-  const xsAll = [r.ridgePoint, ...pts.map((p) => p.arithmeticIntensity)].filter((x) => x > 0);
+  // The peer config (A/B on) shares the axes, so neither side's roof or points fall off the plot.
+  const cr = compareSim?.roofline ?? null;
+  const cpts = compareSim ? usable(compareSim) : [];
+  const cpeak = cr ? cr.peakTflops || 1 : 0;
+  const xsAll = [r.ridgePoint, ...pts.map((p) => p.arithmeticIntensity), ...(cr ? [cr.ridgePoint, ...cpts.map((p) => p.arithmeticIntensity)] : [])].filter((x) => x > 0);
   const xMin = Math.pow(10, Math.floor(Math.log10(Math.min(...xsAll, 1)) - 0.3));
   const xMax = Math.pow(10, Math.ceil(Math.log10(Math.max(...xsAll, 10)) + 0.3));
-  const ysAll = [peak, ...pts.flatMap((p) => [p.attainableTflops, p.achievedTflops].filter((v) => v > 0)), r.hbmTBs * xMin];
+  const ysAll = [
+    peak,
+    ...pts.flatMap((p) => [p.attainableTflops, p.achievedTflops].filter((v) => v > 0)),
+    r.hbmTBs * xMin,
+    ...(cr ? [cpeak, cr.hbmTBs * xMin, ...cpts.flatMap((p) => [p.attainableTflops, p.achievedTflops].filter((v) => v > 0))] : []),
+  ];
   const yMin = Math.pow(10, Math.floor(Math.log10(Math.max(1e-3, Math.min(...ysAll)))));
-  const yMax = Math.pow(10, Math.ceil(Math.log10(peak * 1.5)));
+  const yMax = Math.pow(10, Math.ceil(Math.log10(Math.max(peak, cpeak) * 1.5)));
   const sx = (x: number) => PAD.l + ((Math.log10(x) - Math.log10(xMin)) / (Math.log10(xMax) - Math.log10(xMin))) * (W - PAD.l - PAD.r);
   const sy = (y: number) => H - PAD.b - ((Math.log10(Math.max(y, yMin)) - Math.log10(yMin)) / (Math.log10(yMax) - Math.log10(yMin))) * (H - PAD.t - PAD.b);
   const roof = (x: number) => Math.min(peak, r.hbmTBs * x);
@@ -145,6 +255,20 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
     }
   });
   const roofPath = `M${sx(xMin)},${sy(roof(xMin))} L${sx(r.ridgePoint)},${sy(peak)} L${sx(xMax)},${sy(peak)}`;
+  const peerRoofPath = cr
+    ? `M${sx(xMin)},${sy(Math.min(cpeak, cr.hbmTBs * xMin))} L${sx(Math.max(xMin, cr.ridgePoint))},${sy(Math.min(cpeak, cr.hbmTBs * Math.max(xMin, cr.ridgePoint)))} L${sx(xMax)},${sy(cpeak)}`
+    : '';
+  // Peer points, matched to the active point of the same label (else slot) for the A→B connectors.
+  const peers = cpts.map((p) => {
+    const match = pts.find((q) => q.label === p.label) ?? pts.find((q) => q.slot === p.slot);
+    return { p, x: sx(p.arithmeticIntensity), y: sy(Math.max(p.achievedTflops, yMin)), to: match ? { x: sx(match.arithmeticIntensity), y: sy(Math.max(match.achievedTflops, yMin)) } : null };
+  });
+  const activate = (slot: SlotId) => (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelectSlot?.(slot);
+    }
+  };
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="lb-roofline" role="img" aria-label="Roofline plot">
@@ -174,12 +298,27 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
       <text x={sx(r.ridgePoint) + 3} y={H - PAD.b - 4} className="lb-axis">
         ridge {r.ridgePoint.toFixed(0)}
       </text>
+      {cr && <path d={peerRoofPath} className="lb-roof lb-roof--peer" />}
       <path d={roofPath} className="lb-roof" />
+      {peers.map(({ p, x, y, to }, i) => {
+        const c = THEME.slot[p.slot] ?? '#fff';
+        return (
+          <g key={`peer${i}`} className="lb-roof-peer">
+            {to && (Math.abs(to.x - x) > 2 || Math.abs(to.y - y) > 2) && <line x1={x} y1={y} x2={to.x} y2={to.y} className="lb-roof-link" style={{ stroke: tone(c) }} />}
+            <circle cx={x} cy={y} r={4} fill="none" style={{ stroke: tone(c) }} strokeWidth={1.4} strokeDasharray="2 1.5" opacity={0.55} />
+            <title>{`${compareLabel}: ${p.label} — ${p.arithmeticIntensity.toFixed(1)} FLOP/B · achieved ${fmtTflops(p.achievedTflops)} of ${fmtTflops(p.attainableTflops)} ceiling (${p.bound}-bound)`}</title>
+          </g>
+        );
+      })}
       {placed.map(({ p, names, x, yCeil, yAch, ly, left }, i) => {
         const c = THEME.slot[p.slot] ?? '#fff';
         const frac = p.attainableTflops > 0 ? p.achievedTflops / p.attainableTflops : 0;
         return (
-          <g key={i} className="lb-roof-pt">
+          <g
+            key={i}
+            className={`lb-roof-pt ${onSelectSlot ? 'is-link' : ''}`}
+            {...(onSelectSlot ? { role: 'button', tabIndex: 0, onClick: () => onSelectSlot(p.slot), onKeyDown: activate(p.slot), 'aria-label': `Show ${p.label} in 3D` } : {})}
+          >
             {/* ceiling (hollow) → achieved (filled): the gap is time lost to overheads */}
             <line x1={x} x2={x} y1={yCeil} y2={yAch} style={{ stroke: tone(c) }} className="lb-roof-gap" />
             <circle cx={x} cy={yCeil} r={3.5} fill="none" style={{ stroke: tone(c) }} strokeWidth={1.4} opacity={0.75} />
@@ -189,7 +328,7 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
               {names.length > 1 ? `${names[0]} +${names.length - 1}` : p.label}{' '}
               <tspan className="lb-roof-frac">{Math.round(frac * 100)}%</tspan>
             </text>
-            <title>{`${names.join(', ')} — ${p.arithmeticIntensity.toFixed(1)} FLOP/B · achieved ${fmtTflops(p.achievedTflops)} of ${fmtTflops(p.attainableTflops)} ceiling (${p.bound}-bound)`}</title>
+            <title>{`${cr ? `${activeLabel}: ` : ''}${names.join(', ')} — ${p.arithmeticIntensity.toFixed(1)} FLOP/B · achieved ${fmtTflops(p.achievedTflops)} of ${fmtTflops(p.attainableTflops)} ceiling (${p.bound}-bound)`}</title>
           </g>
         );
       })}
@@ -198,6 +337,19 @@ export function Roofline({ sim }: { sim: SimulationResult }) {
         <text x={6} y={3} className="lb-axis">ceiling</text>
         <circle cx={48} cy={0} r={3.5} fill="currentColor" />
         <text x={55} y={3} className="lb-axis">achieved</text>
+        {cr && (
+          <>
+            <line x1={104} x2={116} y1={0} y2={0} stroke="currentColor" strokeWidth={1.5} />
+            <text x={119} y={3} className="lb-axis">
+              {activeLabel}
+            </text>
+            <line x1={134} x2={146} y1={0} y2={0} stroke="currentColor" strokeWidth={1.5} strokeDasharray="3 2" />
+            <circle cx={153} cy={0} r={3} fill="none" stroke="currentColor" strokeWidth={1.2} strokeDasharray="2 1.5" />
+            <text x={159} y={3} className="lb-axis">
+              {compareLabel}
+            </text>
+          </>
+        )}
       </g>
     </svg>
   );

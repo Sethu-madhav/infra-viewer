@@ -793,6 +793,26 @@ button:disabled {
   width: 8px;
   height: 8px;
 }
+/* Options that would clash with the rest of the config: a thin underline in the issue colour. */
+.lb-chip.has-error,
+.lb-chip.has-warn {
+  position: relative;
+}
+.lb-chip.has-error::after,
+.lb-chip.has-warn::after {
+  content: '';
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--bad);
+  opacity: 0.85;
+}
+.lb-chip.has-warn::after {
+  background: var(--warn);
+}
 .lb-chip:hover {
   color: var(--ink);
   border-color: var(--ink);
@@ -1126,6 +1146,45 @@ button:disabled {
   background: var(--surface-3);
   margin: 8px 0 26px;
 }
+/* A/B: both configs on one ruler, the peer's bar slimmer beneath the active one. */
+.lb-stack--ab .lb-stack-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lb-stack--ab .lb-stack-bar {
+  flex: 1;
+  margin: 4px 0;
+}
+.lb-stack--ab .lb-stack-bar--peer {
+  height: 7px;
+  opacity: 0.8;
+}
+.lb-stack--ab .lb-stack-marker span {
+  display: none;
+}
+.lb-stack-tag {
+  width: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.lb-stack-row--peer .lb-stack-tag {
+  color: var(--ink-3);
+}
+.lb-stack-caption {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin: 2px 0 10px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.lb-legend-peer {
+  color: var(--ink-3);
+  font-weight: 400;
+}
 .lb-stack-bar.is-danger {
   box-shadow: 0 0 0 1px var(--bad);
 }
@@ -1230,6 +1289,29 @@ button:disabled {
 }
 .lb-roofline .lb-roof-key {
   color: var(--ink-3);
+}
+/* A/B: the peer config's roof, hollow markers and the A→B connectors. */
+.lb-roofline .lb-roof--peer {
+  stroke-dasharray: 5 3;
+  stroke-width: 1.2;
+  opacity: 0.6;
+}
+.lb-roofline .lb-roof-link {
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  opacity: 0.5;
+}
+.lb-roof-pt.is-link {
+  cursor: pointer;
+  outline: none;
+}
+/* Focus ring on the transparent hit circle around the achieved dot. */
+.lb-roof-pt.is-link:focus-visible circle:nth-of-type(2) {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.lb-roof-peer {
+  pointer-events: visiblePainted;
 }
 
 .lb-comm {
@@ -1840,6 +1922,22 @@ button:disabled {
   outline: 0;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+/* HF import: what the importer approximated or filled in with sized defaults. */
+.lb-import-notes {
+  margin: 8px 0 0;
+  padding: 10px 12px 10px 28px;
+  max-height: 240px;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.lb-import-notes li + li {
+  margin-top: 4px;
 }
 .lb-modal-actions {
   display: flex;

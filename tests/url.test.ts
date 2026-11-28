@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PRESETS } from '@/data/presets';
 import { sanitizeConfig } from '@/state/sanitize';
-import { decodeShared, encodeShared, encodeSharedCompact } from '@/state/url';
+import { decodeShared, encodeShared, encodeSharedCompact, fromBase64Url, parseImported, toBase64Url } from '@/state/url';
+import { useStore } from '@/state/store';
 import { presetConfig } from './helpers';
 
 describe('share URLs', () => {
@@ -36,5 +37,39 @@ describe('share URLs', () => {
     expect(sanitizeConfig(d.b).config).toEqual(b);
     expect(d.ab).toBe('ghost');
     expect(d.zoom).toBe('micro');
+  });
+
+  it('omits micro / heat at their defaults', () => {
+    const a = sanitizeConfig(presetConfig('llama3-70b')).config;
+    const raw = JSON.parse(fromBase64Url(encodeSharedCompact({ a, ab: 'off', zoom: 'layer', micro: 'attention', heat: false })));
+    expect(raw).not.toHaveProperty('micro');
+    expect(raw).not.toHaveProperty('heat');
+    const d = decodeShared('#' + encodeSharedCompact({ a, ab: 'off', zoom: 'layer' }))!;
+    expect(d.micro).toBe('attention');
+    expect(d.heat).toBe(false);
+  });
+
+  it('rejects an unknown micro subject', () => {
+    const a = sanitizeConfig(presetConfig('llama3-70b')).config;
+    const hash = encodeSharedCompact({ a, ab: 'off', zoom: 'micro' });
+    const raw = JSON.parse(fromBase64Url(hash));
+    const tampered = toBase64Url(JSON.stringify({ ...raw, micro: 'moe' }));
+    expect(decodeShared('#' + tampered)!.micro).toBe('attention');
+  });
+
+  it('round-trips micro and heat through share links and imported bundles', () => {
+    const a = sanitizeConfig(presetConfig('llama3-70b')).config;
+    const d = decodeShared('#' + encodeSharedCompact({ a, ab: 'off', zoom: 'micro', micro: 'ffn', heat: true }))!;
+    expect(d.micro).toBe('ffn');
+    expect(d.heat).toBe(true);
+
+    const imp = parseImported(JSON.stringify({ a, ab: 'off', zoom: 'micro', micro: 'ffn', heat: true }))!;
+    expect(imp.micro).toBe('ffn');
+    expect(imp.heat).toBe(true);
+    const before = useStore.getState();
+    useStore.getState().loadConfigs(imp, 'import');
+    expect(useStore.getState().microSlot).toBe('ffn');
+    expect(useStore.getState().heatmap).toBe(true);
+    useStore.setState(before, true);
   });
 });

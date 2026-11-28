@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { ArchConfig, ModelDims, ParamValue, SlotId, TrainingConfig, ZoomLevel } from '@/core/types';
 import { registry } from '@/core/registry';
+import { slotDef } from '@/core/slots';
 import { carryOverParams, defaultsOf, normalizeParams } from '@/core/defineModule';
 import { AB_DEMO, DEFAULT_PRESET_ID, PRESETS, getPreset } from './presets';
 import { sanitizeConfig } from './sanitize';
@@ -61,7 +62,7 @@ export interface AppState {
   resetPreset(side: Side): void;
   /** Load the spec's A/B demo pair (Classic Baseline vs Frontier Showcase) and enter split mode. */
   loadAbDemo(): void;
-  loadConfigs(input: { a: unknown; b?: unknown; ab?: AbMode; zoom?: ZoomLevel }, source: string): void;
+  loadConfigs(input: { a: unknown; b?: unknown; ab?: AbMode; zoom?: ZoomLevel; micro?: MicroSlot; heat?: boolean }, source: string): void;
   swapAB(): void;
   copyAtoB(): void;
   setActiveSide(side: Side): void;
@@ -70,6 +71,11 @@ export interface AppState {
   setZoom(zoom: ZoomLevel): void;
   setMicroSlot(slot: MicroSlot): void;
   select(slot: SlotId | null): void;
+  /**
+   * Select a slot and, when the current zoom doesn't show it, fly to the zoom that does (layer
+   * first). In micro view a micro-capable slot becomes the close-up subject instead.
+   */
+  focusSlot(slot: SlotId | null): void;
   hover(slot: SlotId | null, side?: Side): void;
   /** Re-frame the camera on the current zoom level (also clears the selection). */
   reframe(): void;
@@ -112,6 +118,8 @@ function initialState() {
   let b: ArchConfig;
   let ab: AbMode = 'off';
   let zoom: ZoomLevel = 'layer';
+  let micro: MicroSlot = 'attention';
+  let heat = false;
   let presetA: string | null = DEFAULT_PRESET_ID;
   let presetB: string | null = DEFAULT_PRESET_ID;
   const shared = typeof location !== 'undefined' ? decodeShared(location.hash) : null;
@@ -126,6 +134,8 @@ function initialState() {
     } else b = a;
     ab = shared.ab;
     zoom = shared.zoom;
+    micro = shared.micro ?? 'attention';
+    heat = shared.heat ?? false;
     presetA = null;
     presetB = null;
   } else {
@@ -135,7 +145,7 @@ function initialState() {
     presetB = d.presetId;
   }
   const wide = typeof window !== 'undefined' ? window.innerWidth : 1600;
-  return { a, b, ab, zoom, presetA, presetB, warnings, sidebarOpen: wide >= 1024, telemetryOpen: wide >= 1440 };
+  return { a, b, ab, zoom, micro, heat, presetA, presetB, warnings, sidebarOpen: wide >= 1024, telemetryOpen: wide >= 1440 };
 }
 
 const init = initialState();
@@ -160,13 +170,13 @@ export const useStore = create<AppState>()((set, get) => {
     abMode: init.ab,
     zoom: init.zoom,
     flyNonce: 0,
-    microSlot: 'attention',
+    microSlot: init.micro,
     selectedSlot: null,
     hoveredSlot: null,
     hoveredSide: 'a',
     playing: true,
     speed: 1,
-    heatmap: false,
+    heatmap: init.heat,
     sidebarOpen: init.sidebarOpen,
     telemetryOpen: init.telemetryOpen,
     toasts: init.warnings.map((m) => ({ id: toastSeq++, kind: 'warning' as const, message: m })),
@@ -269,6 +279,8 @@ export const useStore = create<AppState>()((set, get) => {
         pristine: { a: false, b: sb ? false : s.pristine.b },
         abMode: input.ab ?? (sb ? s.abMode : s.abMode),
         zoom: input.zoom ?? s.zoom,
+        microSlot: input.micro ?? s.microSlot,
+        heatmap: input.heat ?? s.heatmap,
         flyNonce: s.flyNonce + 1,
         selectedSlot: null,
       }));
@@ -306,11 +318,37 @@ export const useStore = create<AppState>()((set, get) => {
     },
 
     setMicroSlot(slot) {
-      set({ microSlot: slot });
+      set((s) => {
+        if (s.microSlot === slot) return {};
+        return {
+          microSlot: slot,
+          // Re-frame onto the new close-up when it's on screen; drop a selection of another slot.
+          flyNonce: s.zoom === 'micro' ? s.flyNonce + 1 : s.flyNonce,
+          selectedSlot: s.selectedSlot && s.selectedSlot !== slot ? null : s.selectedSlot,
+        };
+      });
     },
 
     select(slot) {
       set({ selectedSlot: slot });
+    },
+
+    focusSlot(slot) {
+      if (slot === null) {
+        set({ selectedSlot: null });
+        return;
+      }
+      const def = slotDef(slot);
+      const home: ZoomLevel = def.views.includes('layer') ? 'layer' : def.views[0]!;
+      set((s) => {
+        if (s.zoom === 'micro') {
+          if (MICRO_SLOTS.includes(slot as MicroSlot))
+            return { microSlot: slot as MicroSlot, selectedSlot: slot, hoveredSlot: null, flyNonce: s.microSlot !== slot ? s.flyNonce + 1 : s.flyNonce };
+          return { zoom: home, selectedSlot: slot, hoveredSlot: null, flyNonce: s.flyNonce + 1 };
+        }
+        if (def.views.includes(s.zoom)) return { selectedSlot: slot };
+        return { zoom: home, selectedSlot: slot, hoveredSlot: null, flyNonce: s.flyNonce + 1 };
+      });
     },
 
     hover(slot, side = 'a') {
@@ -361,12 +399,23 @@ export const useStore = create<AppState>()((set, get) => {
 // Auto-dismiss toasts that were created during initial state construction.
 for (const t of useStore.getState().toasts) setTimeout(() => useStore.getState().dismissToast(t.id), 6000);
 
+/**
+ * Zoom request from the HUD (keys 1–4, the zoom links): entering micro while a micro-capable slot is
+ * selected makes that slot the close-up subject, so "4" on a selected MoE opens the MoE kernel.
+ */
+export function goToZoom(zoom: ZoomLevel): void {
+  const st = useStore.getState();
+  const sel = st.selectedSlot;
+  if (zoom === 'micro' && sel && MICRO_SLOTS.includes(sel as MicroSlot)) st.setMicroSlot(sel as MicroSlot);
+  st.setZoom(zoom);
+}
+
 /* ────────────────────────── URL hash sync ────────────────────────── */
 
 /** Full state for JSON export (B only while A/B is on). */
 export function currentShared(): SharedState {
   const s = useStore.getState();
-  const shared: SharedState = { a: s.configs.a, ab: s.abMode, zoom: s.zoom };
+  const shared: SharedState = { a: s.configs.a, ab: s.abMode, zoom: s.zoom, micro: s.microSlot, heat: s.heatmap };
   if (s.abMode !== 'off') shared.b = s.configs.b;
   return shared;
 }
@@ -381,7 +430,7 @@ let lastWrittenHash = '';
 export function installUrlSync(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsub = useStore.subscribe((s, prev) => {
-    if (s.configs === prev.configs && s.abMode === prev.abMode && s.zoom === prev.zoom) return;
+    if (s.configs === prev.configs && s.abMode === prev.abMode && s.zoom === prev.zoom && s.microSlot === prev.microSlot && s.heatmap === prev.heatmap) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       const hash = '#' + encodeSharedCompact(currentShared());

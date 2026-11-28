@@ -6,7 +6,16 @@ export interface SharedState {
   b?: ArchConfig;
   ab: 'off' | 'split' | 'ghost';
   zoom: ZoomLevel;
+  /** Micro-kernel close-up subject (omitted from links at the default, 'attention'). */
+  micro?: MicroSlotId;
+  /** Bottleneck heatmap on (omitted from links when off). */
+  heat?: boolean;
 }
+
+/** Mirrors `MicroSlot` in the store (kept here so url.ts stays free of store imports). */
+export type MicroSlotId = 'embedding' | 'posenc' | 'norm' | 'attention' | 'kernel' | 'ffn';
+const MICROS: readonly MicroSlotId[] = ['embedding', 'posenc', 'norm', 'attention', 'kernel', 'ffn'];
+const microOf = (v: unknown): MicroSlotId | undefined => (MICROS.includes(v as MicroSlotId) ? (v as MicroSlotId) : undefined);
 
 const ZOOMS: ZoomLevel[] = ['cluster', 'stack', 'layer', 'micro'];
 const AB = ['off', 'split', 'ghost'] as const;
@@ -52,11 +61,13 @@ export function encodeSharedCompact(s: SharedState): string {
   if (s.ab !== 'off' && s.b) out.b = compactConfig(s.b);
   if (s.ab !== 'off') out.ab = s.ab;
   if (s.zoom !== 'layer') out.zoom = s.zoom;
+  if (s.micro && s.micro !== 'attention') out.micro = s.micro;
+  if (s.heat === true) out.heat = true;
   return toBase64Url(JSON.stringify(out));
 }
 
 /** Returns the raw (unsanitised) shared state or null. Callers must sanitise configs. */
-export function decodeShared(hash: string): { a: unknown; b?: unknown; ab: SharedState['ab']; zoom: ZoomLevel } | null {
+export function decodeShared(hash: string): { a: unknown; b?: unknown; ab: SharedState['ab']; zoom: ZoomLevel; micro?: MicroSlotId; heat?: boolean } | null {
   const h = hash.replace(/^#/, '').replace(/^s=/, '');
   if (!h) return null;
   try {
@@ -67,6 +78,8 @@ export function decodeShared(hash: string): { a: unknown; b?: unknown; ab: Share
       b: obj.b,
       ab: AB.includes(obj.ab as SharedState['ab']) ? (obj.ab as SharedState['ab']) : 'off',
       zoom: ZOOMS.includes(obj.zoom as ZoomLevel) ? (obj.zoom as ZoomLevel) : 'layer',
+      micro: microOf(obj.micro) ?? 'attention',
+      heat: obj.heat === true,
     };
   } catch {
     return null;
@@ -74,7 +87,7 @@ export function decodeShared(hash: string): { a: unknown; b?: unknown; ab: Share
 }
 
 /** Accepts either a bare ArchConfig or an exported {a, b?, ab, zoom} bundle. */
-export function parseImported(text: string): { a: unknown; b?: unknown; ab?: SharedState['ab']; zoom?: ZoomLevel } | null {
+export function parseImported(text: string): { a: unknown; b?: unknown; ab?: SharedState['ab']; zoom?: ZoomLevel; micro?: MicroSlotId; heat?: boolean } | null {
   const trimmed = text.trim();
   try {
     const obj = JSON.parse(trimmed) as Record<string, unknown>;
@@ -85,6 +98,8 @@ export function parseImported(text: string): { a: unknown; b?: unknown; ab?: Sha
           b: obj.b,
           ab: AB.includes(obj.ab as SharedState['ab']) ? (obj.ab as SharedState['ab']) : undefined,
           zoom: ZOOMS.includes(obj.zoom as ZoomLevel) ? (obj.zoom as ZoomLevel) : undefined,
+          micro: microOf(obj.micro),
+          heat: typeof obj.heat === 'boolean' ? obj.heat : undefined,
         };
       }
       if ('slots' in obj || 'model' in obj) return { a: obj };

@@ -79,10 +79,31 @@ function stepCam(nowMs: number) {
   }
 }
 
+/**
+ * Pixel shift of the projection centre so it sits mid-way between the open HUD panels. Null when no
+ * shift applies: split view (each canvas is its own half), phones, or when the panels leave < 200px.
+ */
+export function stageOffset(w: number, h: number, sidebarOpen: boolean, telemetryOpen: boolean, abMode: string): { dx: number; dy: number } | null {
+  if (abMode === 'split' || w < 760 || h <= 0) return null;
+  const leftW = sidebarOpen ? (w <= 1280 ? 292 : 320) : 0;
+  const rightW = telemetryOpen ? (w <= 1280 ? 316 : 360) : 0;
+  if (w - leftW - rightW < 200) return null;
+  const topH = 56;
+  const botH = 60;
+  const dx = (leftW - rightW) / 2;
+  const dy = (topH - botH) / 2;
+  return dx === 0 && dy === 0 ? null : { dx, dy };
+}
+
 /** OrbitControls + shared-pose sync for one canvas. */
 export function CameraRig({ side }: { side: Side }) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
+  const width = useThree((s) => s.size.width);
+  const height = useThree((s) => s.size.height);
+  const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const telemetryOpen = useStore((s) => s.telemetryOpen);
+  const abMode = useStore((s) => s.abMode);
 
   useEffect(() => {
     camera.fov = FOV;
@@ -90,6 +111,23 @@ export function CameraRig({ side }: { side: Side }) {
     camera.far = 1500;
     camera.updateProjectionMatrix();
   }, [camera]);
+
+  // Centre the projection on the stage left between the HUD panels (sidebar, telemetry drawer,
+  // top bar, timeline) instead of the full canvas, so framed visuals are not hidden behind them.
+  useEffect(() => {
+    const off = stageOffset(width, height, sidebarOpen, telemetryOpen, abMode);
+    if (off) camera.setViewOffset(width, height, -off.dx, -off.dy, width, height);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+  }, [camera, width, height, sidebarOpen, telemetryOpen, abMode]);
+
+  useEffect(
+    () => () => {
+      camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+    },
+    [camera],
+  );
 
   useFrame(() => {
     stepCam(performance.now());
@@ -133,6 +171,8 @@ export function CameraDirector() {
   const flyNonce = useStore((s) => s.flyNonce);
   const selectedSlot = useStore((s) => s.selectedSlot);
   const activeSide = useStore((s) => s.activeSide);
+  const microSlot = useStore((s) => s.microSlot);
+  const abMode = useStore((s) => s.abMode);
 
   useEffect(() => {
     const st = useStore.getState();
@@ -144,9 +184,8 @@ export function CameraDirector() {
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        const objs = allMounted('a')
-          .filter((e) => !e.ghost)
-          .map((e) => e.handle.object);
+        // Frame everything on stage: A, B's ghost overlay, and B's canvas when split.
+        const objs = [...allMounted('a').filter((e) => !e.ghost || abMode === 'ghost'), ...(abMode === 'split' ? allMounted('b').filter((e) => !e.ghost) : [])].map((e) => e.handle.object);
         if (objs.length === 0) return;
         const dir = new Vector3(pose.pos[0] - pose.target[0], pose.pos[1] - pose.target[1], pose.pos[2] - pose.target[2]);
         fitObjects(objs, zoom === 'micro' ? 1.15 : 1.05, dir);
@@ -156,12 +195,27 @@ export function CameraDirector() {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [zoom, flyNonce]);
+  }, [zoom, flyNonce, microSlot, abMode]);
 
   useEffect(() => {
     if (!selectedSlot) return;
-    const e = getMounted(activeSide, selectedSlot);
-    if (e) fitObjects([e.handle.object], 1.6);
+    const now = getMounted(activeSide, selectedSlot);
+    if (now) {
+      fitObjects([now.handle.object], 1.6);
+      return;
+    }
+    // A cross-zoom jump (focusSlot) mounts the slot's visual in this same commit: retry after it lands.
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const e = getMounted(activeSide, selectedSlot);
+        if (e) fitObjects([e.handle.object], 1.6);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [selectedSlot, activeSide]);
 
   return null;

@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Issue, NumberParamDef, SlotDef } from '@/core/types';
 import { UI_SLOT_ORDER } from '@/core/slots';
@@ -111,16 +111,23 @@ function MiniKpis() {
   );
 }
 
-function SlotBlock({ def }: { def: SlotDef }) {  const side = useStore((s) => s.activeSide);
+function SlotBlock({ def }: { def: SlotDef }) {
+  const side = useStore((s) => s.activeSide);
   const moduleId = useStore((s) => s.configs[s.activeSide].slots[def.id].moduleId);
   const selected = useStore((s) => s.selectedSlot === def.id);
   const select = useStore((s) => s.select);
+  const focusSlot = useStore((s) => s.focusSlot);
   const sim = useActiveSim();
   const mod = registry.get(moduleId);
+  const ref = useRef<HTMLDivElement>(null);
+  // A block picked in the 3D view scrolls into sight (its tier opens via Section.openWhen).
+  useEffect(() => {
+    if (selected) ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [selected]);
   return (
-    <div className={`lb-slot ${selected ? 'is-selected' : ''}`} style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
+    <div ref={ref} className={`lb-slot ${selected ? 'is-selected' : ''}`} style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
       <div className="lb-slot-head">
-        <button type="button" className="lb-slot-name" onClick={() => select(selected ? null : def.id)} title="Inspect in scene">
+        <button type="button" className="lb-slot-name" onClick={() => (selected ? select(null) : focusSlot(def.id))} title="Inspect in scene">
           {def.label}
         </button>
         <SeverityChip b={sim?.bottleneck.bySlot[def.id]} compact />
@@ -135,7 +142,7 @@ const ISSUE_ICON: Record<Issue['severity'], 'error' | 'warn' | 'info'> = { error
 
 function Issues() {
   const sim = useActiveSim();
-  const select = useStore((s) => s.select);
+  const focusSlot = useStore((s) => s.focusSlot);
   if (!sim) {
     return (
       <div className="lb-issues">
@@ -152,7 +159,7 @@ function Issues() {
   return (
     <div className="lb-issues">
       {issues.map((iss, i) => (
-        <button type="button" key={i} className={`lb-issue lb-issue--${iss.severity}`} onClick={() => iss.slot && select(iss.slot)} disabled={!iss.slot}>
+        <button type="button" key={i} className={`lb-issue lb-issue--${iss.severity}`} onClick={() => iss.slot && focusSlot(iss.slot)} disabled={!iss.slot}>
           <Icon name={ISSUE_ICON[iss.severity]} size={14} />
           <span>{iss.message}</span>
         </button>
@@ -192,6 +199,7 @@ export function Sidebar() {
   const pristine = useStore((s) => s.pristine[s.activeSide]);
   const resetPreset = useStore((s) => s.resetPreset);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
+  const selectedSlot = useStore((s) => s.selectedSlot);
   const [query, setQuery] = useState('');
   const q = norm(query.trim());
   const groups: { tier: number; label: string; slots: SlotDef[] }[] = [];
@@ -244,8 +252,9 @@ export function Sidebar() {
         {groups.map((g) => (
           <Section
             key={g.tier}
-            defaultOpen={false}
+            defaultOpen={g.tier === 4 || g.tier === 5}
             forceOpen={!!q}
+            openWhen={g.slots.some((d) => d.id === selectedSlot)}
             title={
               <Fragment>
                 <span className="lb-tier">{String(g.tier).padStart(2, '0')}</span>
