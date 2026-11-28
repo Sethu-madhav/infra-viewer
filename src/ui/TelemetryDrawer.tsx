@@ -189,7 +189,15 @@ function Body({ sim, peer, side }: { sim: SimulationResult; peer: SimulationResu
           <Tile label="Total cost" value={fmtUsd(sim.run.costUsd)} sub={`${fmtCount(sim.run.gpuHours)} GPU·h`} />
           <Tile label="Cluster $/hr" value={fmtUsd(sim.run.costPerHourUsd)} sub={`${fmtUsd(sim.context.cluster.pricePerHour)}/GPU·h`} />
           <Tile label="Power" value={`${sim.run.powerMW.toFixed(sim.run.powerMW < 10 ? 2 : 1)} MW`} sub={`${fmtCount(sim.run.energyMWh)} MWh`} />
-          <Tile label="Params" value={fmtCount(sim.params.total)} sub={`${fmtCount(sim.params.active)} active`} />
+          <Tile
+            label="Params"
+            value={fmtCount(sim.params.total)}
+            sub={
+              sim.params.effectiveActive && sim.params.effectiveActive > sim.params.active * 1.005
+                ? `${fmtCount(sim.params.active)} active · ${fmtCount(sim.params.effectiveActive)} eff`
+                : `${fmtCount(sim.params.active)} active`
+            }
+          />
           <Tile label="FLOPs / step" value={fmtCount(sim.flops.modelFlopsPerStep)} sub={`attn ${fmtPct(sim.flops.attentionFraction, 0)}`} />
         </div>
       </Section>

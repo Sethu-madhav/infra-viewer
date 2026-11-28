@@ -96,6 +96,22 @@ export interface ModelDims {
   nHeads: number;
   /** Per-head dimension (usually dModel / nHeads, but decoupled e.g. for MLA). */
   headDim: number;
+  /*
+   * Looped / recurrent-depth transformers (Huginn, Ouro, Inkling-2-Mini …): the layers
+   * [loopStart, loopEnd) form a core block that is run `loopPasses` times per token, so the
+   * network has `nLayers` unique (parameter-holding) layers but
+   * L_eff = nLayers + (loopPasses − 1)·(loopEnd − loopStart) unrolled logical layers.
+   */
+  /** 0-indexed first layer of the looped core block (default 0). */
+  loopStart?: number;
+  /** Exclusive end layer of the looped core block (default nLayers when looped). */
+  loopEnd?: number;
+  /** Passes through [loopStart, loopEnd); ≤ 1 (or omitted) means a plain non-looped stack. */
+  loopPasses?: number;
+  /** Loop passes backpropagated through (truncated BPTT); defaults to `loopPasses`. */
+  backpropPasses?: number;
+  /** True when every loop pass shares one KV cache slot; default false (separate KV per pass). */
+  shareLoopKv?: boolean;
 }
 
 export interface TrainingConfig {
@@ -233,6 +249,11 @@ export interface OptimizerPolicy {
   flopsPerParam: number;
   /** HBM bytes touched per parameter per optimizer step. */
   bytesPerParam: number;
+  /**
+   * Extra (BF16) data-parallel gather bytes per parameter before the optimizer step under ZeRO ≥ 1,
+   * e.g. distributed Muon gathering full matrices for Newton–Schulz. Default 0.
+   */
+  dpGatherBytesPerParam?: number;
 }
 
 export interface RecomputePolicy {
@@ -335,6 +356,26 @@ export interface MetricContribution {
    * cross-entropy loss: vocab × 4 B). Vocab-parallel → sharded by tp; lives on the last PP stage.
    */
   globalActivationBytesPerToken?: number;
+  /**
+   * Activation elements per token per layer that modern selective recompute drops and re-runs
+   * in backward (norm outputs, FFN nonlinearities, MLA up-projections). Subset of
+   * `activationElemsPerTokenPerLayer`; only used when recompute mode is 'selective'.
+   */
+  selectiveRecomputeElemsPerTokenPerLayer?: number;
+  /** Forward FLOPs per token per layer re-run in backward under modern selective recompute. */
+  selectiveRecomputeFlopsPerTokenPerLayer?: number;
+  /**
+   * Fraction (0..1) of layers using sliding-window / local attention when `attentionWindow > 0`
+   * (interleaved local/global stacks such as Gemma 3's 5:1). Defaults to 1 (every layer local).
+   */
+  attentionLocalFraction?: number;
+  /** Optional 0..1 multiplier on GEMM efficiency (fine-grained MoE grouped-GEMM overhead). Defaults to 1. */
+  groupedGemmEfficiency?: number;
+  /**
+   * LM-head weight count (V·d) for GEMM weight traffic on the last pipeline stage — distinct from
+   * `globalParams`, which may be 2·V·d when input embedding and head are untied.
+   */
+  lmHeadParams?: number;
 
   /* —— policy —— */
   cluster?: ClusterPolicy;
@@ -428,6 +469,10 @@ export interface SimulationResult {
     embedding: number;
     perLayer: number;
     activePerLayer: number;
+    /** Effective active params per token across unrolled loop passes (equals `active` when non-looped). */
+    effectiveActive?: number;
+    /** Unrolled logical layers L_eff (equals `nLayers` when non-looped). */
+    effectiveLayers?: number;
   };
   flops: {
     /** Forward FLOPs per token (active params + attention). */

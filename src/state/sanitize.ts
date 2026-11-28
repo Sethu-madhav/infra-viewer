@@ -30,6 +30,17 @@ export function sanitizeConfig(raw: unknown): { config: ArchConfig; warnings: st
     nHeads: num(m.nHeads, base.model.nHeads, 1, 1024),
     headDim: num(m.headDim, base.model.headDim, 8, 1024),
   };
+  // Looped / recurrent-depth fields are attached only for a real loop, so plain configs keep exactly
+  // the four base keys (no `undefined` properties) and round-trip unchanged.
+  if (typeof m.loopPasses === 'number' && Number.isFinite(m.loopPasses) && Math.round(m.loopPasses) > 1) {
+    const loopPasses = num(m.loopPasses, 2, 2, 64);
+    const loopStart = num(m.loopStart, 0, 0, model.nLayers);
+    model.loopStart = loopStart;
+    model.loopEnd = num(m.loopEnd, model.nLayers, loopStart, model.nLayers);
+    model.loopPasses = loopPasses;
+    if (typeof m.backpropPasses === 'number' && Number.isFinite(m.backpropPasses)) model.backpropPasses = num(m.backpropPasses, loopPasses, 1, loopPasses);
+    if (typeof m.shareLoopKv === 'boolean') model.shareLoopKv = m.shareLoopKv;
+  }
   const t = isObj(raw.training) ? raw.training : {};
   const training: TrainingConfig = {
     seqLen: num(t.seqLen, base.training.seqLen, 128, 4_194_304),

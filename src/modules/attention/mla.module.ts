@@ -55,11 +55,23 @@ export default defineModule({
     nopeHeadDim: { type: 'int', label: 'Content (NoPE) head dim', default: 128, min: 16, max: 512, step: 16 },
     vHeadDim: { type: 'int', label: 'Value head dim', default: 128, min: 16, max: 512, step: 16 },
   },
-  computeMetrics: (ctx, p) => ({
-    ...attentionMetrics(ctx, mlaShape(ctx, p)),
-    // The latent c_KV and k_R are shared by all heads → replicated, not sharded, across TP ranks.
-    kvTpReplicatedElemsPerTokenPerLayer: p.kvLoraRank + p.ropeHeadDim,
-  }),
+  computeMetrics: (ctx, p) => {
+    const h = ctx.model.nHeads;
+    const qk = p.nopeHeadDim + p.ropeHeadDim;
+    return {
+      ...attentionMetrics(ctx, mlaShape(ctx, p)),
+      // The latent c_KV and k_R are shared by all heads → replicated, not sharded, across TP ranks.
+      kvTpReplicatedElemsPerTokenPerLayer: p.kvLoraRank + p.ropeHeadDim,
+      /*
+       * Selective recompute (DeepSeek-V3 §3.2.3): keep only the compact latents c_KV / c_Q and re-run
+       * the up-projections in backward — drops the up-projected K_nope + V heads (and Q heads when
+       * the query is low-rank) at the cost of their forward GEMMs.
+       */
+      selectiveRecomputeElemsPerTokenPerLayer: h * (p.nopeHeadDim + p.vHeadDim) + (p.qLoraRank > 0 ? h * qk : 0),
+      selectiveRecomputeFlopsPerTokenPerLayer:
+        2 * (p.kvLoraRank * h * (p.nopeHeadDim + p.vHeadDim) + (p.qLoraRank > 0 ? p.qLoraRank * h * qk : 0)),
+    };
+  },
   compatibility: (ctx, p) => {
     const out: Issue[] = [];
     const pe = ctx.config.slots.posenc?.moduleId;
@@ -87,7 +99,10 @@ export default defineModule({
         `cache / token / layer = d_c + d_R = ${p.kvLoraRank + p.ropeHeadDim}   vs MHA 2·n_h·d_h = ${2 * h * ctx.model.headDim}`,
         'Inference: W_UK absorbed into W_Q and W_UV into W_O (attend directly in latent space)',
       ],
-      notes: ['Attention core runs with d_qk = nope + rope and d_v = v head dims (DeepSeek-V3: 192 / 128).'],
+      notes: [
+        'Attention core runs with d_qk = nope + rope and d_v = v head dims (DeepSeek-V3: 192 / 128).',
+        'Selective recompute keeps only c_KV / c_Q and re-runs the K/V (and Q) up-projections in backward (DeepSeek-V3 §3.2.3).',
+      ],
       stats: attentionStats(r),
       visualKey: mlaKey(p, ctx),
     };

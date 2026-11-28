@@ -33,6 +33,11 @@ export interface AttentionShape {
   /** Activation elements per token saved for backward (context-independent). */
   actElems: number;
   window?: number;
+  /**
+   * Fraction (0..1) of layers that use the sliding window when `window` is set; the rest attend to
+   * the full causal context (interleaved local/global stacks). Defaults to 1 (every layer local).
+   */
+  localFraction?: number;
 }
 
 /** Turn an attention shape into a `MetricContribution` (FLOPs, memory terms, eager vs fused). */
@@ -40,21 +45,25 @@ export function attentionMetrics(ctx: SimContext, a: AttentionShape): MetricCont
   const s = ctx.training.seqLen;
   const fused = ctx.kernel.fusedAttention;
   const scoresPerToken = a.nHeads * s; // eager materialises full rows even when masked
+  const windowed = !!a.window && a.window < s;
+  const localFrac = windowed ? Math.min(1, Math.max(0, a.localFraction ?? 1)) : 1;
+  // Interleaved local/global: layer-weighted mean of the windowed and full causal contexts.
+  const meanCtx = windowed ? localFrac * causalMeanContext(s, a.window) + (1 - localFrac) * causalMeanContext(s) : causalMeanContext(s);
   return {
     paramsPerLayer: a.params,
     activeParamsPerLayer: a.params,
     matmulFlopsPerTokenPerLayer: 2 * a.matmulParams,
-    attnFlopsPerTokenPerLayer: 2 * a.nHeads * (a.qkHeadDim + a.vHeadDim) * causalMeanContext(s, a.window),
+    attnFlopsPerTokenPerLayer: 2 * a.nHeads * (a.qkHeadDim + a.vHeadDim) * meanCtx,
     kvCacheElemsPerTokenPerLayer: a.kvElems,
     activationElemsPerTokenPerLayer: a.actElems,
     quadraticActivationElemsPerTokenPerLayer: fused ? 0 : EAGER_QUADRATIC_ELEMS_PER_SCORE * scoresPerToken,
     extraHbmBytesPerTokenPerLayer: fused ? 0 : EAGER_BYTES_PER_SCORE * scoresPerToken,
-    ...(a.window && a.window < s ? { attentionWindow: a.window } : {}),
+    ...(windowed ? { attentionWindow: a.window, attentionLocalFraction: localFrac } : {}),
   };
 }
 
 /** Standard GQA-family projection shape: Q (n_h), K/V (n_kv), O. */
-export function groupedShape(ctx: SimContext, kvHeads: number, bias: boolean, window?: number): AttentionShape {
+export function groupedShape(ctx: SimContext, kvHeads: number, bias: boolean, window?: number, localFraction?: number): AttentionShape {
   const { dModel: d, nHeads: h, headDim: hd } = ctx.model;
   const kv = Math.max(1, Math.min(kvHeads, h));
   const matmulParams = d * h * hd + 2 * d * kv * hd + h * hd * d;
@@ -69,6 +78,7 @@ export function groupedShape(ctx: SimContext, kvHeads: number, bias: boolean, wi
     // QKV input + Q + K + V + attention output (input to O-proj)
     actElems: d + h * hd + 2 * kv * hd + h * hd,
     window,
+    localFraction,
   };
 }
 

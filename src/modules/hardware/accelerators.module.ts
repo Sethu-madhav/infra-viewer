@@ -53,7 +53,7 @@ function iciNotes(spec: AcceleratorSpec): string[] {
   const axis = agg / dims;
   return [
     `ICI: ${axis / 2} GB/s per link · ${axis} GB/s per torus axis (2 neighbour links) · ${agg} GB/s chip aggregate over ${dims * 2} links (${dims}D torus; ${spec.scaleUpBandwidthGBs} GB/s bidirectional as marketed).`,
-    `A 1-D collective (one mesh axis) gets one torus axis (${axis} GB/s); only groups larger than one axis stripe over several. Beyond the ${spec.scaleUpDomain.toLocaleString()}-chip pod, traffic crosses DCN (≈ 12.5–25 GB/s per chip, 5–10 µs).`,
+    `A 1-D collective (one mesh axis) gets one torus axis (${axis} GB/s); only groups larger than one axis stripe over several. Beyond the ${spec.scaleUpDomain.toLocaleString()}-chip pod, traffic crosses DCN (≈ 6.25–12.5 GB/s per chip, 8–10 µs).`,
   ];
 }
 

@@ -24,17 +24,24 @@ export interface NormParams {
 /**
  * Norm accounting. `paramsPerVector` = 1 (RMSNorm gain γ) or 2 (LayerNorm γ, β).
  * Each norm saves its input (d elements per token) for backward (Korthikanti: 2·s·b·h bytes per LN).
+ * Norms are cheap elementwise ops that modern selective recompute drops and re-runs in backward
+ * (Megatron `--recompute-modules=layernorm`; DeepSeek-V3 §3.2.3), so their outputs are marked selective.
+ * `extraScalarsPerNorm` adds per-site scalar parameters (DyT's learnable α).
  */
-export function normMetrics(ctx: SimContext, p: NormParams, paramsPerVector: number): MetricContribution {
+export function normMetrics(ctx: SimContext, p: NormParams, paramsPerVector: number, extraScalarsPerNorm = 0): MetricContribution {
   const { dModel: d, headDim, nHeads } = ctx.model;
   const norms = p.placement === 'sandwich' ? 4 : 2;
-  const qk = p.qkNorm ? 2 * headDim * paramsPerVector : 0;
-  const perLayer = norms * d * paramsPerVector + qk;
+  const qkSites = p.qkNorm ? 2 : 0;
+  const qk = qkSites * (headDim * paramsPerVector + extraScalarsPerNorm);
+  const perLayer = norms * (d * paramsPerVector + extraScalarsPerNorm) + qk;
+  const finalNorm = p.placement === 'post' ? 0 : d * paramsPerVector + extraScalarsPerNorm;
+  const elems = norms * d + (p.qkNorm ? 2 * nHeads * headDim : 0);
   return {
     paramsPerLayer: perLayer,
     activeParamsPerLayer: perLayer,
-    globalParams: p.placement === 'post' ? 0 : d * paramsPerVector,
-    activationElemsPerTokenPerLayer: norms * d + (p.qkNorm ? 2 * nHeads * headDim : 0),
+    globalParams: finalNorm,
+    activationElemsPerTokenPerLayer: elems,
+    selectiveRecomputeElemsPerTokenPerLayer: elems,
   };
 }
 

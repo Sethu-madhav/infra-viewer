@@ -15,12 +15,23 @@ describe('MoE capacity factor', () => {
 });
 
 describe('activation recomputation', () => {
-  it('selective recompute with a fused (Flash) kernel re-runs nothing: HFU equals MFU', () => {
-    let cfg = presetConfig('llama3-70b');
-    cfg = swap(cfg, 'kernel', 'flash-attention');
-    cfg = swap(cfg, 'recompute', 'recompute-selective');
-    const r = simulate(cfg);
-    expect(r.flops.hardwareFlopsPerStep / r.flops.modelFlopsPerStep).toBeCloseTo(1, 9);
+  it('fused (Flash) attention recomputes S = QKᵀ in backward, yet selective recompute still saves activation memory', () => {
+    const flash = swap(presetConfig('llama3-70b'), 'kernel', 'flash-attention');
+    const none = simulate(swap(flash, 'recompute', 'recompute-none'));
+    const sel = simulate(swap(flash, 'recompute', 'recompute-selective'));
+    // (a) FA2/3/4 backward re-runs QKᵀ on-chip: +0.5 × attention forward per layer, even with no checkpointing.
+    const c = none.context;
+    const attnPL = none.contributions.attention.attnFlopsPerTokenPerLayer ?? 0;
+    const fusedRecompute = 0.5 * c.model.nLayers * attnPL * c.derived.tokensPerStep;
+    expect(fusedRecompute).toBeGreaterThan(0);
+    expect((none.flops.hardwareFlopsPerStep - none.flops.modelFlopsPerStep) / fusedRecompute).toBeCloseTo(1, 9);
+    expect(none.throughput.hfu).toBeGreaterThan(none.throughput.mfu);
+    // (b) Selective drops norm outputs + SwiGLU nonlinearities (not just the eager attention core), so it still
+    //     stores far fewer activations than none with FlashAttention, for a few % of extra hardware FLOPs.
+    expect(sel.memory.activations).toBeLessThan(0.75 * none.memory.activations);
+    expect(sel.flops.hardwareFlopsPerStep).toBeGreaterThanOrEqual(none.flops.hardwareFlopsPerStep);
+    expect(sel.flops.hardwareFlopsPerStep / none.flops.hardwareFlopsPerStep).toBeLessThan(1.05);
+    expect(sel.flops.modelFlopsPerStep).toBe(none.flops.modelFlopsPerStep);
   });
 
   it('selective recompute with an eager kernel re-runs the attention core only', () => {
@@ -71,7 +82,7 @@ describe('TPU interconnect', () => {
     expect(inPod.comm.dp.link).toBe('scale-up');
     expect(multiSlice.comm.dp.link).toBe('scale-out');
     const perByte = (r: ReturnType<typeof tpu>) => r.comm.dp.timeS / r.comm.dp.bytesPerStep;
-    // ICI ≥ 200 GB/s per axis vs DCN ~25 GB/s per chip.
+    // ICI ≥ 200 GB/s per axis vs DCN 12.5 GB/s per chip (v6e / v7 100 Gbps egress).
     expect(perByte(multiSlice) / perByte(inPod)).toBeGreaterThan(4);
   });
 });

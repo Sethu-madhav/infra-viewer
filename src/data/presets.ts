@@ -37,7 +37,7 @@ export function cloneConfig(config: ArchConfig): ArchConfig {
 
 const preset = (id: string, name: string, description: string, config: ArchConfig, abPartner?: string): Preset => ({ id, name, description, config, ...(abPartner ? { abPartner } : {}) });
 
-/* Shared dims for the A/B showcase pair (a ~30B-active-class model at 8K context). */
+/* Shared dims for the A/B showcase pair at 8K context: ~17B dense (Classic) / ~13–14B-active MoE (Frontier) class. */
 const SHOWCASE_MODEL: ModelDims = { nLayers: 48, dModel: 5120, nHeads: 40, headDim: 128 };
 const SHOWCASE_TRAINING: TrainingConfig = { seqLen: 8192, globalBatchSeqs: 1024, microBatchSeqs: 1, totalTokens: 5e12 };
 
@@ -69,7 +69,7 @@ export const PRESETS: Preset[] = [
   preset(
     'llama3-405b',
     'Llama-3.1 405B',
-    '126-layer dense GQA model on 16,384 H100s with TP8 × PP16 × DP128 at 8K context, BF16 — the setup reported at 38–43% MFU (arXiv:2407.21783 §3.3). The paper balances 126 layers over PP=16 as 14 stages × 8 layers + 2 stages × 7 (first and last stages hold one layer fewer to offset the embedding and loss). 40% of layers checkpointed to fit 80 GB.',
+    '126-layer dense GQA model on 16,384 H100s with TP8 × PP16 × DP128 at 8K context, BF16 — the setup reported at 38–43% MFU (arXiv:2407.21783 §3.3). The paper balances 126 layers over PP=16 as 14 stages × 8 layers + 2 stages × 7 (first and last stages hold one layer fewer to offset the embedding and loss). 50% of layers checkpointed to fit 80 GB with SwiGLU activations (input + gate + up + act + product).',
     makeConfig(
       'Llama-3.1 405B',
       { nLayers: 126, dModel: 16384, nHeads: 128, headDim: 128 },
@@ -79,7 +79,7 @@ export const PRESETS: Preset[] = [
         fabric: 'ib-ndr',
         precision: 'bf16',
         optimizer: 'adamw',
-        recompute: ['recompute-full', { checkpointedPct: 40 }],
+        recompute: ['recompute-full', { checkpointedPct: 50 }],
         kernel: 'flash-attention',
         parallelism: ['zero1', { tp: 8, pp: 16, virtualStages: 4 }],
         embedding: ['embedding', { vocabSize: 128256, tied: false }],
@@ -93,7 +93,7 @@ export const PRESETS: Preset[] = [
   preset(
     'deepseek-v3',
     'DeepSeek-V3 671B',
-    'MLA + 256-expert MoE (37B active), FP8 training on 2,048 H800s with PP16 (DualPipe) × EP64, 14.8T tokens, 2.664M GPU-hours pretraining (arXiv:2412.19437). 671B excludes the 14B multi-token-prediction module (685B released). 15,360 × 4,096 = 62.9M (60 Mi) tokens is the peak batch, reached after ramping from 3,072 sequences over the first 469B tokens. DeepSeek’s targeted recompute of RMSNorm / MLA up-projections / SwiGLU is approximated as partial layer checkpointing.',
+    'MLA + 256-expert MoE (37B active), FP8 training on 2,048 H800s with PP16 (DualPipe) × EP64, 14.8T tokens, 2.664M GPU-hours pretraining (arXiv:2412.19437). 671B excludes the 14B multi-token-prediction module (685B released). 15,360 × 4,096 = 62.9M (60 Mi) tokens is the peak batch, reached after ramping from 3,072 sequences over the first 469B tokens. FP8 block-wise GEMMs with FP32 weight-gradient accumulation (§3.3). DeepSeek’s targeted recompute of RMSNorm / MLA up-projections / SwiGLU (§3.2.3, the Selective module) needs ~88 GiB per H800 here once DualPipe doubles the FP32 gradients under ZeRO-1, so it is approximated as 70% layer checkpointing (~69 GiB).',
     makeConfig(
       'DeepSeek-V3 671B',
       { nLayers: 61, dModel: 7168, nHeads: 128, headDim: 128 },
@@ -101,9 +101,9 @@ export const PRESETS: Preset[] = [
       {
         hardware: ['h800', { gpuCount: 2048, pricePerHour: 2 }],
         fabric: 'ib-ndr',
-        precision: ['fp8', { recipe: 'blockwise', fp8Activations: true }],
+        precision: ['fp8', { recipe: 'blockwise', fp8Activations: true, fp32Grads: true }],
         optimizer: ['adamw', { stateDtype: 'bf16' }],
-        recompute: ['recompute-full', { checkpointedPct: 50 }],
+        recompute: ['recompute-full', { checkpointedPct: 70 }],
         kernel: 'flash-attention',
         parallelism: ['zero1', { tp: 1, pp: 16, ep: 64, virtualStages: 1, schedule: 'dualpipe' }],
         embedding: ['embedding', { vocabSize: 129280, tied: false }],
