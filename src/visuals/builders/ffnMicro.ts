@@ -4,17 +4,12 @@ import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { FnCurve } from '../lib/geo';
-import { num } from '../lib/params';
+import { bool, clamp, num } from '../lib/params';
 import { hash01, pickK } from '../lib/rng';
 import { CLAY } from '../theme';
 import { CLAY_IDLE, ballGeo, clayMesh, instanceClay, plinth, roundedBoxGeo, wrap01 } from '../lib/clay';
 
-type Act = 'silu' | 'gelu' | 'relu';
-const ACT: Record<Act, (x: number) => number> = {
-  silu: (x) => x / (1 + Math.exp(-x)),
-  gelu: (x) => 0.5 * x * (1 + Math.tanh(0.7978845608 * (x + 0.044715 * x * x * x))),
-  relu: (x) => Math.max(0, x),
-};
+import { ACT, type Act } from './ffn';
 
 const SHELF_W = 10.4;
 
@@ -57,15 +52,20 @@ function setBars(r: BarRow, vals: Float32Array, scale: number, dim: (v: number) 
 }
 
 /**
- * Gated FFN micro (SwiGLU / GeGLU) or ReLU MLP: x → Up (and Gate) → act(Gate) ⊙ Up → Down, each
- * vector a shelf of clay bars, re-sampled every step. Cream balls ride from Up/Gate to the product
- * (the elementwise ⊙), and the activation curve stands at the side as a clay tube on a little
- * board with a ball riding it. ReLU's clipped negatives sit flat as bone stubs.
+ * FFN micro: x → Up (and Gate) → act ⊙ Up → Down, each vector a shelf of clay bars, re-sampled every
+ * step. The hidden shelves widen with d_ff / d_model. Gated (SwiGLU / GeGLU): Up stands in front and
+ * Gate behind, and a cream ball per unit rises from each, converging onto its product bar (the
+ * elementwise ⊙). Ungated (plain MLP): one Up shelf whose balls rise into act(Up); ReLU's clipped
+ * negatives sit flat as bone stubs, and with biases on thin gold bias bars line the Up and Down
+ * shelves. The activation curve stands at the side as a clay tube on a little board with a ball riding it.
  */
-export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildContext, act: Act): VisualHandle {
-  const kit = createKit(theme, ctx, `${act}-micro`);
-  const gated = act !== 'relu';
-  const D = 10, F = 16;
+export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildContext, act: Act, gated: boolean): VisualHandle {
+  const kit = createKit(theme, ctx, `${act}-${gated ? 'glu' : 'mlp'}-micro`);
+  const dModel = Math.max(64, ctx.config.model.dModel || 4096);
+  const ffnDim = num(params, 'ffnDim', dModel * (gated ? 2.67 : 4), 16, 1e6);
+  const D = kit.low ? 8 : 10;
+  const F = clamp(Math.round(D * (ffnDim / dModel) * 0.55), 6, kit.low ? 16 : 24);
+  const bias = !gated && bool(params, 'bias', true);
   const gateColor = act === 'silu' ? theme.accent.gold : act === 'gelu' ? theme.accent.teal : CLAY.navy;
   const FLOOR = -5.0, TOP = FLOOR + 0.4;
   const base = plinth(kit, 14.2, 0.4, 2.2, FLOOR, CLAY.bone, 0.16, 'micro-plinth');
@@ -83,8 +83,21 @@ export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildCon
   setTRS(posts, 1, SHELF_W / 2 + 0.15, TOP + postH / 2, 0);
   commit(posts);
   kit.root.add(posts);
+  if (bias) {
+    // b₁ along the Up shelf and b₂ along the Down shelf: thin gold strips on the shelves' front edge.
+    const biasBars = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.3), clayMat(kit, theme.accent.gold, { roughness: 0.7 }), F + D, 'ffn-bias');
+    [upRow, downRow].forEach((r, k) => {
+      for (let i = 0; i < r.n; i++) {
+        const h = 0.04 + 0.12 * hash01(k + 17, i);
+        setTRS(biasBars, k * F + i, r.x0 + i * r.dx, r.y + 0.05 + h / 2, r.z + 0.24, 0, 0, 0, r.dx * 0.6, h, 0.06);
+      }
+    });
+    commit(biasBars);
+    kit.root.add(biasBars);
+  }
   const xv = new Float32Array(D), uv = new Float32Array(F), gv = new Float32Array(F), pv = new Float32Array(F), dv = new Float32Array(D);
   const f = ACT[act];
+  const clip = act === 'relu';
   const resample = (seed: number) => {
     for (let i = 0; i < D; i++) xv[i] = (hash01(seed, i) - 0.5) * 2;
     for (let i = 0; i < F; i++) {
@@ -95,17 +108,19 @@ export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildCon
     for (let i = 0; i < D; i++) {
       let s = 0;
       for (let j = 0; j < F; j++) s += pv[j] * (hash01(i, j) - 0.5);
-      dv[i] = s * 0.6;
+      dv[i] = s * 0.6 * Math.sqrt(16 / F);
     }
     setBars(xRow, xv, 0.7);
-    setBars(upRow, uv, 0.7, gated ? undefined : (v) => v < 0);
+    setBars(upRow, uv, 0.7);
     if (gateRow) setBars(gateRow, gv, 0.35);
-    setBars(prodRow, pv, 0.7);
+    // ReLU zeroes every non-positive pre-activation: those product bars sit flat as bone stubs.
+    setBars(prodRow, pv, 0.7, clip && !gated ? (v) => v <= 0 : undefined);
     setBars(downRow, dv, 0.9);
   };
   resample(0);
-  // ⊙ tokens: one cream ball per hidden unit rides from the Up/Gate shelf to the product shelf.
-  const balls = instanced(kit, ballGeo(kit, 0.09), clayMat(kit, CLAY.cream, { roughness: 0.6 }), F, 'product-balls');
+  // ⊙ tokens: one cream ball per hidden unit (two when gated: one from Up, one from Gate).
+  const NB = gated ? 2 * F : F;
+  const balls = instanced(kit, ballGeo(kit, 0.09), clayMat(kit, CLAY.cream, { roughness: 0.6 }), NB, 'product-balls');
   kit.root.add(balls);
   // Activation plot: the curve as a clay tube on a small standing board.
   const PX = 6.6, PY = 0.4;
@@ -126,6 +141,7 @@ export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildCon
   kit.root.add(axis);
   const dot = clayMesh(kit, ballGeo(kit, 0.1), CLAY.cream, { roughness: 0.6 }, 'act-ball');
   kit.root.add(dot);
+  const Y0 = -1.35, Y1 = prodRow.y;
   let last = -1;
   return finishKit(kit, {
     radius: 6.5,
@@ -139,10 +155,15 @@ export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildCon
       for (let i = 0; i < F; i++) {
         const t = wrap01(u + hash01(i, 5) * 0.35);
         const x = upRow.x0 + i * upRow.dx;
-        setTRS(balls, i, x, -1.35 + t * 2.5, (gated ? 0 : 0.45) + Math.sin(t * Math.PI) * 0.35);
+        const y = Y0 + t * (Y1 - Y0);
+        if (gated) {
+          // Up (front) and Gate (back) balls converge in z as they rise and meet on the product bar.
+          setTRS(balls, i, x, y, 0.6 * (1 - t));
+          setTRS(balls, F + i, x, y, -0.6 * (1 - t));
+        } else setTRS(balls, i, x, y, 0.45 * Math.sin(t * Math.PI) + 0.3 * (1 - t));
       }
       commit(balls);
-      const x = -4 + 8 * wrap01(a.t * 0.2);
+      const x = -4 + 8 * wrap01(a.flow * 0.25);
       plotPoint(x, dot.position);
       dot.position.y += 0.1;
     },
@@ -150,17 +171,25 @@ export function buildFfnMicro(_params: Params, theme: Theme, ctx: VisualBuildCon
 }
 
 /**
- * MoE micro: the token × expert routing matrix as a standing pegboard (the top-k cells per token pop
- * forward in gold), cream token balls down the left, and per-expert load as stacked cubes on a
- * shelf above with a navy capacity bar; cubes over capacity turn coral (those tokens are dropped).
+ * MoE micro: the token × expert routing matrix as a standing pegboard, cream token balls down the
+ * left, and per-expert load as stacked cubes on a shelf above with a navy capacity bar. Expert
+ * popularity is Zipf-skewed (a few hot experts, a long tail), so with a tight capacity factor the
+ * hot experts' stacks cross the bar: those cubes turn coral and so do their matrix cells (the token
+ * is dropped). Each token's top-k cells pop forward in gold, deeper for larger gate weights. Shared
+ * experts are coral columns on the right, past a gap, where every token's cell pops forward.
+ * When E is larger than the board (24 columns), top-k scales with it.
  */
 export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'moe-micro');
-  const E = Math.max(2, Math.min(Math.round(num(params, 'numExperts', 64, 1, 4096)), 24));
-  const K = Math.max(1, Math.min(Math.round(num(params, 'topK', 8, 1, 64)), E));
+  const Etrue = Math.max(2, Math.round(num(params, 'numExperts', 64, 1, 4096)));
+  const Ktrue = Math.max(1, Math.min(Math.round(num(params, 'topK', 8, 1, 64)), Etrue));
+  const E = Math.min(Etrue, 24);
+  const K = Etrue > E ? Math.max(1, Math.round((Ktrue * E) / Etrue)) : Math.min(Ktrue, E);
+  const S = Math.max(0, Math.min(Math.round(num(params, 'numShared', 1, 0, 16)), 4));
   const cap = num(params, 'capacityFactor', 1.25, 0.1, 8);
   const T = 12;
-  const cw = 8.4 / E, ch = 0.36;
+  const SGAP = S > 0 ? 0.8 : 0;
+  const cw = 8.4 / (E + S + SGAP), ch = 0.36;
   const x0 = -4.2 + cw / 2, yTop = 1.6;
   const boardH = T * ch + 0.5;
   const board = clayMesh(kit, roundedBoxGeo(kit, 9.6, boardH, 0.3, 0.12), CLAY.boneLight, { roughness: 0.85 }, 'routing-board');
@@ -169,6 +198,12 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   kit.root.add(board, plinthAt(kit, -0.3, board.position.y - boardH / 2));
   const cells = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.2), instanceClay(kit, { roughness: 0.72 }), T * E, 'routing-matrix');
   kit.root.add(cells);
+  let sharedCols: InstancedMesh | null = null;
+  if (S > 0) {
+    sharedCols = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.2), clayMat(kit, theme.slot.ffn, { roughness: 0.72 }), T * S, 'shared-columns');
+    kit.root.add(sharedCols);
+  }
+  const sharedX = (j: number) => x0 + (E + SGAP + j) * cw;
   const toks = instanced(kit, ballGeo(kit, 0.13), clayMat(kit, CLAY.cream, { roughness: 0.6 }), T, 'tokens');
   for (let t = 0; t < T; t++) setTRS(toks, t, -4.75, yTop - t * ch, 0.05);
   commit(toks);
@@ -185,8 +220,15 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   capLine.position.set(0, Math.min(5.6, SHELF + capacity * PITCH), 0.32);
   kit.root.add(capLine);
   const idle = new Color(CLAY_IDLE), hot = new Color(theme.accent.gold), load = new Color(theme.accent.teal), over = new Color(theme.accent.coral);
+  // Zipf popularity: expert of rank r has weight 1 / (r + 1); ranks are a fixed shuffle so the hot
+  // experts are spread across the board.
+  const logW = new Float32Array(E);
+  const rankScratch = new Int32Array(E), rank = new Int32Array(E);
+  pickK(E, E, 0x51f, rankScratch, rank);
+  for (let r = 0; r < E; r++) logW[rank[r]] = -Math.log(r + 1);
   const counts = new Float32Array(E);
-  const scratch = new Int32Array(E), picked = new Int32Array(K);
+  const key = new Float32Array(E), w = new Float32Array(K);
+  const picked = new Int32Array(K);
   let last = -1;
   const route = (seed: number) => {
     counts.fill(0);
@@ -196,12 +238,24 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
         setColor(cells, t * E + e, idle);
       }
     for (let t = 0; t < T; t++) {
-      const n = pickK(E, K, seed * 131 + t, scratch, picked);
-      for (let i = 0; i < n; i++) {
+      // Weighted top-k without replacement (Gumbel race): key = log w + Gumbel noise.
+      for (let e = 0; e < E; e++) key[e] = logW[e] - Math.log(-Math.log(Math.min(0.999999, Math.max(1e-6, hash01(seed * 131 + t, e)))));
+      let wMax = 0;
+      for (let i = 0; i < K; i++) {
+        let best = -1;
+        for (let e = 0; e < E; e++) if (best < 0 || key[e] > key[best]) best = e;
+        picked[i] = best;
+        w[i] = Math.exp(key[best] * 0.5);
+        wMax = Math.max(wMax, w[i]);
+        key[best] = -Infinity;
+      }
+      for (let i = 0; i < K; i++) {
         const e = picked[i];
-        setTRS(cells, t * E + e, x0 + e * cw, yTop - t * ch, 0.14, 0, 0, 0, cw * 0.78, ch * 0.76, 0.3);
-        setColor(cells, t * E + e, hot);
         counts[e]++;
+        // Gate weight sets how far the cell pops out; overflow past capacity tints it coral (dropped).
+        const depth = 0.18 + 0.16 * (w[i] / wMax);
+        setTRS(cells, t * E + e, x0 + e * cw, yTop - t * ch, depth / 2 - 0.01, 0, 0, 0, cw * 0.78, ch * 0.76, depth);
+        setColor(cells, t * E + e, counts[e] > capacity ? over : hot);
       }
     }
     commit(cells, true);
@@ -216,6 +270,14 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
     commit(loadCubes, true);
   };
   route(1);
+  const placeShared = (pop: number) => {
+    if (!sharedCols) return;
+    const d = 0.26 + 0.08 * pop;
+    for (let t = 0; t < T; t++)
+      for (let j = 0; j < S; j++) setTRS(sharedCols, t * S + j, sharedX(j), yTop - t * ch, d / 2 - 0.01, 0, 0, 0, cw * 0.78, ch * 0.76, d);
+    commit(sharedCols);
+  };
+  placeShared(0);
   return finishKit(kit, {
     radius: 6,
     update(a) {
@@ -228,6 +290,7 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
       const fwd = a.phase === 'forward' ? 1 : 0.2;
       for (let t = 0; t < T; t++) setTRS(toks, t, -4.75 + 0.12 * fwd * Math.max(0, Math.sin(a.t * 3 - t * 0.5)), yTop - t * ch, 0.05);
       commit(toks);
+      placeShared(fwd * Math.max(0, Math.sin(a.t * 3)));
     },
   });
 }

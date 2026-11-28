@@ -1,6 +1,6 @@
 import { defineModule } from '@/core/defineModule';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
-import { createVisual } from './layernorm.visual';
+import { createMicroVisual, createVisual } from './layernorm.visual';
 
 /** LayerNorm: (x − μ)/σ · γ + β (GPT-2/3, BERT). */
 export default defineModule({
@@ -21,4 +21,5 @@ export default defineModule({
   compatibility: (ctx, p) => normIssues(ctx, p),
   inspect: (p, ctx, r) => normInspect('LayerNorm', 'y = (x − μ) / √(σ² + ε) · γ + β', p, ctx, r),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
+  createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),
 });

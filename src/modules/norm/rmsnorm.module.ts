@@ -1,6 +1,6 @@
 import { defineModule } from '@/core/defineModule';
 import { NORM_SCHEMA, normInspect, normIssues, normMetrics } from '../_shared/norm';
-import { createVisual } from './rmsnorm.visual';
+import { createMicroVisual, createVisual } from './rmsnorm.visual';
 
 /** RMSNorm: x / RMS(x) · γ — no mean subtraction, no bias (Llama, DeepSeek). */
 export default defineModule({
@@ -21,4 +21,5 @@ export default defineModule({
   compatibility: (ctx, p) => normIssues(ctx, p),
   inspect: (p, ctx, r) => normInspect('RMSNorm', 'y = x / √(mean(x²) + ε) · γ', p, ctx, r),
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
+  createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),
 });

@@ -1,7 +1,7 @@
 import { defineModule } from '@/core/defineModule';
 import type { ExtendedContribution } from '@/engine/extensions';
 import { fmtBytes, fmtCount, fmtPct } from '@/engine/format';
-import { createVisual } from './embedding.visual';
+import { createMicroVisual, createVisual } from './embedding.visual';
 
 /**
  * Token embedding E ∈ ℝ^{V×d} and LM head W_out ∈ ℝ^{d×V} (shared when tied).
@@ -62,4 +62,5 @@ export default defineModule({
     };
   },
   createGeometry: (p, theme, ctx) => createVisual(p, theme, ctx),
+  createMicroGeometry: (p, theme, ctx) => createMicroVisual(p, theme, ctx),
 });

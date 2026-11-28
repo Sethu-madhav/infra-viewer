@@ -1,13 +1,15 @@
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { buildReluMlp } from '@/visuals/builders/ffn';
 import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
+import { str } from '@/visuals/lib/params';
 
-/** ReLU MLP: up / down prism pair joined by a glowing hinge. */
+/** Plain MLP: one wide coral slab stack topped by the ReLU kink or the GELU curve; a gold bias collar when `bias`. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildReluMlp(params, theme, ctx);
 }
 
-/** Micro: Up → ReLU (negatives clipped) → Down. */
+/** Micro: Up → ReLU (negatives clipped) or GELU → Down, with gold bias bars when `bias`. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return buildFfnMicro(params, theme, ctx, 'relu');
+  const act = str(params, 'activation', 'relu') === 'gelu' ? 'gelu' : 'relu';
+  return buildFfnMicro(params, theme, ctx, act, false);
 }

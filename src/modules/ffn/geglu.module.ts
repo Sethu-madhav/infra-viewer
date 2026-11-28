@@ -21,10 +21,11 @@ export default defineModule({
   compatibility: (ctx, p) => denseFfnIssues(ctx, p.ffnDim),
   inspect: (p, ctx, r) => {
     const d = ctx.model.dModel;
+    const tp = ctx.parallel.tp;
     return {
       tensorIO: [
-        { label: 'Gate & up', shape: `[B, L, ${d}] → 2 × [B, L, ${p.ffnDim}]` },
-        { label: 'Down', shape: `[B, L, ${p.ffnDim}] → [B, L, ${d}]` },
+        { label: 'Gate & up', shape: `[B, L, ${d}] → 2 × [B, L, ${p.ffnDim / tp}]${tp > 1 ? ` (TP ${tp})` : ''}` },
+        { label: 'Down', shape: `[B, L, ${p.ffnDim / tp}] → [B, L, ${d}]` },
       ],
       equations: ['FFN(x) = (GELU(x·W_g) ⊙ x·W_u)·W_d', 'GELU(z) ≈ ½z(1 + tanh(√(2/π)(z + 0.044715z³)))'],
       notes: ['Used by Gemma; GELU costs a few more elementwise FLOPs than SiLU (negligible vs the GEMMs).'],

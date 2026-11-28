@@ -10,8 +10,8 @@ import { decodeShared, encodeSharedCompact, type SharedState } from './url';
 
 export type Side = 'a' | 'b';
 export type AbMode = 'off' | 'split' | 'ghost';
-export type MicroSlot = 'attention' | 'posenc' | 'kernel' | 'ffn';
-export const MICRO_SLOTS: readonly MicroSlot[] = ['attention', 'posenc', 'kernel', 'ffn'];
+export type MicroSlot = 'embedding' | 'posenc' | 'norm' | 'attention' | 'kernel' | 'ffn';
+export const MICRO_SLOTS: readonly MicroSlot[] = ['embedding', 'posenc', 'norm', 'attention', 'kernel', 'ffn'];
 export const ZOOM_LEVELS: readonly ZoomLevel[] = ['cluster', 'stack', 'layer', 'micro'];
 /** Speed choices as shown in the HUD; 1× is the base pace. */
 export const SPEEDS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2, 4, 8, 16];
