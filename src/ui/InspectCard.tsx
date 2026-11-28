@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { InspectInfo, SlotId } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
@@ -19,6 +20,8 @@ export function InspectCard({ slot }: { slot: SlotId }) {
     st.setMicroSlot(microSlot!);
     st.setZoom('micro');
   };
+  // Once the body scrolls under the pinned header, a hairline closes the header off.
+  const [scrolled, setScrolled] = useState(false);
   const sim = useSim();
   const mod = registry.get(sel.moduleId);
   const def = SLOTS.find((s) => s.id === slot)!;
@@ -36,13 +39,14 @@ export function InspectCard({ slot }: { slot: SlotId }) {
 
   return (
     <div
-      className="lb-glass lb-inspect"
+      className={`lb-glass lb-inspect${scrolled ? ' is-scrolled' : ''}`}
       style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}
       onPointerDown={stop}
       onPointerUp={stop}
       onClick={stop}
       onWheel={stop}
       onDoubleClick={stop}
+      onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
     >
       <header className="lb-inspect-head">
         <div>

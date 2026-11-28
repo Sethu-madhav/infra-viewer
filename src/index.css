@@ -2137,6 +2137,11 @@ button:disabled {
   margin: -16px -18px 0;
   padding: 16px 18px 10px;
   background: var(--surface-2);
+  border-bottom: 1px solid transparent;
+  transition: border-color var(--m-out) var(--ease);
+}
+.lb-inspect.is-scrolled > .lb-inspect-head {
+  border-bottom-color: var(--line);
 }
 /* Adjustable controls lead the card, closed off from the reading below by a hairline. */
 .lb-inspect-controls {
