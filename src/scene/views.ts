@@ -105,11 +105,13 @@ export function slotDepsKey(slot: SlotId, config: ArchConfig): string {
     case 'precision':
       return JSON.stringify([slots.hardware]);
     case 'optimizer':
-      return 'static';
+      // Master-weight ring (FP32 vs mixed precision), d_model and the ZeRO stage.
+      return JSON.stringify([model, slots.precision, slots.parallelism]);
     case 'recompute':
       return JSON.stringify([slots.kernel]);
     case 'parallelism':
-      return JSON.stringify([slots.hardware]);
+      // GPU count sets the DP depth; SwiGLU ↔ MoE toggles the EP all-to-all rods.
+      return JSON.stringify([slots.hardware, slots.ffn?.moduleId]);
     default:
       return JSON.stringify(model);
   }
