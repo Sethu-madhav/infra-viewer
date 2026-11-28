@@ -16,6 +16,8 @@ interface Props {
   selection: ModuleSelection;
   view: ZoomLevel;
   position: Vec3;
+  /** Uniform scale of the mounted object (layer view docks the posenc visual smaller). */
+  scale?: number;
   /** Extra structural-equality key components that should trigger a rebuild. */
   depsKey?: string;
 }
@@ -50,7 +52,7 @@ function ghostify(handle: VisualHandle) {
  * Mounts one slot's visual imperatively. Rebuilds ONLY when module id / params / view (and
  * `depsKey`) change — structural key — and disposes the previous handle on swap & unmount.
  */
-export function SlotVisual({ slot, selection, view, position, depsKey = '' }: Props) {
+export function SlotVisual({ slot, selection, view, position, scale = 1, depsKey = '' }: Props) {
   const scene = useScene();
   const group = useRef<Group>(null);
   const key = useMemo(() => JSON.stringify([selection.moduleId, selection.params, view, depsKey]), [selection, view, depsKey]);
@@ -131,5 +133,5 @@ export function SlotVisual({ slot, selection, view, position, depsKey = '' }: Pr
       }
     : {};
 
-  return <group ref={group} position={position as unknown as [number, number, number]} userData={{ slot }} {...handlers} />;
+  return <group ref={group} position={position as unknown as [number, number, number]} scale={scale} userData={{ slot }} {...handlers} />;
 }

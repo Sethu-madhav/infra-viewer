@@ -701,14 +701,14 @@ describe('ffn / embedding / norm behaviour', () => {
     expect(probe(f, { tied: false }, ctx(), 'untied', has('tied-rod'))).toBe(false);
     expect(probe(f, { vocabSize: 1024 }, ctx(), 'vocab 1k', countOf('vocab-sheets'))).toBe(2);
     expect(probe(f, { vocabSize: 1_000_000 }, ctx(), 'vocab 1M', countOf('vocab-sheets'))).toBe(5);
-    // Biggest vocab: the LM-head fan tops out where it did before this pass (~21.54 local; layerTopY − embeddingY = 21).
+    // Biggest vocab: the LM-head fan stays within ~0.6 above the layer top (local; layerTopY − embeddingY).
     const topAt1M = probe(f, { vocabSize: 1_000_000, tied: true }, ctx(), 'vocab 1M top', (h) => {
       h.object.updateMatrixWorld(true);
       const b = new Box3();
       h.object.traverse((o) => { if ((o as { isMesh?: boolean }).isMesh && o.name !== 'selection-halo') b.expandByObject(o, true); });
       return b.max.y;
     });
-    expect(topAt1M).toBeLessThan(21.6);
+    expect(topAt1M).toBeLessThan(LAYER_ANCHORS.layerTopY - LAYER_ANCHORS.embeddingY + 0.6);
   });
 
   it('embedding micro: lookup and LM-head tables, tied bridge only when tied', () => {

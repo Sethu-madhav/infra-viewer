@@ -32,9 +32,9 @@ import { CLAY_IDLE, ballGeo, gaussBump, clayMesh, instanceClay, puckGeo, roundPl
  * Policy glyphs (precision, optimizer, recompute, parallelism): small clay dioramas on a round bone
  * plinth, sized to the slot's 1.3-unit footprint. The plinth's bottom sits on the halo ring.
  *
- * Dais envelope: every glyph stays inside y ∈ [−1.15, 2.35], |x| ≤ 1.35, |z| ≤ 1.35 (local) for
- * every parameter value and animation frame, so it clears the next shelf, the rear dais column
- * and the labels.
+ * Glyph envelope: every glyph stays inside y ∈ [−1.15, 2.35], |x| ≤ 1.35, |z| ≤ 1.35 (local) for
+ * every parameter value and animation frame, so it sits on its runtime-bench pad, clears its
+ * neighbours and the labels, and stays under the camera's sightline to the embedding.
  */
 const GLYPH_HALO = { radius: 1.3, y: -1.15 };
 const PLINTH_H = 0.16;

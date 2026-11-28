@@ -69,7 +69,8 @@ param keys identical across siblings (`numKvHeads`, `ffnDim`, `gpuCount`, `tp`â€
 2. `simulate(config)` (`src/engine/simulate.ts`) â†’ `SimulationResult` (pure, < 1 ms, memoised per config).
 3. Scene: for each slot whose `SlotDef.views` includes the current zoom level, call
    `module.createGeometry(params, THEME, ctx)` (or `createMicroGeometry` in micro view), place the handle's
-   `object` at `SlotDef.layerAnchor`, and **rebuild only that slot** when its module id or params change
+   `object` at `SlotDef.layerAnchor` (layer view: `layerPlacement(slot, moduleId)`, which docks `posenc` per
+   family via `posencDock`), and **rebuild only that slot** when its module id or params change
    (dispose the old handle). Stack view (tower of N layers) is built by the scene itself, coloured by `meta.color`.
 4. Each frame: the scene mutates ONE `FrameState`, sets `severity`/`heatColor`/`hovered`/`selected` per handle,
    calls `handle.update(frame)`. No React state updates inside `useFrame`.
