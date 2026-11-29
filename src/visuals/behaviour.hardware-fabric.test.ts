@@ -417,6 +417,27 @@ describe('accelerator cluster behaviour', () => {
     expect(held.hi - held.lo).toBeLessThan(1e-3);
   });
 
+  it('Infinity Fabric arcs ride the lift of the two OAM towers they join', () => {
+    motion.reduced = false;
+    const h = cluster('mi300x', SIM, 8);
+    const arcs = named(h, 'if-mesh')[0] as Mesh;
+    const pos = arcs.geometry.attributes.position;
+    const per = pos.count / 28; // 8 OAMs: 28 arcs, the first one joins devices 0 and 1
+    const pk = named(h, 'gpu-packages')[0] as InstancedMesh;
+    const y0 = [pos.getY(0), pos.getY(per - 1)];
+    const p0 = [pk.instanceMatrix.array[13], pk.instanceMatrix.array[16 + 13]];
+    const f = frame();
+    let lifted = 0;
+    play(h, f, 'forward', 150, () => {
+      const la = pk.instanceMatrix.array[13] - p0[0], lb = pk.instanceMatrix.array[16 + 13] - p0[1];
+      lifted = Math.max(lifted, la, lb);
+      expect(pos.getY(0) - y0[0]).toBeCloseTo(la, 6);
+      expect(pos.getY(per - 1) - y0[1]).toBeCloseTo(lb, 6);
+    });
+    expect(lifted).toBeGreaterThan(0.05);
+    check(h, 'if lift');
+  });
+
   it('H800 is the H100 board: 4 NVSwitch chips, with fewer and thinner NVLink traces', () => {
     const h100 = cluster('h100', null, 8), h800 = cluster('h800', null, 8);
     expect(count(h800, 'scale-up-bus')).toBe(4);

@@ -5,6 +5,7 @@ import { fmtCount } from '@/engine/format';
 import { CLAY, THEME } from './theme';
 import { CLAY_IDLE } from './lib/clay';
 import { COPPER, EMPTY_SOCKET, familyStyle, HBM_CLAY, NIC_CAGE } from './lib/hardware';
+import { rackTrays } from './lib/nodeRecipes';
 import { bool, num, str } from './lib/params';
 import { sheetCount } from './builders/embedding';
 import { slabCount } from './builders/ffn';
@@ -89,7 +90,7 @@ export function swaKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   const full = W >= L;
   const interleaved = f < 1 && !full;
   return cap([
-    item(A.gold, `Window cradle · W = ${int(W)}`, full ? `covers the whole track: W ≥ L = ${int(L)}, i.e. full causal attention` : `the last W tokens up to the query, ${pct(W / L)} of the L = ${int(L)} token track; slides with the query`),
+    item(A.gold, `Window cradle · W = ${int(W)}`, full ? `covers the query's whole causal past: W ≥ L = ${int(L)}, i.e. full causal attention` : `the last W tokens up to the query, ${pct(W / L)} of the L = ${int(L)} token track; slides with the query`),
     interleaved && item(A.gold, `Global layers · ${pct(1 - f)}`, 'tall gold pips (teal = local); on a global layer the cradle opens and the whole causal past lights'),
     item(PHASE.forward, 'Query and its window', 'the raised query token and the tokens in its window light in the phase colour'),
     !full && item(mix(CLAY.cream, CLAY.slate, 0.5), 'Masked tokens', 'grey, at rest: outside the window or after the query, so not attended (in training nothing is evicted)'),
@@ -521,22 +522,26 @@ export function hardwareKey(spec: AcceleratorSpec, gpuCount: number): VisualKeyI
         v === 'b300' ? item(NIC_CAGE, 'On-board SuperNICs', '8 ConnectX-8 cages on the baseboard edges, one per GPU') : item(HBM_CLAY, 'HBM3e stacks', hbm),
         chassis,
       ]);
-    case 'gb300':
+    case 'gb300': {
+      const rt = rackTrays(dpn);
       return cap([
-        item(st.blade, 'Blackwell Ultra twin dies', `NV-HBI seam; 18 compute trays × 4 in a ${spec.scaleUpDomain}-GPU NVL rack`),
+        item(st.blade, 'Blackwell Ultra twin dies', `NV-HBI seam; ${rt.trays} compute ${rt.trays === 1 ? 'tray' : 'trays'} × 4 in a ${spec.scaleUpDomain}-GPU NVL rack`),
         item(st.cpu, 'Grace CPUs', 'two per compute tray, at the front'),
-        item(st.trim, 'NVSwitch trays', '9 trays: 10 compute trays above, 8 below'),
+        item(st.trim, 'NVSwitch trays', `${rt.switches} ${rt.switches === 1 ? 'tray' : 'trays'}: ${rt.upper} compute ${rt.upper === 1 ? 'tray' : 'trays'} above, ${rt.lower} below`),
         item(COPPER, 'Copper NVLink spine', 'cable cartridges down the back'),
         chassis,
       ]);
-    case 'rubin':
+    }
+    case 'rubin': {
+      const rt = rackTrays(dpn);
       return cap([
-        item(st.blade, 'Rubin twin dies', `NV-HBI seam; ${spec.scaleUpDomain}-GPU rack, 10 compute trays over 9 switch trays over 8`),
+        item(st.blade, 'Rubin twin dies', `NV-HBI seam; ${spec.scaleUpDomain}-GPU rack, ${rt.upper} compute trays over ${rt.switches} switch trays over ${rt.lower}`),
         item(st.cpu, 'Vera CPUs', 'two per compute tray'),
         item(st.trim, 'HBM4 base dies', `logic base die under every HBM4 stack; ${spec.hbmGB} GB`),
         item(COPPER, 'Copper NVLink spine', `denser cartridges for NVLink 6 at ${spec.scaleUpBandwidthGBs} GB/s`),
         item(A.cyan, 'Dual coolant headers', 'cyan supply left, coral return right; flow ∝ power'),
       ]);
+    }
     case 'mi300x':
     case 'mi325x':
     case 'mi355x': {

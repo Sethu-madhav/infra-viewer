@@ -244,6 +244,17 @@ function hgx(v: HwVariant, n: number, hbmGB: number, tdp: number): Recipe {
 
 /* ───────────────────────── NVL72 racks (GB300 / Vera Rubin) ───────────────────────── */
 
+/**
+ * Tray split of an NVL rack of n GPUs: NVL72 (Oberon) = 18 compute trays of 4 GPUs + 9 NVLink switch
+ * trays (27 slots), 8 compute trays below the switches and 10 above. Smaller racks keep the same 8 : 10 split.
+ */
+export function rackTrays(n: number): { trays: number; switches: number; lower: number; upper: number } {
+  const trays = Math.ceil(Math.max(1, Math.round(n)) / 4);
+  const switches = Math.max(1, Math.ceil(trays / 2));
+  const lower = Math.floor((trays * 8) / 18);
+  return { trays, switches, lower, upper: trays - lower };
+}
+
 function rack(v: HwVariant, n: number, hbmGB: number, scaleUpGBs: number): Recipe {
   const r = blank(v, n);
   const rubin = v === 'rubin';
@@ -251,11 +262,7 @@ function rack(v: HwVariant, n: number, hbmGB: number, scaleUpGBs: number): Recip
   add(r, 'node-trays', [0, 6.85, 0, 3.4, 0.3, 2.4]);
   add(r, 'node-trays', [0, 3.5, -1.05, 3.2, 6.4, 0.2]);
   for (const x of [-1.55, 1.55]) add(r, 'node-trays', [x, 3.5, 0.95, 0.26, 6.4, 0.26]);
-  // NVL72 (Oberon) = 18 compute trays of 4 GPUs + 9 NVLink switch trays (27 slots): 10 compute trays
-  // above the switches and 8 below. Smaller racks keep the same 8 : 10 split.
-  const trays = Math.ceil(n / 4);
-  const switches = Math.max(1, Math.ceil(trays / 2));
-  const lower = Math.floor((trays * 8) / 18);
+  const { trays, switches, lower } = rackTrays(n);
   const slots = trays + switches;
   const h = 6.4 / slots;
   const mh = h * 0.36;

@@ -338,7 +338,7 @@ describe('SWA: interleaved local / global layers', () => {
     return { n, total: m.count };
   };
 
-  it('layer: the cradle widens to the whole track on global layers and narrows on local ones', () => {
+  it('layer: the cradle widens to the whole causal past on global layers and narrows on local ones', () => {
     const p = { window: 1024, localLayerFraction: 0.5 };
     const h = swa.createVisual(p, THEME, ctxFor('attention', 'layer'));
     expect(h.object.getObjectByName('layer-pattern')).toBeDefined();
@@ -347,7 +347,10 @@ describe('SWA: interleaved local / global layers', () => {
     const local = visiblePieces(h);
     expect(local.n).toBeLessThan(local.total / 4);
     c.run(40, 'forward', true, 1); // layer 1: global
-    expect(visiblePieces(h).n).toBe(local.total);
+    // Wider than the window, but it stops at the query: the masked future is never under the cradle.
+    const global = visiblePieces(h).n;
+    expect(global).toBeGreaterThan(local.n);
+    expect(global).toBeLessThan(local.total);
     c.run(40, 'forward', true, 2);
     expect(visiblePieces(h).n).toBe(local.n);
     check(h, 'swa interleaved', false);

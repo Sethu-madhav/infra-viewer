@@ -260,13 +260,16 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
     mesh.userData.flowSpeed = flow;
     kit.root.add(mesh);
   }
+  let linkLift: { pos: BufferAttribute; baseY: Float32Array; ends: Int32Array; per: number; ring: number; rings: number } | null = null;
   if (recipe.links.length) {
     // Switchless full mesh, only between populated slots: raised arcs (quadratic, apex `h` above the
     // higher end) so the family's strongest tell stays visible over the heatsinks.
     const curves: Curve<Vector3>[] = [];
+    const ends: number[] = [];
     nodes.forEach((p, n) => {
       for (const l of recipe.links) {
         if (l.slots[0] >= active[n] || l.slots[1] >= active[n]) continue;
+        ends.push(n, l.slots[0], l.slots[1]);
         const a = new Vector3(p[0] + l.a[0], p[1] + l.a[1], p[2] + l.a[2]);
         const b = new Vector3(p[0] + l.b[0], p[1] + l.b[1], p[2] + l.b[2]);
         // A quadratic Bézier's midpoint sits halfway to its control point.
@@ -280,6 +283,14 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
       mesh.name = 'if-mesh';
       mesh.frustumCulled = false;
       kit.root.add(mesh);
+      // The arcs end on heatsink / plate tops, which lift with their device, so each arc's vertices
+      // follow its two ends: a vertex a fraction u along the tube rises (1 − u)·lift_a + u·lift_b.
+      const pos = mesh.geometry.attributes.position as BufferAttribute;
+      const ring = kit.seg(6, 4) + 1;
+      const per = (kit.seg(12) + 1) * ring;
+      if (pos.count === per * curves.length) {
+        linkLift = { pos, baseY: Float32Array.from({ length: pos.count }, (_, i) => pos.getY(i)), ends: Int32Array.from(ends), per, ring, rings: kit.seg(12) };
+      }
     }
   }
 
@@ -320,18 +331,31 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
       const sync = a.phase === 'sync';
       const c = sync ? cSync : cCompute;
       const syncAmp = sync ? 0.45 : 1;
+      // Lift of device `slot` on node n. Reduced motion: a frozen lift ∝ utilisation (not eased by
+      // activity, so the pose holds exactly).
+      const lift = (n: number, slot: number) => {
+        const ph = slot * stagger;
+        return amp * (still ? drive.dutyCompute : dutyWave(sync ? a.t * 6 - ph : a.t * 3 - nodeX[n] * 2 * a.dir - ph, c) * syncAmp * a.activity);
+      };
       for (let d = 0; d < moving.length; d++) {
         const { mesh, node, slot } = moving[d];
         const arr = mesh.instanceMatrix.array as Float32Array;
         const base = baseVal[d];
-        for (let i = 0; i < mesh.count; i++) {
-          const ph = slot[i] * stagger;
-          const n = node[i];
-          // Reduced motion: a frozen lift ∝ utilisation (not eased by activity, so the pose holds exactly).
-          const wave = still ? drive.dutyCompute : dutyWave(sync ? a.t * 6 - ph : a.t * 3 - nodeX[n] * 2 * a.dir - ph, c) * syncAmp * a.activity;
-          arr[i * 16 + axis] = base[i] + amp * wave;
-        }
+        for (let i = 0; i < mesh.count; i++) arr[i * 16 + axis] = base[i] + lift(node[i], slot[i]);
         mesh.instanceMatrix.needsUpdate = true;
+      }
+      if (linkLift && axis === 13) {
+        const { pos, baseY, ends, per, ring, rings } = linkLift;
+        const arr = pos.array as Float32Array;
+        for (let k = 0; k < ends.length / 3; k++) {
+          const la = lift(ends[k * 3], ends[k * 3 + 1]);
+          const lb = lift(ends[k * 3], ends[k * 3 + 2]);
+          for (let v = k * per, end = v + per; v < end; v++) {
+            const u = Math.floor((v - k * per) / ring) / rings;
+            arr[v * 3 + 1] = baseY[v] + la + (lb - la) * u;
+          }
+        }
+        pos.needsUpdate = true;
       }
       const target = drive.scaleUp[a.phase];
       busLevel += (target - busLevel) * Math.min(1, Math.max(0, a.dt) * 6);

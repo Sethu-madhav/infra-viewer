@@ -83,15 +83,18 @@ function drumLayout(G: number, scale = 1): DrumLayout {
  * the group of balls: (H/G)^⅓ off the one-drum-per-head size, capped by the ring spacing. The height
  * then shrinks so each drum keeps the volume of one MHA drum (h = h_H·(r_H/r)²), so the total drum
  * volume tracks G like the KV cache does (32 → 8 KV heads reads 4× smaller). Heights are clamped
- * to [MIN_DRUM_H, h_H] so a heavily grouped drum stays a drum, not a wafer.
+ * to [MIN_DRUM_H, h_H] so a heavily grouped drum stays a drum, not a wafer; once the floor binds the
+ * radius shrinks instead (r = r_H·√(h_H / MIN_DRUM_H)), so the volume keeps tracking G.
  */
 function kvLayout(H: number, G: number, scale: number, ctx: VisualBuildContext, h?: number): DrumLayout {
   const lay = drumLayout(G, scale);
   const ref = drumLayout(H, scale);
   const hRef = h ?? ref.h;
   lay.r = Math.min(lay.r, ref.r * Math.cbrt(H / Math.max(1, G)));
+  const hMin = Math.min(MIN_DRUM_H, hRef);
   const hVol = hRef * (ref.r / lay.r) ** 2;
-  lay.h = Math.min(hRef, Math.max(Math.min(MIN_DRUM_H, hRef), hVol)) * headDimScale(ctx);
+  if (hVol < hMin) lay.r = ref.r * Math.sqrt(hRef / hMin);
+  lay.h = Math.min(hRef, Math.max(hMin, hVol)) * headDimScale(ctx);
   return lay;
 }
 
@@ -110,13 +113,13 @@ interface TokenTrack {
 
 /**
  * The causal token track every attention tray shares: T cream beads on a bone washer, in sequence
- * order from a one-slot gap at the back. One bead is the current query (raised, full phase colour);
+ * order from a one-slot gap at the back. One bead is the current query (raised, in the phase colour);
  * the beads before it in reach are its causal past, lifted a little and tinted with the phase colour
  * (forward colour on the forward pass, backward colour on the backward pass), with a soft glint
  * running past → query on forward (values gathered into the query) and query → past on backward
  * (gradients returned to K and V). The beads after it, and for SWA everything outside the window,
- * stay masked slate at rest height: masked, never moved. The lit tint scales with the activity, so
- * the track stays quiet while paused.
+ * stay masked slate at rest height: masked, never moved. The lit tint (query included) scales with
+ * the activity, so the track stays quiet while paused; the query keeps its lift so it still reads.
  */
 function tokenTrack(kit: Kit, R: number, base: number, halfW = 0.11): TokenTrack {
   const T = kit.low ? 24 : 36;
@@ -144,12 +147,13 @@ function tokenTrack(kit: Kit, R: number, base: number, halfW = 0.11): TokenTrack
       const lo = Math.max(0, q - Math.max(1, Math.round(reach)) + 1);
       const glint = still ? -1e3 : lo - 0.5 + fract(a.flow * 0.7) * (q - lo + 1);
       const lit = 0.2 + 0.45 * a.activity;
+      const litQ = 0.45 + 0.55 * a.activity;
       for (let t = 0; t < T; t++) {
         const p = phi(t);
         let lift = 0;
         if (t === q) {
           lift = 0.1;
-          tmp.copy(paint);
+          tmp.copy(cream).lerp(paint, litQ);
         } else if (t >= lo && t < q) {
           const g = cosBump(t - glint, 1.6) * a.activity;
           lift = 0.04 + 0.04 * g;
@@ -576,8 +580,9 @@ export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext):
     const global = interleaved && swaLayerIsGlobal(layer, f);
     const q = track.query(a);
     const reach = global ? T : wTok;
-    // The cradle covers the lit tokens, clipped at the start of the sequence; a global layer's is the whole ring.
-    const goal = global || reach >= T ? TAU : Math.min(reach, q + 1) * step;
+    // The cradle covers exactly the lit tokens: the window ending at the query, clipped at the start
+    // of the sequence. A global layer (or W ≥ L) spans the whole causal past, never the masked future.
+    const goal = Math.min(reach, q + 1) * step;
     const ease = still || a.dt <= 0 || span < 0 ? 1 : Math.min(1, a.dt * 5);
     span += (goal - span) * ease;
     if (Math.abs(goal - span) < 1e-3) span = goal;
