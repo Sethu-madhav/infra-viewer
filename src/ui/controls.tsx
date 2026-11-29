@@ -7,6 +7,7 @@ import { THEME } from '@/visuals/theme';
 import { useStore } from '@/state/store';
 import { useSim } from '@/state/sim';
 import { fmtParamValue, fmtPct } from './format';
+import { Icon } from './icons';
 
 /* ───────────────────────── Number slider (linear / log / pow2) ───────────────────────── */
 
@@ -188,7 +189,10 @@ export function ParamControls({ slot }: { slot: SlotId }) {
       ))}
       {advanced.length > 0 && (
         <details className="lb-adv">
-          <summary>Advanced ({advanced.length})</summary>
+          <summary>
+            <Caret />
+            Advanced ({advanced.length})
+          </summary>
           {advanced.map(([k, d]) => (
             <ParamControl key={k} def={d} value={sel.params[k]} onChange={(v) => setParam(slot, k, v)} />
           ))}
@@ -304,6 +308,18 @@ export function SeverityChip({ b, compact = false }: { b: SlotBottleneck | undef
   );
 }
 
+/**
+ * Disclosure chevron for collapsible headers: points right when closed, down when open. With no
+ * `open` prop it follows the enclosing <details> (see .lb-adv in index.css).
+ */
+export function Caret({ open }: { open?: boolean }) {
+  return (
+    <span className={`lb-caret ${open ? 'is-open' : ''}`} aria-hidden="true">
+      <Icon name="chevron-right" size={12} />
+    </span>
+  );
+}
+
 export function Section({
   title,
   right,
@@ -327,10 +343,10 @@ export function Section({
   }, [openWhen]);
   const open = forceOpen || userOpen;
   return (
-    <section className="lb-section">
+    <section className={`lb-section ${open ? 'is-open' : 'is-closed'}`}>
       <div className="lb-section-head">
         <button type="button" className="lb-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open} disabled={forceOpen}>
-          <span className={`lb-caret ${open ? 'is-open' : ''}`}>▸</span>
+          <Caret open={open} />
           <span className="lb-section-title">{title}</span>
         </button>
         {right && <span className="lb-section-right">{right}</span>}
