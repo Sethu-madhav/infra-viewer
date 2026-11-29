@@ -6,7 +6,13 @@ import { commit, instanced, setTRS } from './instancing';
 import { ballGeo, CREAM } from './clay';
 import { bool, str } from './params';
 
-const GAP = 0.28;
+/**
+ * Clearance from a sub-block to the centre of the collar under it / over it. The collars are shallow
+ * funnels spanning about −0.26 … +0.16 around their centre (input side down, the flow runs up), so
+ * the upper (sandwich) collar sits a little further off the block than the lower one.
+ */
+const GAP_BELOW = 0.3;
+const GAP_ABOVE = 0.4;
 /** Residual-stream spine x in the layer view (mirrors `SPINE_X` in scene/views, which is tested to match). */
 export const NORM_SPINE_X = -5.5;
 /** The final norm sits this far under the top of the layer view: just below the LM-head plinth, above the layer-boundary bar. */
@@ -37,8 +43,8 @@ export function normSites(params: Params, A: LayerAnchors): NormSite[] {
     return [A.residual1Y, A.residual2Y].map((y) => ({ x: NORM_SPINE_X, y: y + 0.52, rIn: 0.62, rOutScale: 0.34 }));
   const out: NormSite[] = [];
   for (const by of [A.attentionY, A.ffnY]) {
-    out.push({ x: 0, y: by - bh - GAP, rIn: 3.05, rOutScale: 1 });
-    if (placement === 'sandwich') out.push({ x: 0, y: by + bh + GAP, rIn: 3.05, rOutScale: 1 });
+    out.push({ x: 0, y: by - bh - GAP_BELOW, rIn: 3.05, rOutScale: 1 });
+    if (placement === 'sandwich') out.push({ x: 0, y: by + bh + GAP_ABOVE, rIn: 3.05, rOutScale: 1 });
   }
   out.push({ x: 0, y: A.layerTopY - FINAL_NORM_DROP, rIn: 2.35, rOutScale: 0.78, name: 'final-norm' });
   return out;

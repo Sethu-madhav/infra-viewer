@@ -1,4 +1,4 @@
-import { CatmullRomCurve3, Color, CylinderGeometry, TubeGeometry, Vector3, type InstancedMesh } from 'three';
+import { BoxGeometry, CatmullRomCurve3, Color, CylinderGeometry, TubeGeometry, Vector3, type InstancedMesh } from 'three';
 import type { Params, Theme, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
@@ -21,6 +21,30 @@ const STANDALONE_RISE = 2.1;
 export const LOGIT_TOTAL = 1.15;
 /** Softmax sharpness for the sculpture's logit bars (logits in clay units). */
 const LOGIT_BETA = 2;
+
+/*
+ * Rows of the table. Each sheet is a page of ROWS rows stacked along its depth (the vocabulary
+ * direction), ROW_PITCH apart, each row spanning the sheet's width (d_model). The ruling marks the
+ * ROWS − 1 boundaries between them; a looked-up token's row is a strip that slides out of its sheet.
+ */
+/** Rows per sheet and their pitch along the sheet's depth (8 × 0.2 = 1.6 of the 2.2-deep sheet). */
+export const ROWS = 8;
+const ROW_PITCH = 0.2;
+/** Ruling and row strips stop this far in from the sheet's left / right edges (clear of the rounded corners). */
+const ROW_INSET = 0.28;
+/** Rules: thin bars across the sheet, RULE_PROUD above its top face, RULE_DARK darker (HSL lightness) than the sheet. */
+const RULE_W = 0.026, RULE_H = 0.02, RULE_PROUD = 0.01, RULE_DARK = 0.055;
+/**
+ * Row strip: one row deep (fits between two rules), set into the sheet with its top STRIP_PROUD
+ * above the sheet's top face at rest (flush), STRIP_LIGHT lighter than the sheet so it stays quiet.
+ */
+const STRIP_D = 0.17, STRIP_T = 0.045, STRIP_PROUD = 0.012, STRIP_LIGHT = 0.025;
+/** Share of its own length a looked-up strip slides out past the sheet's right edge. */
+export const STRIP_PULL = 0.38;
+/** First row a lookup can index: the front half of the sheet, where the fan opens up and the strip is in view. */
+const LOOKUP_ROW0 = 4;
+/** Row j's centre along the sheet's depth, from the sheet's centre (+ toward the fan's open front). */
+const rowZ = (j: number) => (j + 0.5 - ROWS / 2) * ROW_PITCH;
 
 /**
  * Gradient arrival on the weights over one step: 0 through forward and loss, rising early in
@@ -87,6 +111,30 @@ function sheetFan(kit: Kit, n: number, W: number, D: number, y0: number, color: 
   return { sheets, px, pz, ox, oz, n, y0, angle, colors };
 }
 
+/** Top face of sheet `k` of a fan. */
+const sheetTop = (fan: Fan, k: number) => fan.y0 + k * SHEET_GAP + SHEET_T;
+
+/** Places a part lying on sheet `k` at (x, z) in the fan's pin frame (sheet space, origin at the pin), turned with the sheet. */
+function onSheet(mesh: InstancedMesh, i: number, fan: Fan, k: number, x: number, y: number, z: number): void {
+  const a = fan.angle(k), ca = Math.cos(a), sa = Math.sin(a);
+  setTRS(mesh, i, fan.px + x * ca + z * sa, y, fan.pz - x * sa + z * ca, 0, a, 0);
+}
+
+/**
+ * Row ruling: ROWS − 1 thin bars across each sheet's top face (one instanced set for the fan), so
+ * the sheets read as pages of rows. Instance `k·(ROWS − 1) + j − 1` is the rule under row j of
+ * sheet k; its colour follows the sheet's (RULE_DARK darker), set each frame by the caller.
+ */
+function ruleSheets(kit: Kit, fan: Fan, W: number, name: string): InstancedMesh {
+  const per = ROWS - 1;
+  const rules = instanced(kit, kit.bag.add(new BoxGeometry(W - 2 * ROW_INSET, RULE_H, RULE_W)), instanceClay(kit, { roughness: 0.82 }), fan.n * per, name);
+  for (let k = 0; k < fan.n; k++)
+    for (let j = 1; j < ROWS; j++) onSheet(rules, k * per + j - 1, fan, k, fan.ox, sheetTop(fan, k) + RULE_PROUD - RULE_H / 2, fan.oz + (j - ROWS / 2) * ROW_PITCH);
+  commit(rules);
+  kit.root.add(rules);
+  return rules;
+}
+
 /** Sheet count for a vocabulary: 2 at 1K tokens up to 5 at 1M (∝ log₂ V; 5 keeps the LM-head fan inside the layer-top envelope). */
 export function sheetCount(vocab: number): number {
   return clamp(Math.round(2 + (3 * (Math.log2(Math.max(1024, vocab)) - 10)) / 10), 2, 5);
@@ -94,19 +142,27 @@ export function sheetCount(vocab: number): number {
 
 /**
  * Embedding & LM head: the vocab × d_model table as a fanned stack of periwinkle sheets on a bone
- * plinth (sheet count grows with log vocab, sheet width with d_model). Each step a few cream token
- * balls are looked up on different sheets (vocabulary chunks), brightening them, and on forward they
- * slide out past the fan and rise into the model. The LM head sits at the top of the layer as the
+ * plinth (sheet count grows with log vocab, sheet width with d_model). Each sheet is a page of ROWS
+ * rows (faint ruling across its top face), one row per token id, each row spanning the sheet's
+ * width (d_model). Each step a few cream token balls index one row each on different sheets
+ * (vocabulary chunks): the row is a thin `row-strips` strip set flush into its sheet, the ball
+ * resting on its right end. On forward the strip lights cream and slides out past the sheet's right
+ * edge (STRIP_PULL of its length) with the ball riding its end; the ball then rises into the model
+ * while the strip stays pulled out, like an index card, through the loss. The LM head sits at the top of the layer as the
  * same fan: periwinkle and linked by a clay rod behind the layer with beads riding it when the
  * weights are tied, gold and separate when they are not. A row of logit bars stands in front of the
  * head: the raw logits rise at the end of forward, the loss renormalises them as a softmax (heights
  * sum to LOGIT_TOTAL) with the target picked out in the loss colour, and backward shows the dense
  * gradient |p − y| on every bar.
  *
- * Backward is sparse on the input side: the tokens come back down to their own sheets in the
- * backward colour and only those sheets take the gradient tint, while every LM-head sheet takes the
+ * Backward is sparse on the input side: the tokens come back down in the backward colour onto their
+ * own strips, which take the gradient first (the strongest tint in the table) and slide back into
+ * their sheets, and only those sheets take the gradient tint, while every LM-head sheet takes the
  * dense head gradient. Tied, that dense gradient also runs down the rod (beads reverse and carry the
- * backward colour) and lands on the whole table, the one shared matrix. Sync consumes the tints.
+ * backward colour) and lands on the whole table, the one shared matrix. Sync consumes the tints and
+ * leaves the strips flush. Reduced motion: strips out through forward and loss, in from backward on.
+ * The ruling is on the table only: the head's rows are all touched every step, so nothing there
+ * picks out a single row, and the logit bars already stand in front of it.
  *
  * Standalone (`ctx.standalone`, the module library) the two halves are one sculpture: the LM head
  * stacks STANDALONE_RISE above the table on a bone riser that continues the swatch-book pin, and the
@@ -190,25 +246,54 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
     kit.root.add(beads);
   }
 
-  // Looked-up tokens: each rests near the far corner of its own sheet (where the fan opens up),
+  // Looked-up tokens: each indexes one row in the front half of its own sheet (where the fan opens
+  // up). The row is a strip set flush into the ruling; the ball rests on its right (leading) end,
   // small enough to sit in the gap under the next sheet.
   const B = 4, RB = 0.08;
+  const rules = ruleSheets(kit, fan, W, 'vocab-rules');
+  const stripLen = W - 2 * ROW_INSET, pull = STRIP_PULL * stripLen;
+  const strips = instanced(kit, sheetGeo(kit, stripLen, STRIP_D, STRIP_T, 0.06), instanceClay(kit, { roughness: 0.66 }), B, 'row-strips');
   const balls = instanced(kit, ballGeo(kit, RB), instanceClay(kit, { roughness: 0.6 }), B, 'token-lookups');
-  kit.root.add(balls);
-  const sheetOf = new Int32Array(B);
-  const lx = new Float32Array(B), lzs = new Float32Array(B);
+  kit.root.add(strips, balls);
+  const sheetOf = new Int32Array(B), rowOf = new Int32Array(B);
+  /** Ball rest x on its strip's leading end, and each lookup's row z (both in the fan's pin frame). */
+  const lx = fan.ox + stripLen / 2 - RB - 0.05;
+  const lzs = new Float32Array(B);
   const farR = Math.hypot(fan.ox + W / 2, fan.oz + D / 2) + 0.3;
   const topSurface = fan.y0 + (nS - 1) * SHEET_GAP + SHEET_T;
   const inBatch = new Uint8Array(nS);
+  const nRows = ROWS - LOOKUP_ROW0;
+  const taken = (i: number, k: number, j: number) => {
+    for (let q = 0; q < i; q++) if (sheetOf[q] === k && rowOf[q] === j) return true;
+    return false;
+  };
   const pick = (s: number) => {
     inBatch.fill(0);
     for (let i = 0; i < B; i++) {
-      sheetOf[i] = Math.min(nS - 1, Math.floor(hash01(s + 23, i) * nS));
-      inBatch[sheetOf[i]] = 1;
-      lx[i] = fan.ox + W / 2 - 0.45 - hash01(s, i) * 0.5;
-      lzs[i] = fan.oz + D / 2 - 0.4 - hash01(s + 11, i) * 0.4;
+      const k = Math.min(nS - 1, Math.floor(hash01(s + 23, i) * nS));
+      sheetOf[i] = k;
+      inBatch[k] = 1;
+      // One strip per row: a second token on the same sheet takes the next free row (B ≤ nRows, so one is always free).
+      let j = LOOKUP_ROW0 + Math.min(nRows - 1, Math.floor(hash01(s + 11, i) * nRows));
+      for (let n = 0; n < nRows && taken(i, k, j); n++) j = LOOKUP_ROW0 + ((j - LOOKUP_ROW0 + 1) % nRows);
+      rowOf[i] = j;
+      lzs[i] = fan.oz + rowZ(j);
     }
   };
+  /** Strip i pulled out by `e` (0 flush … 1 out) along its sheet's width. */
+  const layStrip = (i: number, e: number) => {
+    const k = sheetOf[i];
+    onSheet(strips, i, fan, k, fan.ox + pull * e, sheetTop(fan, k) + STRIP_PROUD - STRIP_T / 2, lzs[i]);
+  };
+  /** Live colour of each table sheet this frame (the strips and rules are shaded from it). */
+  const sheetNow = fan.colors.map((c) => c.clone());
+  const paintRules = (k: number, c: Color, tmp: Color) => {
+    tmp.copy(c).offsetHSL(0, 0, -RULE_DARK);
+    for (let j = 0; j < ROWS - 1; j++) setColor(rules, k * (ROWS - 1) + j, tmp);
+  };
+  // Per lookup, smoothed: `lit` while its row is out (forward, loss); `rowGrad` the sparse gradient
+  // landing on the row as its token comes back (backward), consumed over sync.
+  const lit = new Float32Array(B), rowGrad = new Float32Array(B);
   // Per sheet, smoothed: `look` brightens a sheet while its token leaves it (forward); `sparse` is
   // the gradient landing back on a looked-up sheet (backward), consumed over sync. `dense` is the LM
   // head's gradient, which covers every sheet; `tableDense` is that same gradient reaching the table
@@ -217,7 +302,20 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
   const tLook = new Float32Array(nS), tSparse = new Float32Array(nS);
   let dense = 0, tableDense = 0, ballGrad = 0;
   const hot = new Color(CLAY.cream), cream = new Color(CLAY.cream), stmp = new Color();
-  let last = -2;
+  // Rest pose before the first frame: this step's rows flush in their sheets, balls on their ends.
+  pick(3);
+  pickLogits(0);
+  let last = 0;
+  for (let k = 0; k < nS; k++) paintRules(k, fan.colors[k], stmp);
+  for (let i = 0; i < B; i++) {
+    layStrip(i, 0);
+    setColor(strips, i, stmp.copy(fan.colors[sheetOf[i]]).offsetHSL(0, 0, STRIP_LIGHT));
+    onSheet(balls, i, fan, sheetOf[i], lx, sheetTop(fan, sheetOf[i]) + STRIP_PROUD + RB, lzs[i]);
+    setColor(balls, i, cream);
+  }
+  commit(rules, true);
+  commit(strips, true);
+  commit(balls, true);
   const p = new Vector3();
   return finishKit(kit, {
     radius: 3.2,
@@ -237,19 +335,32 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
       const kk = reduced ? 1 : Math.min(1, a.dt * 8);
       tLook.fill(0);
       tSparse.fill(0);
+      const litT = ph === 'forward' || ph === 'loss' ? 1 : 0;
       for (let i = 0; i < B; i++) {
         const k = sheetOf[i];
+        // r: this token's progress out of the table (0 at rest … 1 up in the model), staggered per token.
         const r = clamp01(rise * 1.3 - i * 0.1);
+        // The row strip slides out along the sheet's width over the first 0.3 of r (back in over
+        // the last of the return), carrying the ball on its leading end.
+        const e = smoothstep(0, 0.3, r);
+        layStrip(i, e);
         const ang = fan.angle(k), ca = Math.cos(ang), sa = Math.sin(ang);
-        // Slide out along the sheet's diagonal until clear of every sheet, then rise above the fan.
-        const d0 = Math.hypot(lx[i], lzs[i]);
-        const out = 1 + (Math.max(d0, farR) / d0 - 1) * smoothstep(0, 0.35, r);
-        const sx = lx[i] * out, sz = lzs[i] * out;
-        const y0 = fan.y0 + k * SHEET_GAP + SHEET_T + RB;
-        const y = y0 + (topSurface + 0.4 + 1.2 * (0.4 + 0.6 * a.activity) - y0) * smoothstep(0.3, 1, r);
-        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + (reduced ? 0 : 0.02 * Math.sin(a.t * 3 + i)), fan.pz - sx * sa + sz * ca);
+        // Off the strip's end, the ball steps out radially until clear of every sheet, then rises above the fan.
+        const d1 = Math.hypot(lx + pull, lzs[i]);
+        const out = 1 + (Math.max(d1, farR) / d1 - 1) * smoothstep(0.25, 0.45, r);
+        const sx = (lx + pull * e) * out, sz = lzs[i] * out;
+        const y0 = sheetTop(fan, k) + STRIP_PROUD + RB;
+        const up = smoothstep(0.4, 1, r);
+        const y = y0 + (topSurface + 0.4 + 1.2 * (0.4 + 0.6 * a.activity) - y0) * up;
+        // Bob only once airborne (at rest the ball sits on its strip, just under the next sheet).
+        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + (reduced ? 0 : 0.02 * up * Math.sin(a.t * 3 + i)), fan.pz - sx * sa + sz * ca);
         if (ph === 'forward') tLook[k] = Math.max(tLook[k], 1 - r);
-        else if (ph === 'backward') tSparse[k] = Math.max(tSparse[k], 1 - r);
+        // The sheet takes the sparse gradient as its strip slides back in.
+        else if (ph === 'backward') tSparse[k] = Math.max(tSparse[k], 1 - e);
+        // The row takes it first, as its token lands back on the strip; the optimizer consumes it over sync.
+        const gT = ph === 'backward' ? 1 - smoothstep(0.35, 0.6, r) : ph === 'sync' ? gradTint(ph, t) : 0;
+        lit[i] += (litT - lit[i]) * kk;
+        rowGrad[i] += (gT - rowGrad[i]) * kk;
       }
       // Sparse input gradient: only the sheets looked up this step, consumed by the optimizer in sync.
       if (ph === 'sync') for (let k = 0; k < nS; k++) tSparse[k] = inBatch[k] ? 1 - smoothstep(0.2, 1, t) : 0;
@@ -261,13 +372,20 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
       for (let k = 0; k < nS; k++) {
         look[k] += (tLook[k] - look[k]) * kk;
         sparse[k] += (tSparse[k] - sparse[k]) * kk;
-        stmp.copy(fan.colors[k]).lerp(hot, 0.35 * look[k]).lerp(backCol, 0.6 * Math.max(sparse[k], 0.45 * tableDense));
-        setColor(fan.sheets, k, stmp);
+        sheetNow[k].copy(fan.colors[k]).lerp(hot, 0.35 * look[k]).lerp(backCol, 0.6 * Math.max(sparse[k], 0.45 * tableDense));
+        setColor(fan.sheets, k, sheetNow[k]);
+        paintRules(k, sheetNow[k], stmp);
         // Dense output gradient: every LM-head sheet takes it.
         setColor(head.sheets, k, stmp.copy(head.colors[k]).lerp(backCol, 0.5 * dense));
       }
       commit(fan.sheets, true);
       commit(head.sheets, true);
+      commit(rules, true);
+      // Strips: a shade lighter than their sheet at rest, cream while the row is out, and the
+      // strongest backward tint in the table once the gradient lands on the row.
+      for (let i = 0; i < B; i++)
+        setColor(strips, i, stmp.copy(sheetNow[sheetOf[i]]).offsetHSL(0, 0, STRIP_LIGHT).lerp(hot, 0.85 * lit[i]).lerp(backCol, 0.9 * rowGrad[i]));
+      commit(strips, true);
       // Logits: raw z rises at the end of forward; the loss renormalises them as a softmax (heights
       // sum to LOGIT_TOTAL) with the target in the loss colour; backward shows the dense gradient
       // |p − y| on every bar; sync clears them.

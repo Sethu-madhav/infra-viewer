@@ -3,7 +3,7 @@ import { buildReluMlp } from '@/visuals/builders/ffn';
 import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 import { str } from '@/visuals/lib/params';
 
-/** Plain MLP: one wide coral slab stack topped by the ReLU kink or the GELU curve; a gold bias collar when `bias`. */
+/** Plain MLP: one wide coral slab stack with the ReLU / GELU plaque on its face and the narrow W_down slab on top; a gold bias collar when `bias`. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildReluMlp(params, theme, ctx);
 }

@@ -77,11 +77,11 @@ export function hasMicro(mod: AtomicModule): boolean {
 }
 
 /**
- * The view a module opens in. Normalization's sculpture is a set of collars spread over the whole
- * layer (it lives at every residual site), so on its own the close-up reads better.
+ * The view a module opens in: always its sculpture, so the sculpture and the close-up stay two
+ * distinct views (Normalization's collars stand on their own residual spine stub when standalone).
  */
-export function defaultView(mod: AtomicModule): LibraryView {
-  return mod.meta.slot === 'norm' && hasMicro(mod) ? 'micro' : 'sculpture';
+export function defaultView(_mod: AtomicModule): LibraryView {
+  return 'sculpture';
 }
 
 /** The view actually built: a close-up request falls back to the sculpture when there is none. */

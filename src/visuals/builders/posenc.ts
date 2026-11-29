@@ -1,12 +1,12 @@
-import { Color, Group, Mesh, TorusGeometry, type InstancedMesh } from 'three';
+import { Color, Group, Mesh, Shape, TorusGeometry, type BufferGeometry, type InstancedMesh } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
-import { createKit, finishKit } from '../lib/kit';
+import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { num, numAny } from '../lib/params';
 import { seeded } from '../lib/rng';
 import { CLAY } from '../theme';
-import { CLAY_IDLE, ballGeo, gaussBump, clayMesh, instanceClay, phaseClay, plinth, roundedBoxGeo, stepEase, wrap01 } from '../lib/clay';
+import { CLAY_IDLE, ballGeo, gaussBump, clayMesh, instanceClay, phaseClay, plinth, roundedBoxGeo, slabFromShape, stepEase, washerGeo, wrap01 } from '../lib/clay';
 import { reducedMotion } from '@/ui/motion';
 
 /** Every positional-encoding visual stands on a plinth whose bottom is here (the slot's floor). */
@@ -68,6 +68,58 @@ export function yarnTint(theme: Theme, gamma: number, out: Color): Color {
   return out.set(theme.accent.violet).lerp(new Color(theme.slot.posenc), gamma);
 }
 
+/** Tokens in one YaRN sweep through the extended context (the hand reaches the stop on the last). */
+export const SWEEP_HOPS = 8;
+/** Largest recoil (radians) of a swept YaRN hand off its stop. */
+const BAND_RECOIL = 0.16;
+/** Inner / outer radius of the YaRN seen / out-of-range band inside a ring of radius R (tube 0.065). */
+export function bandRadii(R: number): [number, number] {
+  return [Math.max(0.06, R - 0.245), R - 0.08];
+}
+
+/**
+ * Filled annular band in the XY plane (facing +Z), from angle `phi0` counter-clockwise by `arc`
+ * radians, `depth` thick: the whole washer when `arc` closes the circle.
+ */
+function bandGeo(kit: Kit, rIn: number, rOut: number, phi0: number, arc: number, depth = 0.05): BufferGeometry {
+  if (arc >= Math.PI * 2 - 1e-3) {
+    const g = washerGeo(kit, rIn, rOut, depth, 0.015);
+    g.rotateX(Math.PI / 2);
+    return g;
+  }
+  const b = 0.012;
+  const shape = new Shape();
+  shape.absarc(0, 0, rOut - b, phi0, phi0 + arc, false);
+  shape.absarc(0, 0, rIn + b, phi0 + arc, phi0, true);
+  shape.closePath();
+  return slabFromShape(kit, shape, depth, b);
+}
+
+/**
+ * Pose u ∈ [0, 1] of a swept YaRN hand at token clock `x`: SWEEP_HOPS eased hops out to the end of
+ * the extended context, one token dwelling there, then one eased hop back. With `hard` the last hop
+ * accelerates into the stop instead of easing out (the hand hits it rather than gliding to rest).
+ */
+export function stopSweep(x: number, hard: boolean): number {
+  const P = SWEEP_HOPS + 2;
+  const c = ((x % P) + P) % P;
+  const i = Math.floor(c);
+  const t = Math.min(1, Math.max(0, (c - i - 0.55) / 0.45));
+  const ease = t * t * (3 - 2 * t);
+  if (i < SWEEP_HOPS - 1) return (i + ease) / SWEEP_HOPS;
+  if (i === SWEEP_HOPS - 1) return (i + (hard ? t * t : ease)) / SWEEP_HOPS;
+  if (i === SWEEP_HOPS) return 1;
+  return 1 - ease;
+}
+
+/** Recoil share (0..1) right after a swept hand hits its stop: a quick bounce back and return. */
+export function stopRecoil(x: number): number {
+  const P = SWEEP_HOPS + 2;
+  const c = ((x % P) + P) % P;
+  const fr = c - SWEEP_HOPS;
+  return fr >= 0 && fr < 0.3 ? Math.sin((Math.PI * fr) / 0.3) : 0;
+}
+
 /**
  * RoPE (and YaRN when `yarnScale` is given): a row of upright clay rings on a bone plinth, one per
  * frequency band, the fastest (smallest) on the left as in the micro view. Each ring has a navy
@@ -77,12 +129,13 @@ export function yarnTint(theme: Theme, gamma: number, out: Color): Color {
  * untouched → violet interpolated, slowed by 1/s), adds rim ticks spaced by the effective
  * wavelength and a gold attention-temperature collar on the plinth (height ∝ 0.1·ln s).
  *
- * YaRN also paints, inside each ring, the angular range training saw at `originalContext`
- * (`seen-arcs`, teal: the whole ring when the pair turns at least once, an arc of 2π·r otherwise)
- * and, on those slow rings, the coral range an unscaled hand would reach at the extended context
- * (`ood-arcs`, out to 2π·s·r). On those rings the hand follows one sweep through the extended
- * context and stops at the end of the teal arc, because it is interpolated by 1/s; on 'high' a
- * translucent violet ghost hand at the original frequency runs on into the coral.
+ * YaRN also fills, inside each ring, a thick band over the angular range training saw at
+ * `originalContext` (`seen-arcs`, teal: the whole ring when the pair turns at least once, a sector
+ * of 2π·r otherwise) and, on those slow rings, a coral band over the range an unscaled hand would
+ * reach at the extended context (`ood-arcs`, out to 2π·s·r). On those rings the hand follows one
+ * sweep through the extended context (`stopSweep`): interpolated by 1/s, it runs into a dark teal
+ * stop at the end of the teal band (`seen-stops`), recoils a little and dwells there; on 'high' a
+ * translucent violet ghost hand at the original frequency glides on into the coral.
  */
 export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContext, yarnScale: number | null = null): VisualHandle {
   const kit = createKit(theme, ctx, yarnScale !== null ? 'yarn' : 'rope');
@@ -153,34 +206,48 @@ export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContex
     }
   }
 
+  // Swept rings: the hand's recoil (radians) when it hits the stop at the end of its teal band.
+  const recoil = R.map((_, i) => (sweepRing[i] ? Math.min(BAND_RECOIL, 0.25 * Math.PI * 2 * Math.min(1, rTurns[i])) : 0));
   if (isYarn) {
-    // Seen-in-training range inside each ring (teal), from 12 o'clock clockwise; coral beyond it is
-    // where an unscaled slow hand would run at the extended context.
+    // Seen-in-training range inside each ring (a filled teal band), from 12 o'clock clockwise; the
+    // coral band beyond it is where an unscaled slow hand would run at the extended context. On the
+    // swept rings a dark teal stop closes the seen band: the interpolated hand runs into it.
     const seenMat = clayMat(kit, theme.accent.teal, { roughness: 0.7 });
     const oodMat = clayMat(kit, theme.accent.coral, { roughness: 0.7 });
     const seen = new Group();
     seen.name = 'seen-arcs';
     const ood = new Group();
     ood.name = 'ood-arcs';
+    const nStops = sweepRing.filter((b) => b).length;
+    const stops = nStops ? instanced(kit, roundedBoxGeo(kit, 1, 0.07, 0.12, 0.025), clayMat(kit, new Color(theme.accent.teal).lerp(new Color(CLAY.navy), 0.55), { roughness: 0.7 }), nStops, 'seen-stops') : null;
+    let k = 0;
     for (let i = 0; i < active; i++) {
-      const rr = R[i] - 0.13;
-      const a0 = Math.PI * 2 * Math.min(1, rTurns[i]);
-      const seenArc = new Mesh(kit.bag.add(new TorusGeometry(rr, 0.03, kit.seg(8, 6), kit.seg(48, 24), a0)), seenMat);
+      const [rIn, rOut] = bandRadii(R[i]);
+      const a0 = Math.max(0.04, Math.PI * 2 * Math.min(1, rTurns[i]));
+      const seenArc = new Mesh(bandGeo(kit, rIn, rOut, Math.PI / 2 - a0, a0), seenMat);
       seenArc.name = `seen-arc-${i}`;
-      seenArc.position.set(cx[i], cy[i], 0.01);
-      seenArc.rotation.z = Math.PI / 2 - a0;
+      seenArc.position.set(cx[i], cy[i], -0.01);
       seen.add(seenArc);
       const a1 = Math.PI * 2 * Math.min(1, rTurns[i] * s);
       if (rTurns[i] < 1 && a1 - a0 > 0.02) {
-        const o = new Mesh(kit.bag.add(new TorusGeometry(rr, 0.03, kit.seg(8, 6), kit.seg(48, 24), a1 - a0)), oodMat);
+        const o = new Mesh(bandGeo(kit, rIn, rOut, Math.PI / 2 - a1, a1 - a0), oodMat);
         o.name = `ood-arc-${i}`;
-        o.position.set(cx[i], cy[i], 0.01);
-        o.rotation.z = Math.PI / 2 - a1;
+        o.position.set(cx[i], cy[i], -0.01);
         ood.add(o);
+      }
+      if (stops && sweepRing[i]) {
+        // Just past the arc end, so the hand comes to rest against its face.
+        const rm = (rIn + rOut) / 2;
+        const phi = Math.PI / 2 - a0 - 0.055 / rm;
+        setTRS(stops, k++, cx[i] + Math.cos(phi) * rm, cy[i] + Math.sin(phi) * rm, 0.0, 0, 0, phi, rOut - rIn + 0.05, 1, 1);
       }
     }
     kit.root.add(seen);
     if (ood.children.length) kit.root.add(ood);
+    if (stops) {
+      commit(stops);
+      kit.root.add(stops);
+    }
   }
   // Ghost hands (YaRN, 'high'): the original frequency on the swept rings, running past the teal arc.
   let ghosts: InstancedMesh | null = null;
@@ -204,14 +271,18 @@ export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContex
       const still = reducedMotion();
       const tok = still ? 2 : stepEase(a.flow * 1.5);
       const hop = still ? 0 : gaussBump(wrap01(a.flow * 1.5) - 0.78, 60);
-      const u = still ? 1 : contextSweep(tok, 8);
+      // Swept rings: the real hand runs into the stop (accelerating, then a small recoil) and
+      // dwells there; the ghost glides on at the original frequency.
+      const u = still ? 1 : stopSweep(a.flow * 1.5, true);
+      const ug = still ? 1 : stopSweep(a.flow * 1.5, false);
+      const bump = still ? 0 : stopRecoil(a.flow * 1.5);
       phaseClay(a, pc);
       for (let i = 0; i < N; i++) {
         const on = i < active;
-        const ang = Math.PI / 2 - (sweepRing[i] ? u * effTurns[i] : tok * turns[i]) * Math.PI * 2;
+        const ang = Math.PI / 2 - (sweepRing[i] ? u * effTurns[i] * Math.PI * 2 - bump * recoil[i] : tok * turns[i] * Math.PI * 2);
         if (ghosts) {
           // Unscaled: θ_i·m runs to s·r turns at the end of the extended context.
-          const ga = Math.PI / 2 - u * rTurns[i] * s * Math.PI * 2;
+          const ga = Math.PI / 2 - ug * rTurns[i] * s * Math.PI * 2;
           const gl = R[i] - 0.16;
           const show = sweepRing[i] ? 1 : 0;
           setTRS(ghosts, i, cx[i] + (Math.cos(ga) * gl) / 2, cy[i] + (Math.sin(ga) * gl) / 2, 0.035, 0, 0, ga, gl * show, show, show);
@@ -231,8 +302,9 @@ export function buildRotary(params: Params, theme: Theme, ctx: VisualBuildContex
 }
 
 /**
- * ALiBi: one staircase of clay cubes per head on a terraced bone tray. Cube height is the bias at
- * that query–key distance, falling linearly at the head's slope m_h = 2^(−slopeBase·h/H), so the
+ * ALiBi: one staircase of clay cubes per head on a terraced bone tray. Cube height is the score
+ * kept at that query–key distance once the bias is added, 1 − m_h·d, falling linearly as the
+ * penalty grows at the head's slope m_h = 2^(−slopeBase·h/H), so the
  * steep heads (front, coral) drop off quickly and the shallow heads (back, amber, raised) stay
  * tall. A cream ball per head hops down its staircase as tokens stream in.
  */
@@ -296,41 +368,77 @@ export function buildAlibi(params: Params, theme: Theme, ctx: VisualBuildContext
   });
 }
 
+/** Segments per learned-absolute position stack on 'high' ('low' draws 3). */
+export const LEARNED_SEGMENTS = 4;
+
+/** Index of tile (query i, key j ≤ i) in the NoPE causal field. */
+export const nopeTile = (i: number, j: number) => (i * (i + 1)) / 2 + j;
+
 /**
- * NoPE: deliberately plain. A mint plate with three bare rails on a bone plinth; cream tokens roll
- * straight along them with nothing marking where they are, because the model gets no position
- * signal beyond the causal mask.
+ * NoPE: deliberately empty. The causal mask, built in the ALiBi staircase's footprint language but
+ * with slope 0: a lower-triangular field of flat, equal-height ice tiles on terraced bone rows
+ * (`nope-mask-tiles`; query i along x, keys j ≤ i running back in z, so later queries reach
+ * further back), with a row of identical, unmarked cream tokens along the query edge in front. As
+ * the current query steps along, its strip lights: every earlier key, all equally, no decay,
+ * because nothing is added to the scores. That mask is the only cue to order the model gets. No
+ * parameters, so nothing takes a gradient tint on backward. Reduced motion holds the last query
+ * lit (the full row).
  */
 export function buildNope(_params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'nope');
   const PH = 0.22;
+  const top = FLOOR + PH;
   kit.root.add(plinth(kit, 4.6, PH, 2.2, FLOOR, CLAY.bone, 0.1, 'nope-plinth'));
-  const RAILS = 3;
-  const plate = plinth(kit, 4.0, 0.12, 1.7, FLOOR + PH, theme.accent.ice, 0.06, 'nope-plate');
-  kit.root.add(plate);
-  const railTop = FLOOR + PH + 0.12;
-  const rails = instanced(kit, roundedBoxGeo(kit, 3.7, 1, 0.18, 0.05), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), RAILS, 'nope-rails');
-  const rz = (i: number) => 0.55 - i * 0.55;
-  // Back rails stand taller so all three read from the low, frontal camera.
-  const rh = (i: number) => 0.1 + i * 0.16;
-  for (let i = 0; i < RAILS; i++) setTRS(rails, i, 0, railTop + rh(i) / 2, rz(i), 0, 0, 0, 1, rh(i), 1);
-  commit(rails);
-  kit.root.add(rails);
-  const PER = 2;
-  const balls = instanced(kit, ballGeo(kit, 0.15), clayMat(kit, CLAY.cream, { roughness: 0.6 }), RAILS * PER, 'nope-tokens');
-  kit.root.add(balls);
+  const L = kit.low ? 5 : 6;
+  const pitchX = 0.6, pitchZ = 0.25, rise = 0.08, TILE_H = 0.07, LIT_LIFT = 0.05;
+  const x0 = -((L - 1) * pitchX) / 2;
+  const zKey = (j: number) => 0.4 - j * pitchZ;
+  const rowY = (j: number) => top + j * rise;
+  // Bone terraces under the key rows, back rows raised so the triangle reads from the low camera.
+  const terraces = instanced(kit, roundedBoxGeo(kit, L * pitchX + 0.2, 1, pitchZ, 0.04), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), L, 'nope-terraces');
+  for (let j = 0; j < L; j++) {
+    const hh = Math.max(0.02, j * rise);
+    setTRS(terraces, j, 0, top + hh / 2 - 0.01, zKey(j), 0, 0, 0, 1, hh + 0.02, 1);
+  }
+  commit(terraces);
+  kit.root.add(terraces);
+  const n = (L * (L + 1)) / 2;
+  const tiles = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.12), instanceClay(kit, { roughness: 0.8 }), n, 'nope-mask-tiles');
+  kit.root.add(tiles);
+  const tokens = instanced(kit, ballGeo(kit, 0.13), clayMat(kit, CLAY.cream, { roughness: 0.6 }), L, 'nope-tokens');
+  kit.root.add(tokens);
+  const rest = new Color(theme.accent.ice).lerp(new Color(CLAY.slate), 0.15);
+  const lit = new Color(CLAY.cream).lerp(new Color(theme.accent.ice), 0.15);
+  const tmp = new Color();
+  const amt = new Float32Array(L);
+  const tokY = top + 0.13;
+  const tokZ = zKey(0) + pitchZ / 2 + 0.2;
+  const layout = () => {
+    for (let i = 0; i < L; i++) {
+      const k = amt[i];
+      tmp.copy(rest).lerp(lit, k);
+      for (let j = 0; j <= i; j++) {
+        const t = nopeTile(i, j);
+        setTRS(tiles, t, x0 + i * pitchX, rowY(j) + TILE_H / 2 + LIT_LIFT * k, zKey(j), 0, 0, 0, pitchX * 0.82, TILE_H, pitchZ * 0.78);
+        setColor(tiles, t, tmp);
+      }
+      setTRS(tokens, i, x0 + i * pitchX, tokY + 0.1 * k, tokZ);
+    }
+    commit(tiles, true);
+    commit(tokens);
+  };
+  layout();
   return finishKit(kit, {
     radius: 2.5,
     halo: { radius: 2.6, y: FLOOR + 0.02, color: theme.accent.ice },
     update(a) {
-      for (let i = 0; i < RAILS; i++)
-        for (let k = 0; k < PER; k++) {
-          const u = wrap01(a.flow * 0.22 + i * 0.21 + k / PER);
-          // Shrink in and out at the rail ends instead of popping.
-          const s = Math.min(1, u * 8, (1 - u) * 8);
-          setTRS(balls, i * PER + k, -1.7 + 3.4 * u, railTop + rh(i) + 0.15 * s, rz(i), 0, 0, -u * 22, s);
-        }
-      commit(balls);
+      // The current query hops along the token row; its whole strip lights at once, then the next.
+      const s = reducedMotion() ? L - 1 : stepEase(wrap01(a.flow * 0.25) * L, 0.5);
+      const cur = Math.min(L - 1, Math.floor(s)), f = s - cur;
+      amt.fill(0);
+      amt[cur] = 1 - f;
+      if (f > 0) amt[(cur + 1) % L] = f;
+      layout();
     },
   });
 }
@@ -346,17 +454,21 @@ export function usedPositions(slots: number, seqLen: number, maxPos: number): nu
 }
 
 /**
- * Learned absolute: a xylophone of clay bars, one per trained position (count ∝ log max positions),
- * each bar's height its own learned value, rose → violet along the sequence, closed on the right by
- * a chunky navy L_max end-stop. The current position's bar lifts and takes the phase colour while a
- * cream ball hops from bar to bar. When the training sequence is longer than the table, the stop
- * turns coral, one or two ghost positions stand beyond it (positions with no embedding) and the
- * ball slams into the stop instead of resting on the last bar.
+ * Learned absolute: a xylophone of clay stacks, one per trained position (count ∝ log max
+ * positions), closed on the right by a chunky navy L_max end-stop. Each position is a vector, so
+ * each stack is one row of the position table cut short: SEG coloured segments (`pos-segments`,
+ * position-major), height ∝ |value|, rose for positive and cyan for negative values as in the
+ * close-up's pegboard. A cream token ball hops from stack to stack; the current stack lifts, and on
+ * forward the token lands on it and takes its strongest segment's colour (the position row is added
+ * to the token embedding), fading back to cream between hops and outside forward. When the training
+ * sequence is longer than the table, the stop turns coral, one or two ghost positions stand beyond
+ * it (positions with no embedding) and the ball slams into the stop instead of resting on the last
+ * stack.
  *
- * When the training sequence is shorter than the table, the bars past seqLen (`usedPositions`) are
- * never looked up and never receive gradient: they stand idle grey, the ball only walks the used
- * bars, and on backward only the used bars take the gradient tint (every position < seqLen is in
- * every sequence, so they all get one).
+ * When the training sequence is shorter than the table, the stacks past seqLen (`usedPositions`)
+ * are never looked up and never receive gradient: they stand idle grey, the ball only walks the
+ * used stacks, and on backward only the used stacks take the gradient tint (every position < seqLen
+ * is in every sequence, so they all get one).
  */
 export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'learned-absolute');
@@ -375,7 +487,7 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
   const w = pitch * 0.78;
   const x0 = LEFT + pitch / 2;
   const wallX = LEFT + SPAN + 0.14;
-  // Two navy rails under the bars, as on a xylophone frame.
+  // Two navy rails under the stacks, as on a xylophone frame.
   const rails = instanced(kit, roundedBoxGeo(kit, SPAN + 0.3, 0.1, 0.12, 0.04), clayMat(kit, CLAY.navy, { roughness: 0.7 }), 2, 'learned-rails');
   setTRS(rails, 0, LEFT + SPAN / 2, top + 0.05, 0.42);
   setTRS(rails, 1, LEFT + SPAN / 2, top + 0.05, -0.42);
@@ -386,15 +498,31 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
   const wall = clayMesh(kit, roundedBoxGeo(kit, 0.22, wallH, 1.3, 0.07), overflow ? theme.accent.coral : CLAY.navy, { roughness: 0.7 }, 'lmax-stop');
   wall.position.set(wallX, top + wallH / 2, 0);
   kit.root.add(wall);
-  const bars = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.1), instanceClay(kit, { roughness: 0.75 }), P, 'pos-tiles');
+  const SEG = kit.low ? 3 : LEARNED_SEGMENTS;
+  const GAP = 0.03;
+  const segs = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.06), instanceClay(kit, { roughness: 0.75 }), P * SEG, 'pos-segments');
+  /** Segment heights (position-major) and each stack's total height including the gaps. */
+  const SH = new Float32Array(P * SEG);
   const H = new Float32Array(P);
   const colors: Color[] = [];
-  const rose = new Color(theme.accent.rose), violet = new Color(theme.accent.violet);
+  /** The colour each position adds to the token: its strongest (tallest) segment. */
+  const tokCol: Color[] = [];
+  const rose = new Color(theme.accent.rose), cyan = new Color(theme.accent.cyan), violet = new Color(theme.accent.violet);
+  const unit = (4 / SEG) * 0.18;
   for (let p = 0; p < P; p++) {
-    H[p] = 0.35 + 0.95 * rand();
-    colors.push(new Color().copy(rose).lerp(violet, p / (P - 1)));
+    let tallest = 0;
+    H[p] = GAP * (SEG - 1);
+    for (let d = 0; d < SEG; d++) {
+      const v = rand() * 2 - 1;
+      const i = p * SEG + d;
+      SH[i] = (4 / SEG) * 0.1 + unit * Math.abs(v);
+      H[p] += SH[i];
+      colors.push(new Color().copy(violet).lerp(v > 0 ? rose : cyan, 0.45 + 0.55 * Math.abs(v)));
+      if (SH[i] > SH[p * SEG + tallest]) tallest = d;
+    }
+    tokCol.push(colors[p * SEG + tallest].clone());
   }
-  kit.root.add(bars);
+  kit.root.add(segs);
   if (ghosts > 0) {
     // Positions past L_max: see-through stubs with no learned value behind the wall.
     const gp = Math.min(pitch, 0.5);
@@ -406,13 +534,30 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
     commit(g);
     kit.root.add(g);
   }
-  const ball = instanced(kit, ballGeo(kit, Math.min(0.14, w * 0.35)), clayMat(kit, CLAY.cream, { roughness: 0.6 }), 1, 'learned-ball');
+  const ball = instanced(kit, ballGeo(kit, Math.min(0.14, w * 0.35)), instanceClay(kit, { roughness: 0.6 }), 1, 'learned-ball');
   kit.root.add(ball);
   const br = Math.min(0.14, w * 0.35);
-  const pc = new Color(), tmp = new Color(), idle = new Color(CLAY_IDLE), backCol = new Color(theme.phase.backward);
-  // Bars past seqLen: never trained at this sequence length.
-  for (let p = U; p < P; p++) colors[p].lerp(idle, 0.7);
-  let grad = 0;
+  const tmp = new Color(), cream = new Color(CLAY.cream), idle = new Color(CLAY_IDLE), backCol = new Color(theme.phase.backward);
+  // Stacks past seqLen: never trained at this sequence length.
+  for (let i = U * SEG; i < P * SEG; i++) colors[i].lerp(idle, 0.7);
+  let grad = 0, tint = 0;
+  const placeStacks = (cur: number, f: number) => {
+    for (let p = 0; p < P; p++) {
+      const used = p < U;
+      const lift = !used ? 0 : p === cur ? 0.12 * (1 - f) : p === cur + 1 && p < U ? 0.12 * f : 0;
+      let y = top + 0.1 + lift;
+      for (let d = 0; d < SEG; d++) {
+        const i = p * SEG + d;
+        setTRS(segs, i, x0 + p * pitch, y + SH[i] / 2, 0, 0, 0, 0, w, SH[i], 1.1);
+        y += SH[i] + GAP;
+        tmp.copy(colors[i]);
+        if (used) tmp.lerp(backCol, 0.4 * grad);
+        setColor(segs, i, tmp);
+      }
+    }
+    commit(segs, true);
+  };
+  placeStacks(0, 0);
   return finishKit(kit, {
     radius: 2.8,
     halo: { radius: 2.9, y: FLOOR + 0.02, color: theme.accent.rose },
@@ -420,18 +565,10 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
       const still = reducedMotion();
       const s = still ? 0 : stepEase(wrap01(a.flow * 0.2) * U, 0.5);
       const cur = Math.min(U - 1, Math.floor(s)), f = s - cur;
-      phaseClay(a, pc);
-      grad += ((a.phase === 'backward' ? 1 : a.phase === 'sync' ? 1 - a.phaseT : 0) - grad) * (still ? 1 : Math.min(1, a.dt * 6));
-      for (let p = 0; p < P; p++) {
-        const used = p < U;
-        const lift = !used ? 0 : p === cur ? 0.12 * (1 - f) : p === cur + 1 && p < U ? 0.12 * f : 0;
-        setTRS(bars, p, x0 + p * pitch, top + 0.1 + lift + H[p] / 2, 0, 0, 0, 0, w, H[p], 1.1);
-        const k = used && p === cur ? 0.55 * (1 - f) * (0.4 + 0.6 * a.activity) : 0;
-        tmp.copy(colors[p]);
-        if (used) tmp.lerp(backCol, 0.4 * grad).lerp(pc, k);
-        setColor(bars, p, tmp);
-      }
-      commit(bars, true);
+      const ease = still ? 1 : Math.min(1, a.dt * 6);
+      grad += ((a.phase === 'backward' ? 1 : a.phase === 'sync' ? 1 - a.phaseT : 0) - grad) * ease;
+      tint += ((a.phase === 'forward' ? 1 : 0) - tint) * ease;
+      placeStacks(cur, f);
       const y0 = top + 0.22 + H[cur];
       if (cur === U - 1 && overflow) {
         // The hop past the last bar hits the stop and bounces back.
@@ -445,7 +582,15 @@ export function buildLearnedAbsolute(params: Params, theme: Theme, ctx: VisualBu
         setTRS(ball, 0, x0 + (cur + (nx > cur ? f : 0)) * pitch, y0 + (y1 - y0) * f + br + Math.sin(Math.PI * f) * 0.3, 0);
         wall.position.x = wallX;
       }
-      commit(ball);
+      // The token takes the position's colour as it lands: from the stack it left (fading out over
+      // the first half of the hop) to the one it lands on (fading in), cream in between.
+      // At the overflow stop it hits the wall, where there is no row to add, and turns cream.
+      const land = Math.min(U - 1, cur + 1);
+      if (cur === U - 1) tmp.copy(cream).lerp(tokCol[cur], tint * (overflow ? 1 - Math.sin(Math.PI * f) : 1));
+      else if (f < 0.5) tmp.copy(cream).lerp(tokCol[cur], tint * (1 - 2 * f));
+      else tmp.copy(cream).lerp(tokCol[land], tint * (2 * f - 1));
+      setColor(ball, 0, tmp);
+      commit(ball, true);
     },
   });
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BufferGeometry, InstancedMesh, LineSegments, Material, Mesh, Object3D, Points, ShaderMaterial } from 'three';
+import { BufferGeometry, Color, InstancedMesh, LineSegments, Material, Matrix4, Mesh, Object3D, Points, ShaderMaterial, Vector3 } from 'three';
 import type { ArchConfig, FrameState, SimulationResult, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { cloneConfig, DEFAULT_PRESET_ID, presetById } from '@/data/presets';
@@ -10,7 +10,9 @@ import { THEME } from './theme';
 import { createVisual as accelVisual } from '@/modules/hardware/accelerator.visual';
 import { createVisual as fabricVisual } from '@/modules/fabric/fabric.visual';
 import { coolantSpeed, type HbmFillUniforms } from './builders/cluster';
-import { congestion, fabricLoad, loadGain, stepWire, type WireState } from './builders/fabric';
+import { nodeRecipe, towerH } from './lib/nodeRecipes';
+import { congestion, drawnRails, ecnMark, fabricLoad, iciWrapAround, loadGain, pfcPause, railCount, sharpRoot, stepWire, type WireState } from './builders/fabric';
+import { clusterLayout } from '@/core/layout';
 import {
   clusterSimKey,
   commDrive,
@@ -35,6 +37,13 @@ const BASE = cloneConfig(presetById(DEFAULT_PRESET_ID)!.config); // Llama-3 70B,
 function inRack(): ArchConfig {
   const c = cloneConfig(BASE);
   c.slots.hardware.params.gpuCount = 8;
+  c.slots.parallelism.params = { ...c.slots.parallelism.params, tp: 8, pp: 1, virtualStages: 1 };
+  return c;
+}
+/** The base preset on `gpus` H100s (TP8 PP1, the rest DP), for node-count-dependent fabric checks. */
+function sized(gpus: number): ArchConfig {
+  const c = cloneConfig(BASE);
+  c.slots.hardware.params.gpuCount = gpus;
   c.slots.parallelism.params = { ...c.slots.parallelism.params, tp: 8, pp: 1, virtualStages: 1 };
   return c;
 }
@@ -350,6 +359,97 @@ describe('accelerator cluster behaviour', () => {
     motion.reduced = true;
     check(cluster('gb300-nvl72', SIM, 72), 'reduced');
   });
+
+  /** Instances drawn for a part (summed over its InstancedMeshes). */
+  const count = (h: VisualHandle, name: string) => named(h, name).reduce((s, o) => s + ((o as InstancedMesh).count ?? 1), 0);
+  const AIR = ['h100', 'h800', 'h200', 'b200', 'mi300x', 'mi325x', 'tpu-v6e'];
+  const LIQUID = ['b300', 'mi355x', 'tpu-v5p', 'tpu-v7'];
+
+  it('cooling class: air-cooled parts carry fin-stack towers, liquid parts flat cold plates on manifold rails', () => {
+    for (const id of AIR) {
+      const h = cluster(id, null, accel(id).devicesPerNode);
+      expect(nodeRecipe(accel(id)).cooling, id).toBe('air');
+      expect(count(h, 'heatsink-towers'), id).toBe(4 * accel(id).devicesPerNode);
+      expect(count(h, 'heatsink-bases'), id).toBe(accel(id).devicesPerNode);
+      expect(count(h, 'cold-plates'), id).toBe(0);
+      check(h, id);
+    }
+    for (const id of LIQUID) {
+      const h = cluster(id, null, accel(id).devicesPerNode);
+      expect(nodeRecipe(accel(id)).cooling, id).toBe('liquid');
+      expect(count(h, 'cold-plates'), id).toBe(accel(id).devicesPerNode);
+      expect(count(h, 'heatsink-towers'), id).toBe(0);
+      expect(named(h, 'cooling-loops').length, id).toBe(1); // the manifold rails
+      // Low profile: plates stand well below the shortest air tower.
+      const plateTop = Math.max(...nodeRecipe(accel(id)).boxes['cold-plates']!.map((b) => b[1] + b[4] / 2));
+      expect(plateTop, id).toBeLessThan(1.4);
+      check(h, id);
+    }
+  });
+
+  it('heatsink towers grow with TDP and lift in the duty wave (held under reduced motion)', () => {
+    const finH = (spec: Parameters<typeof nodeRecipe>[0]) => nodeRecipe(spec).boxes['heatsink-towers']![0][4];
+    expect(finH(accel('tpu-v6e'))).toBeLessThan(finH(accel('h100')));
+    expect(finH(accel('h100'))).toBeLessThan(finH(accel('mi300x')));
+    expect(finH(accel('mi300x'))).toBeLessThan(finH(accel('b200')));
+    expect(finH({ ...accel('h100'), tdpWatts: 1000 })).toBeGreaterThan(finH(accel('h100')));
+    expect(finH(accel('b200'))).toBeCloseTo(towerH(1000), 9);
+    const lift = (reduced: boolean) => {
+      motion.reduced = reduced;
+      const h = cluster('h100', SIM, 8);
+      const m = named(h, 'heatsink-towers')[0] as InstancedMesh;
+      const base = m.instanceMatrix.array[13];
+      const f = frame();
+      let lo = Infinity, hi = -Infinity;
+      play(h, f, 'forward', 30);
+      play(h, f, 'forward', 120, () => {
+        const y = m.instanceMatrix.array[13] - base;
+        lo = Math.min(lo, y);
+        hi = Math.max(hi, y);
+      });
+      check(h, `lift ${reduced}`);
+      return { lo, hi };
+    };
+    const moving = lift(false);
+    expect(moving.hi).toBeGreaterThan(0.05);
+    expect(moving.hi - moving.lo).toBeGreaterThan(0.05);
+    const held = lift(true);
+    expect(held.hi - held.lo).toBeLessThan(1e-3);
+  });
+
+  it('H800 is the H100 board: 4 NVSwitch chips, with fewer and thinner NVLink traces', () => {
+    const h100 = cluster('h100', null, 8), h800 = cluster('h800', null, 8);
+    expect(count(h800, 'scale-up-bus')).toBe(4);
+    expect(count(h800, 'scale-up-bus')).toBe(count(h100, 'scale-up-bus'));
+    expect(count(h800, 'nvlink-traces')).toBeLessThan(count(h100, 'nvlink-traces'));
+    const ribW = (id: string) => Math.max(...nodeRecipe(accel(id)).boxes['nvlink-traces']!.map((b) => b[3]));
+    expect(ribW('h800')).toBeLessThan(ribW('h100'));
+    check(h100, 'h100');
+    check(h800, 'h800');
+  });
+
+  it('GB300 NVL72 draws Blackwell Ultra as twin dies with an NV-HBI seam per GPU', () => {
+    const h = cluster('gb300-nvl72', null, 72);
+    expect(count(h, 'gpu-dies')).toBe(144);
+    expect(count(h, 'nv-hbi-seams')).toBe(72);
+    check(h, 'gb300');
+  });
+
+  it('TPU trays carry no OCS parts (optical circuit switches live in the ICI fabric)', () => {
+    for (const id of ['tpu-v5p', 'tpu-v6e', 'tpu-v7']) {
+      const h = cluster(id, null, 64);
+      expect(named(h, 'ocs-prisms'), id).toHaveLength(0);
+      expect('prisms' in nodeRecipe(accel(id)), id).toBe(false);
+      check(h, id);
+    }
+    // Chips per host unchanged; the tray is smaller than the 5 × 4.2 HGX board.
+    for (const [id, n] of [['tpu-v5p', 4], ['tpu-v6e', 8], ['tpu-v7', 4]] as const) {
+      const r = nodeRecipe(accel(id));
+      expect(r.boxes['gpu-packages'], id).toHaveLength(n);
+      const tray = r.boxes['node-trays']![0];
+      expect(tray[3] * tray[5], id).toBeLessThan(5 * 4.2 * 0.7);
+    }
+  });
 });
 
 /* ───────────── Fabrics ───────────── */
@@ -406,25 +506,238 @@ describe('fabric behaviour', () => {
     expect(named(fabric('tpu-ici', SIM, { oversubscription: 4 }), 'spine-queue')).toHaveLength(0);
   });
 
-  it('wire clock: RoCE PFC halts and restarts; InfiniBand slows under taper but never stops', () => {
-    const run = (pfc: boolean, load: number, over: number) => {
-      const w: WireState = { t: 0, paused: false };
+  it('wire clock: InfiniBand slows under taper but never stops; RoCE 400 marks ECN first, PFC-pauses only under taper', () => {
+    const run = (ecn: boolean, load: number, over: number) => {
+      const w: WireState = { t: 0, paused: false, mark: 0 };
       let paused = 0;
       for (let i = 0; i < 600; i++) {
-        stepWire(w, 1 / 60, load, over, pfc, i / 60);
+        stepWire(w, 1 / 60, load, over, ecn, i / 60);
         if (w.paused) paused++;
       }
-      return { t: w.t, paused };
+      return { t: w.t, paused, mark: w.mark };
     };
-    const ib = run(false, 1, 1), ibTaper = run(false, 1, 4), roce = run(true, 1, 1);
+    const ib = run(false, 1, 1);
     expect(ib.paused).toBe(0);
-    expect(ibTaper.paused).toBe(0);
-    expect(ibTaper.t).toBeLessThan(ib.t);
-    expect(ibTaper.t).toBeGreaterThan(0);
-    expect(roce.paused).toBeGreaterThan(0);
-    expect(roce.paused).toBeLessThan(600);
-    expect(run(true, 1, 4).paused).toBeGreaterThan(roce.paused);
-    expect(run(true, 0, 1).paused).toBe(0); // no traffic, no PAUSE frames
+    expect(ib.mark).toBe(0);
+    // InfiniBand never fully stalls, at any taper: credits slow it smoothly.
+    let prev = ib.t;
+    for (const over of [1.5, 2, 3, 4]) {
+      const r = run(false, 1, over);
+      expect(r.paused, `ib ${over}:1`).toBe(0);
+      expect(r.t, `ib ${over}:1`).toBeLessThan(prev);
+      expect(r.t, `ib ${over}:1`).toBeGreaterThan(0);
+      prev = r.t;
+    }
+    // RoCE 400 at 1:1: ECN marks slow it a little, but no PAUSE frames.
+    const roce = run(true, 1, 1);
+    expect(roce.paused).toBe(0);
+    expect(roce.mark).toBeGreaterThan(0.1);
+    expect(roce.t).toBeLessThan(ib.t);
+    expect(roce.t).toBeGreaterThan(ib.t * 0.8);
+    expect(pfcPause(1, 1)).toBe(0);
+    // Under taper: marks saturate, then PFC stop-and-go as the last resort, more as the taper grows.
+    const r2 = run(true, 1, 2), r4 = run(true, 1, 4);
+    expect(r2.mark).toBeGreaterThan(roce.mark);
+    expect(r2.paused).toBeGreaterThan(0);
+    expect(r4.paused).toBeGreaterThan(r2.paused);
+    expect(r4.paused).toBeLessThan(600);
+    expect(ecnMark(0.3, 1)).toBeLessThan(ecnMark(1, 1));
+    expect(run(true, 0, 4).paused).toBe(0); // no traffic, no PAUSE frames
+    expect(run(true, 0, 4).mark).toBe(0);
+  });
+
+  it('rail-optimised leaves: one per rail (not per node), and every node cables to every rail\'s leaf', () => {
+    const leafCount = (gpus: number, p: Record<string, number> = {}, id = 'ib-ndr') => {
+      const h = fabric(id, simulate(sized(gpus)), p, sized(gpus));
+      const n = (named(h, 'leaf-switches')[0] as InstancedMesh).count;
+      check(h, `${id}/${gpus}`);
+      return n;
+    };
+    expect(railCount(8, 1)).toBe(8);
+    expect(railCount(8, 2)).toBe(16);
+    expect(drawnRails(16)).toBe(8);
+    expect(drawnRails(4)).toBe(4);
+    // 4 HGX nodes and 32 HGX nodes both have 8 rails, so 8 leaves: the count follows the rails.
+    expect(leafCount(32)).toBe(8);
+    expect(leafCount(256)).toBe(8);
+    expect(leafCount(32)).not.toBe(4);
+    for (const id of ['ib-xdr', 'roce-400', 'roce-800']) expect(leafCount(32, {}, id), id).toBe(8);
+
+    // Library sculpture (standalone, 4 nodes): every (node, rail) pair has its own cable from that
+    // node up to that rail's leaf.
+    const gpus = 32;
+    const h = fabricVisual({}, THEME, { ...ctxFor('fabric', simulate(sized(gpus)), sized(gpus)), standalone: true }, fabricById('roce-400')!);
+    const leaves = named(h, 'leaf-switches')[0] as InstancedMesh;
+    const leafPos = Array.from({ length: leaves.count }, (_, i) => new Vector3().setFromMatrixPosition(new Matrix4().fromArray(leaves.instanceMatrix.array, i * 16)));
+    const nodes = clusterLayout(gpus, 8, 32).nodePositions;
+    const cablesMesh = named(h, 'fabric-cables')[0] as Mesh;
+    const pos = cablesMesh.geometry.getAttribute('position');
+    const idx = cablesMesh.geometry.getAttribute('aIdx');
+    const lo = new Map<number, Vector3>(), hi = new Map<number, Vector3>();
+    for (let i = 0; i < pos.count; i++) {
+      const t = idx.getX(i);
+      const v = new Vector3(pos.getX(i), pos.getY(i), pos.getZ(i));
+      if (!lo.has(t) || v.y < lo.get(t)!.y) lo.set(t, v);
+      if (!hi.has(t) || v.y > hi.get(t)!.y) hi.set(t, v);
+    }
+    const nearest = (v: Vector3, pts: { x: number; z: number }[]) => pts.reduce((b, p, i) => (Math.hypot(p.x - v.x, p.z - v.z) < Math.hypot(pts[b].x - v.x, pts[b].z - v.z) ? i : b), 0);
+    const pairs = new Set<string>();
+    for (const [t, a] of lo) {
+      const node = nearest(a, nodes.map(([x, , z]) => ({ x, z })));
+      const leaf = nearest(hi.get(t)!, leafPos);
+      expect(hi.get(t)!.distanceTo(leafPos[leaf]), `cable ${t} ends at a leaf`).toBeLessThan(1);
+      pairs.add(`${node}:${leaf}`);
+    }
+    expect(lo.size).toBe(nodes.length * leaves.count);
+    expect(pairs.size).toBe(nodes.length * leaves.count);
+    // And every leaf uplinks to every spine.
+    const spines = (named(h, 'spine-switches')[0] as InstancedMesh).count;
+    const up = named(h, 'fabric-uplinks')[0] as Mesh;
+    expect(new Set(up.geometry.getAttribute('aIdx').array).size).toBe(leaves.count * spines);
+    check(h, 'rails');
+  });
+
+  it('cluster view bundles each node into one trunk, trays carry them back, and every tray fans out to every leaf', () => {
+    const gpus = 256; // 32 HGX nodes
+    const L = clusterLayout(gpus, 8, 32);
+    const cols = L.cols;
+    for (const id of ['ib-ndr', 'roce-400', 'roce-800']) {
+      const h = fabric(id, simulate(sized(gpus)), {}, sized(gpus));
+      const leaves = named(h, 'leaf-switches')[0] as InstancedMesh;
+      expect(leaves.count, id).toBe(8); // still one leaf per rail
+      expect((named(h, 'fabric-nics')[0] as InstancedMesh).count, id).toBe(32 * 8); // NIC rows stay on the nodes
+      const leafPos = Array.from({ length: leaves.count }, (_, i) => new Vector3().setFromMatrixPosition(new Matrix4().fromArray(leaves.instanceMatrix.array, i * 16)));
+      const mesh = named(h, 'fabric-cables')[0] as Mesh;
+      const pos = mesh.geometry.getAttribute('position');
+      const aIdx = mesh.geometry.getAttribute('aIdx');
+      // Tube centre line from its vertex rings (TubeGeometry: tubular + 1 rings of radial + 1 = 7 vertices).
+      const verts = new Map<number, Vector3[]>();
+      for (let i = 0; i < pos.count; i++) {
+        const t = aIdx.getX(i);
+        if (!verts.has(t)) verts.set(t, []);
+        verts.get(t)!.push(new Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+      }
+      const lines = [...verts.values()].map((vs) => {
+        const out: Vector3[] = [];
+        for (let k = 0; k + 7 <= vs.length; k += 7) out.push(vs.slice(k, k + 7).reduce((s, v) => s.add(v), new Vector3()).multiplyScalar(1 / 7));
+        return out;
+      });
+      const lanes = Math.ceil(cols / 2);
+      expect(lines.length, id).toBe(32 + lanes + lanes * 8); // trunks + trays + fans, not 32 × 8
+      const onLine = (p: Vector3, line: Vector3[]) => {
+        for (let k = 0; k + 1 < line.length; k++) {
+          const a = line[k], b = line[k + 1];
+          const ab = b.clone().sub(a);
+          const t = Math.min(1, Math.max(0, p.clone().sub(a).dot(ab) / Math.max(1e-9, ab.lengthSq())));
+          if (a.clone().addScaledVector(ab, t).distanceTo(p) < 0.08) return true;
+        }
+        return false;
+      };
+      // Every node's trunk starts at that node; BFS along end → (point on) next tube reaches every leaf.
+      for (const [x, , z] of L.nodePositions) {
+        const trunk = lines.findIndex((l) => Math.hypot(l[0].x - x, l[0].z - z) < 2.5 && l[0].y < 3);
+        expect(trunk, `${id}: node ${x},${z} has a trunk`).toBeGreaterThanOrEqual(0);
+        const seen = new Set([trunk]);
+        const queue = [trunk];
+        while (queue.length) {
+          const cur = lines[queue.shift()!];
+          const end = cur[cur.length - 1];
+          lines.forEach((l, j) => {
+            if (!seen.has(j) && onLine(end, l) && end.distanceTo(l[l.length - 1]) > 0.08) (seen.add(j), queue.push(j));
+          });
+        }
+        const reached = new Set<number>();
+        for (const j of seen) {
+          const end = lines[j][lines[j].length - 1];
+          leafPos.forEach((lp, k) => end.distanceTo(lp) < 1 && reached.add(k));
+        }
+        expect(reached.size, `${id}: node ${x},${z} reaches every leaf`).toBe(8);
+        // Trunks run low: well under the leaf row.
+        expect(Math.max(...lines[trunk].map((v) => v.y)), id).toBeLessThan(leafPos[0].y - 2);
+      }
+      // Lighter than one cable per (node, rail): fewer tubes and vertices.
+      expect(pos.count, id).toBeLessThan(32 * 8 * 21 * 7 * 0.5);
+      check(h, id);
+    }
+  });
+
+  it('InfiniBand sync: SHARP merges the uplinks at the root spine and one reduced band returns down', () => {
+    for (const id of ['ib-ndr', 'ib-xdr']) {
+      const h = fabric(id, SIM);
+      const ret = named(h, 'sharp-return')[0] as Mesh;
+      expect(ret, id).toBeDefined();
+      const up = named(h, 'fabric-uplinks')[0] as Mesh;
+      const upMat = up.material as ShaderMaterial;
+      const retMat = ret.material as ShaderMaterial;
+      const leaves = (named(h, 'leaf-switches')[0] as InstancedMesh).count;
+      const S = (named(h, 'spine-switches')[0] as InstancedMesh).count;
+      expect(new Set(ret.geometry.getAttribute('aIdx').array).size, id).toBe(leaves); // one return per leaf
+      expect(retMat.uniforms.uDash.value, id).toBe(1); // ONE reduced band
+      expect(upMat.uniforms.uDash.value as number, id).toBeGreaterThan(1); // several bands go up
+      const f = frame();
+      play(h, f, 'forward', 20);
+      expect(ret.visible, `${id} forward`).toBe(false);
+      const active = upMat.uniforms.uActive.value as number[];
+      for (let i = 0; i < leaves * S; i++) expect(active[i], `${id} forward ${i}`).toBe(1);
+      play(h, f, 'sync', 20);
+      expect(ret.visible, `${id} sync`).toBe(true);
+      const root = sharpRoot(S);
+      for (let r = 0; r < leaves; r++)
+        for (let s = 0; s < S; s++) {
+          const v = active[r * S + s];
+          if (s === root) expect(v, `${id} root uplink`).toBe(1);
+          else expect(v, `${id} side uplink`).toBeLessThan(0.5);
+        }
+      check(h, id);
+    }
+    for (const id of ['roce-400', 'roce-800', 'tpu-ici']) {
+      const h = fabric(id, SIM);
+      expect(named(h, 'sharp-return'), id).toHaveLength(0);
+      check(h, id);
+    }
+    // XDR draws one (thicker) link per port, not twin cores.
+    const tubes = (h: VisualHandle) => new Set((named(h, 'fabric-cables')[0] as Mesh).geometry.getAttribute('aIdx').array).size;
+    const ndr = fabric('ib-ndr', SIM), xdr = fabric('ib-xdr', SIM);
+    expect(tubes(xdr)).toBe(tubes(ndr));
+    check(ndr, 'ndr');
+    check(xdr, 'xdr');
+  });
+
+  it('RoCE 400 bands tint toward the ECN mark colour under load; InfiniBand keeps its colour', () => {
+    const tint = (id: string, over: number) => {
+      const h = fabric(id, SIM, { oversubscription: over });
+      const mat = cables(h);
+      const base = (mat.uniforms.uColor.value as Color).clone();
+      const f = frame();
+      play(h, f, 'sync', 90);
+      const d = (mat.uniforms.uColor.value as Color).clone().sub(base);
+      check(h, id);
+      return Math.abs(d.r) + Math.abs(d.g) + Math.abs(d.b);
+    };
+    expect(tint('roce-400', 1)).toBeGreaterThan(0.01);
+    expect(tint('ib-ndr', 4)).toBe(0);
+    expect(tint('roce-800', 4)).toBe(0);
+  });
+
+  it('TPU ICI: wrap-around arcs (and OCS prisms) only when the slice is a full cube / pod', () => {
+    const tpu = (accId: string, gpus: number) => {
+      const c = cloneConfig(BASE);
+      c.slots.hardware = { moduleId: accId, params: { ...c.slots.hardware.params, gpuCount: gpus } };
+      c.slots.fabric = { moduleId: 'tpu-ici', params: {} };
+      c.slots.parallelism.params = { ...c.slots.parallelism.params, tp: 4, pp: 1, virtualStages: 1 };
+      const h = fabric('tpu-ici', simulate(c), {}, c);
+      const out = { wrap: named(h, 'ici-wraparound').length > 0, ocs: named(h, 'fabric-ocs').length > 0, grid: named(h, 'fabric-cables').length > 0 };
+      check(h, `${accId}/${gpus}`);
+      return out;
+    };
+    expect(iciWrapAround(accel('tpu-v5p'), 32)).toBe(false);
+    expect(iciWrapAround(accel('tpu-v5p'), 64)).toBe(true);
+    expect(iciWrapAround(accel('tpu-v6e'), 128)).toBe(false);
+    expect(iciWrapAround(accel('tpu-v6e'), 256)).toBe(true);
+    expect(tpu('tpu-v5p', 32)).toEqual({ wrap: false, ocs: false, grid: true }); // 2×4×4: an open mesh
+    expect(tpu('tpu-v5p', 128)).toEqual({ wrap: true, ocs: true, grid: true }); // two full cubes
+    expect(tpu('tpu-v6e', 64)).toEqual({ wrap: false, ocs: false, grid: true }); // 8×8 slice of a 16×16 pod
+    expect(tpu('tpu-v6e', 256)).toEqual({ wrap: true, ocs: false, grid: true }); // full pod, 2D: no OCS
   });
 
   it('builds, animates and disposes for every fabric with and without a sim; reduced motion freezes the wire', () => {

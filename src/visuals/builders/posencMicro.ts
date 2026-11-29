@@ -68,9 +68,10 @@ export function buildRotaryMicro(params: Params, theme: Theme, ctx: VisualBuildC
   const cy = top + 0.22 + R;
   kit.root.add(plinth(kit, 12.2, PH, 2.6, FLOOR, CLAY.bone, 0.14, 'rotary-plinth'));
 
-  // Rings run pink (fast) → violet (slow) for RoPE, by the ramp for YaRN, idle grey when not rotated.
-  const pink = new Color(theme.slot.posenc), violet = new Color(theme.accent.violet), idle = new Color(CLAY_IDLE), tmp = new Color();
-  const ringColor = (i: number, out: Color) => (i >= active ? out.copy(idle) : isYarn ? yarnTint(theme, gamma[i], out) : out.copy(pink).lerp(violet, i / (K - 1)));
+  // RoPE rings are all one pink (their speed shows only in how far the hands turn per token): violet
+  // means "interpolated" in YaRN, which tints by its ramp. Idle grey when not rotated.
+  const pink = new Color(theme.slot.posenc), idle = new Color(CLAY_IDLE), tmp = new Color();
+  const ringColor = (i: number, out: Color) => (i >= active ? out.copy(idle) : isYarn ? yarnTint(theme, gamma[i], out) : out.copy(pink));
   const ringGeo = kit.bag.add(new TorusGeometry(R, 0.075, kit.seg(14, 8), kit.seg(72, 36)));
   const rings = instanced(kit, ringGeo, instanceClay(kit, { roughness: 0.65 }), K, 'unit-circles');
   const cradles = instanced(kit, roundedBoxGeo(kit, 0.62, 0.2, 0.5, 0.07), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), K, 'ring-cradles');

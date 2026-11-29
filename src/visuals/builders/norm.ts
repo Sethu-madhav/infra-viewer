@@ -1,16 +1,16 @@
-import { Color, Mesh, TorusGeometry, TubeGeometry, type InstancedMesh, type MeshPhysicalMaterial } from 'three';
+import { Color, LatheGeometry, Mesh, TorusGeometry, TubeGeometry, Vector2, type InstancedMesh, type MeshPhysicalMaterial } from 'three';
 import { reducedMotion } from '@/ui/motion';
-import type { LayerAnchors, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat, glassMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
-import { NORM_SPINE_X, normSites, qkNormRings, type NormSite } from '../lib/normSites';
+import { normSites, qkNormRings, type NormSite } from '../lib/normSites';
 import { FnCurve } from '../lib/geo';
 import { mesh } from '../lib/meshes';
 import { num } from '../lib/params';
 import { hash01 } from '../lib/rng';
 import { CLAY } from '../theme';
-import { ballGeo, beanGeo, CLAY_IDLE, clayMesh, CREAM, gaussBump, instanceClay, plinth, puckGeo, roundedBoxGeo, roundPlinth, washerGeo, wrap01 } from '../lib/clay';
+import { ballGeo, beanGeo, CLAY_IDLE, clayMesh, CREAM, gaussBump, instanceClay, plinth, puckGeo, roundedBoxGeo, roundPlinth, wrap01 } from '../lib/clay';
 
 /** Inner radius of a block collar (just outside the attention / FFN plinths). */
 const RING_IN = 3.05;
@@ -39,122 +39,259 @@ function placeHalo(kit: Kit, site: NormSite, scale: number): void {
 }
 
 /**
- * Standalone context for the collars (module library, `ctx.standalone`): a slim neutral residual
- * spine through them, faint frosted ghosts of the attention and FFN sub-blocks they wrap, small
- * beads where each sub-block adds back into the stream (the ⊕ at `residual1Y` / `residual2Y`), all
- * on a low plinth. Everything is unpainted or translucent so the coloured collars stay the subject.
- * Pre / sandwich collars ring the blocks, so the spine runs up their common axis; post collars hug
- * the layer's residual spine (x = NORM_SPINE_X), so the spine stands there and the ghosts beside it.
+ * Standalone (module library, `ctx.standalone`) hero collar: one collar, large, with an exaggerated
+ * profile (taller and wider than a layer collar, so the taper, LayerNorm's centring plate and DyT's
+ * tanh bell read as silhouettes from the library camera, which looks slightly down from the front).
+ * `k` overrides the height factor (layer collars use max(0.45, rOutScale)).
  */
-function normContext(kit: Kit, sites: NormSite[], A: LayerAnchors): void {
-  const { theme } = kit;
-  const post = sites.some((s) => s.x !== 0);
-  const spineX = post ? NORM_SPINE_X : 0;
-  const bh = A.blockHalfHeight;
-  const ghostR = post ? 2.4 : 2.75;
-  const ghostX = post ? NORM_SPINE_X + 0.95 + ghostR : 0;
-  const ghostH = 2 * (bh - 0.2);
-  const bone = new Color(CLAY.boneLight);
-  for (const [by, color, name] of [
-    [A.attentionY, theme.slot.attention, 'ghost-attention'],
-    [A.ffnY, theme.slot.ffn, 'ghost-ffn'],
-  ] as const) {
-    const ghost = mesh(kit, puckGeo(kit, ghostR, ghostH, 0.35), glassMat(kit, bone.clone().lerp(new Color(color), 0.14), { opacity: 0.17, emissiveIntensity: 0.1 }), name);
-    ghost.position.set(ghostX, by, 0);
-    kit.root.add(ghost);
-  }
-  let lo = A.attentionY - ghostH / 2, hi = -Infinity;
-  for (const s of sites) {
-    lo = Math.min(lo, s.y - 0.25);
-    hi = Math.max(hi, s.y);
-  }
-  const floorTop = lo - 0.25;
+interface CollarSite extends NormSite {
+  k?: number;
+}
+/** The hero collar: inner radius, radial and height factors. It spans y ∈ [−1.04, 0.64], up to r ≈ 3.04 (LayerNorm's plate). */
+export const NORM_HERO = { rIn: 1.2, s: 1.6, k: 4 } as const;
+const heroSite = (): CollarSite => ({ x: 0, y: 0, rIn: NORM_HERO.rIn, rOutScale: NORM_HERO.s, k: NORM_HERO.k });
+/** Height factor of a collar site. */
+const kOf = (s: CollarSite): number => s.k ?? Math.max(0.45, s.rOutScale);
+/** Ball scale on a collar site (the hero's balls follow its radial factor, not its stretched height). */
+const ballK = (s: CollarSite): number => (s.k ? Math.min(s.k, s.rOutScale) : kOf(s));
+/** Standalone plinth: top and radius (just wider than LayerNorm's hero plate). */
+const HERO_FLOOR = -2.3, HERO_PLINTH_R = 3.15;
+
+/**
+ * Standalone context around the hero collar: a small plinth, a short neutral residual spine stub
+ * through the collar, and a short frosted slice of the sub-block the collar feeds (above it: the
+ * flow runs up). Placement variants are not drawn here (the legend names them).
+ */
+function heroContext(kit: Kit): void {
   const PH = 0.3;
-  if (post) {
-    const x0 = spineX - 0.8, x1 = ghostX + ghostR + 0.3;
-    const base = plinth(kit, x1 - x0, PH, 2 * ghostR + 0.6, floorTop - PH, CLAY.bone, 0.14, 'norm-plinth');
-    base.position.x = (x0 + x1) / 2;
-    kit.root.add(base);
-  } else kit.root.add(roundPlinth(kit, RING_IN + 0.9, PH, floorTop - PH, CLAY.bone, 'norm-plinth'));
-  const spine = clayMesh(kit, beanGeo(kit, 0.09, hi + 0.7 - floorTop), CLAY_IDLE, { roughness: 0.8 }, 'norm-residual-spine');
-  spine.position.set(spineX, floorTop, 0);
+  kit.root.add(roundPlinth(kit, HERO_PLINTH_R, PH, HERO_FLOOR - PH, CLAY.bone, 'norm-plinth'));
+  const spine = clayMesh(kit, beanGeo(kit, 0.09, 2.0 - HERO_FLOOR), CLAY_IDLE, { roughness: 0.8 }, 'norm-residual-spine');
+  spine.position.set(0, HERO_FLOOR, 0);
   kit.root.add(spine);
-  const adds = instanced(kit, ballGeo(kit, 0.2), clayMat(kit, CLAY_IDLE, { roughness: 0.8 }), 2, 'norm-residual-adds');
-  setTRS(adds, 0, spineX, A.residual1Y, 0);
-  setTRS(adds, 1, spineX, A.residual2Y, 0);
-  commit(adds);
-  kit.root.add(adds);
+  const bone = new Color(CLAY.boneLight);
+  const ghost = mesh(kit, puckGeo(kit, 1.95, 0.8, 0.3), glassMat(kit, bone.lerp(new Color(kit.theme.slot.attention), 0.14), { opacity: 0.17, emissiveIntensity: 0.1 }), 'ghost-attention');
+  ghost.position.set(0, 1.29, 0);
+  kit.root.add(ghost);
+}
+
+/** Flow-cue beads: number, path ends, bead radius, and the standard spread the norm rescales to. */
+const FLOW = { n: 9, y0: HERO_FLOOR + 0.15, y1: 2.0, r: 0.11, unit: 0.5 } as const;
+/**
+ * Flow cue through the hero collar: beads climb the spine stub, each carrying one channel's value as
+ * an offset in the floor plane. Below the collar the offsets are uneven, off-centre and breathe with
+ * an input gain (`NORM_MICRO_GAIN`); through the collar they ease onto the norm's output:
+ * RMSNorm p · u / RMS(p) (unit spread, the offset survives), LayerNorm (p − μ) · u / σ (re-centred on
+ * the axis, unit spread), DyT p̂ · 0.95 · tanh(1.6 α |p|) per bead (no shared statistics, so it
+ * still follows the gain). Above the collar RMSNorm / LayerNorm beads hold still while the input
+ * breathes. Reduced motion holds the clock, so the beads hold one pose.
+ */
+function flowCue(kit: Kit, kind: 'rms' | 'layer' | 'dyt', alpha: number, color: string): { update(t: number, flow: number): void } {
+  const N = kit.low ? 6 : FLOW.n;
+  const beads = instanced(kit, ballGeo(kit, FLOW.r), instanceClay(kit, { roughness: 0.55 }), N, 'norm-flow');
+  kit.root.add(beads);
+  const px = new Float32Array(N), pz = new Float32Array(N), qx = new Float32Array(N), qz = new Float32Array(N);
+  const bx = new Float32Array(N), bz = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = 0.1 + 0.35 * hash01(11, i), th = i * 2.39996;
+    bx[i] = 0.35 + a * Math.cos(th); // a shared off-axis offset (+x, toward the camera's right) and uneven spread
+    bz[i] = a * Math.sin(th);
+  }
+  const inCol = new Color(kit.theme.accent.violet), outCol = new Color(color), tmp = new Color();
+  const yIn = HERO_COLLAR[0], yOut = HERO_COLLAR[1];
+  const G = NORM_MICRO_GAIN;
+  const update = (t: number, flow: number) => {
+    const g = G.lo + (G.hi - G.lo) * (0.5 - 0.5 * Math.cos((2 * Math.PI * t) / G.period));
+    let mx = 0, mz = 0, s2 = 0;
+    for (let i = 0; i < N; i++) {
+      px[i] = bx[i] * g;
+      pz[i] = bz[i] * g;
+      mx += px[i];
+      mz += pz[i];
+      s2 += px[i] * px[i] + pz[i] * pz[i];
+    }
+    mx /= N;
+    mz /= N;
+    const rms = Math.sqrt(s2 / N + NORM_EPS), sigma = Math.sqrt(Math.max(0, s2 / N - mx * mx - mz * mz) + NORM_EPS);
+    for (let i = 0; i < N; i++) {
+      if (kind === 'rms') {
+        qx[i] = (px[i] * FLOW.unit) / rms;
+        qz[i] = (pz[i] * FLOW.unit) / rms;
+      } else if (kind === 'layer') {
+        qx[i] = ((px[i] - mx) * FLOW.unit) / sigma;
+        qz[i] = ((pz[i] - mz) * FLOW.unit) / sigma;
+      } else {
+        const r = Math.hypot(px[i], pz[i]) + 1e-9, k = (0.95 * Math.tanh(1.6 * alpha * r)) / r;
+        qx[i] = px[i] * k;
+        qz[i] = pz[i] * k;
+      }
+      const y = FLOW.y0 + wrap01(flow * 0.25 + i / N) * (FLOW.y1 - FLOW.y0);
+      const w = smooth01((y - yIn) / (yOut - yIn));
+      setTRS(beads, i, px[i] + (qx[i] - px[i]) * w, y, pz[i] + (qz[i] - pz[i]) * w);
+      setColor(beads, i, tmp.copy(inCol).lerp(outCol, w));
+    }
+    commit(beads, true);
+  };
+  update(0, 0);
+  return { update };
 }
 
 /**
- * Normalisation collars: flat clay washers, one per site from `normSites` (pre: under attention and
- * the FFN plus the final norm before the LM head; sandwich: both sides of each sub-block plus the
- * final norm; post: small collars hugging the residual spine just above each ⊕ add), plus two small
- * Q/K rings over the attention diorama when `qkNorm`. The cream balls riding a collar count its
- * reductions: RMSNorm is one cobalt washer with one ball (the RMS); LayerNorm is a stepped pair (ice
- * under teal) with a ball on each step (the mean, then the variance), counter-orbiting. In backward
- * the collars lean toward the phase colour: γ (and β) are the norm's only weights and get gradients.
+ * A lathe-profile corner in collar units: `d` is the radial offset from the collar's inner radius
+ * (× the site's rOutScale), `y` the height about the collar centre (× its height factor), `fillet`
+ * the corner's rounding (0: a plain sample point).
+ */
+type Corner = readonly [d: number, y: number, fillet: number];
+
+/**
+ * Closed lathe loop through `corners` (counter-clockwise in (r, y), so LatheGeometry's normals face
+ * out), each corner rounded by a quadratic fillet; it starts and ends mid first edge (the bottom),
+ * so the seam sits on a flat face.
+ */
+function roundedLoop(corners: readonly Corner[], rIn: number, s: number, k: number, steps: number): Vector2[] {
+  const n = corners.length;
+  const P = (i: number) => {
+    const c = corners[((i % n) + n) % n];
+    return new Vector2(rIn + c[0] * s, c[1] * k);
+  };
+  const pts: Vector2[] = [P(0).lerp(P(1), 0.5)];
+  for (let j = 1; j <= n; j++) {
+    const c = P(j), prev = P(j - 1), next = P(j + 1);
+    const la = c.distanceTo(prev), lb = c.distanceTo(next);
+    const t = Math.min(corners[j % n][2] * Math.min(s, k), 0.45 * la, 0.45 * lb);
+    if (t <= 1e-4) {
+      pts.push(c);
+      continue;
+    }
+    const a = c.clone().lerp(prev, t / la), b = c.clone().lerp(next, t / lb);
+    for (let q = 0; q <= steps; q++) {
+      const u = q / steps, w0 = (1 - u) * (1 - u), w1 = 2 * (1 - u) * u, w2 = u * u;
+      pts.push(new Vector2(w0 * a.x + w1 * c.x + w2 * b.x, w0 * a.y + w1 * c.y + w2 * b.y));
+    }
+  }
+  pts.push(pts[0].clone());
+  return pts;
+}
+
+/**
+ * Collar profiles, all shallow funnels along the flow (it runs up the layer): wide on the input
+ * side (bottom), narrow on the output side (top), spanning y ∈ [−0.26, 0.16] about the site, so
+ * every collar reads as "squeeze to a standard size" and still fits the gap under / over its block.
+ * - RMSNorm: one plain taper (a trapezoid in silhouette), x / RMS(x).
+ * - LayerNorm: a slimmer taper standing on a flat ice centring plate that sticks out past it on both
+ *   sides, outward as a base step (silhouette: a step under a trapezoid) and inward toward the axis
+ *   as a lip: first re-centre (− μ), then rescale (/ σ).
+ * - DyT: an S-curved bell whose outer wall follows tanh (a flat hem, a steep waist, a flat top), with
+ *   the squashing donut sitting on its narrow top.
+ */
+const RMS_TAPER: Corner[] = [[0.15, -0.26, 0.07], [0.95, -0.26, 0.07], [0.45, 0.16, 0.08], [-0.05, 0.16, 0.06]];
+const LN_TAPER: Corner[] = [[0.12, -0.15, 0.04], [0.82, -0.15, 0.05], [0.42, 0.16, 0.08], [-0.05, 0.16, 0.06]];
+const LN_CENTRE: Corner[] = [[-0.55, -0.26, 0.05], [1.15, -0.26, 0.05], [1.15, -0.14, 0.05], [-0.55, -0.14, 0.05]];
+/** The hero's plate reaches in less far, so the flow-cue beads clear its inner lip. */
+const LN_CENTRE_HERO: Corner[] = [[-0.1, -0.26, 0.05], [1.15, -0.26, 0.05], [1.15, -0.14, 0.05], [-0.1, -0.14, 0.05]];
+/** DyT lip outer wall: d(y) = 0.58 − 0.36·tanh((y + 0.12) / 0.05), hem at y = −0.26, top tucked into the donut at y = 0.02. */
+const DYT_LIP: Corner[] = (() => {
+  const pts: Corner[] = [[0.2, -0.26, 0.03]];
+  const N = 14;
+  for (let i = 0; i <= N; i++) {
+    const y = -0.26 + (0.28 * i) / N;
+    pts.push([0.58 - 0.36 * Math.tanh((y + 0.12) / 0.05), y, i === 0 || i === N ? 0.03 : 0]);
+  }
+  pts.push([0.2, 0.02, 0.03]);
+  return pts;
+})();
+/** Collar extent below / above its site (×k0): the halo and standalone plinth clear it. */
+const COLLAR_LO = -0.26;
+/** Collar extent above its site (×k0). */
+const COLLAR_HI = 0.16;
+/** The hero collar's input (bottom) and output (top) heights. */
+const HERO_COLLAR = [COLLAR_LO * NORM_HERO.k, COLLAR_HI * NORM_HERO.k] as const;
+/** Selection-halo radius for a block collar: just outside the widest rim (LayerNorm's plate at 4.2). */
+const HALO_R = RING_IN + 1.25;
+
+/** One cream ball riding a collar ledge at radial offset `d`, height `y`, circling in `dir`. */
+interface CollarBall {
+  d: number;
+  y: number;
+  r: number;
+  dir: number;
+}
+
+/**
+ * Normalisation collars: one shallow clay funnel per site from `normSites` (pre: under attention
+ * and the FFN plus the final norm before the LM head; sandwich: both sides of each sub-block plus
+ * the final norm; post: small collars hugging the residual spine just above each ⊕ add), plus two
+ * small Q/K rings over the attention diorama when `qkNorm`. Wide at the input side, narrow at the
+ * output side: the norm rescales whatever comes in to a standard size. The cream balls count its
+ * reductions: RMSNorm is one cobalt taper with one ball on its rim (the RMS); LayerNorm is a teal
+ * taper on an ice centring plate, one ball on the plate's inner lip near the axis (the mean, taken out
+ * first) and one on the taper rim (the variance), counter-orbiting. In backward the collars lean
+ * toward the phase colour: γ (and β) are the norm's only weights and get gradients.
  */
 export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext, kind: 'rms' | 'layer'): VisualHandle {
   const kit = createKit(theme, ctx, kind === 'rms' ? 'rmsnorm' : 'layernorm');
   const A = ctx.anchors;
-  const sites = normSites(params, A);
+  const hero = !!ctx.standalone;
+  const sites: CollarSite[] = hero ? [heroSite()] : normSites(params, A);
   const color = kind === 'rms' ? theme.accent.cobalt : theme.accent.ice;
-  // [outer radius on a block collar, height, y offset, colour, ball radius] per step of the collar.
-  const steps: [number, number, number, string, number][] =
+  // Parts per collar: [profile, colour, name suffix]; the first is the main taper (`norm-rings` / `final-norm`).
+  const parts: [Corner[], string, string][] =
     kind === 'rms'
-      ? [[3.55, 0.2, 0, theme.accent.cobalt, 0.17]]
+      ? [[RMS_TAPER, theme.accent.cobalt, '']]
       : [
-          [3.75, 0.16, -0.08, theme.accent.ice, 0.14],
-          [3.4, 0.16, 0.08, theme.accent.teal, 0.13],
+          [LN_TAPER, theme.accent.teal, ''],
+          [hero ? LN_CENTRE_HERO : LN_CENTRE, theme.accent.ice, '-centre'],
         ];
-  const nS = sites.length;
-  const balls = instanced(kit, ballGeo(kit), clayMat(kit, CREAM, { roughness: 0.55 }), nS * steps.length, 'norm-balls');
-  // Per site: ledge radius and ball radius per step, and a height factor for the small collars.
-  const ledge = new Float32Array(nS * steps.length), ballR = new Float32Array(nS * steps.length), hk = new Float32Array(nS);
+  const ballsDef: CollarBall[] =
+    kind === 'rms'
+      ? [{ d: 0.2, y: 0.16, r: 0.17, dir: 1 }]
+      : [
+          { d: hero ? -0.03 : -0.22, y: -0.14, r: 0.14, dir: 1 },
+          { d: 0.18, y: 0.16, r: 0.13, dir: -1 },
+        ];
+  const nS = sites.length, nK = ballsDef.length;
+  const balls = instanced(kit, ballGeo(kit), clayMat(kit, CREAM, { roughness: 0.55 }), nS * nK, 'norm-balls');
+  // Per site and ball: ledge radius, ledge height and ball radius (the small collars scale them down).
+  const ledge = new Float32Array(nS * nK), ledgeY = new Float32Array(nS * nK), ballR = new Float32Array(nS * nK);
   const index = new Map<NormSite, number>();
   sites.forEach((s, i) => index.set(s, i));
-  const mats = steps.map(([, , , c]) => clayMat(kit, c, { roughness: 0.75 }));
+  const mats = parts.map(([, c]) => clayMat(kit, c, { roughness: 0.75 }));
+  const steps = kit.low ? 2 : 4;
   for (const group of groupSites(sites)) {
     const s0 = group[0];
-    const k0 = Math.max(0.45, s0.rOutScale);
-    const rOut = steps.map(([ro]) => s0.rIn + (ro - RING_IN) * s0.rOutScale);
-    steps.forEach(([, h, dy], k) => {
-      const base = s0.name ?? 'norm-rings';
-      const rings = instanced(kit, washerGeo(kit, s0.rIn, rOut[k], h * k0), mats[k], group.length, k === 0 ? base : `${base}-upper`);
-      group.forEach((s, j) => setTRS(rings, j, s.x, s.y + dy * k0, 0));
+    const k0 = kOf(s0);
+    const base = s0.name ?? 'norm-rings';
+    parts.forEach(([corners, , suffix], p) => {
+      const geo = kit.bag.add(new LatheGeometry(roundedLoop(corners, s0.rIn, s0.rOutScale, k0, steps), kit.seg(96, 48)));
+      const rings = instanced(kit, geo, mats[p], group.length, `${base}${suffix}`);
+      group.forEach((s, j) => setTRS(rings, j, s.x, s.y, 0));
       commit(rings);
       kit.root.add(rings);
     });
     for (const s of group) {
       const i = index.get(s)!;
-      hk[i] = k0;
-      steps.forEach(([, , , , r], k) => {
-        // Each ball rides the exposed ledge of its step: on LayerNorm the lower washer sticks out
-        // past the upper one, so both balls stay visible.
-        ledge[i * steps.length + k] = k + 1 < steps.length ? (rOut[k] + rOut[k + 1]) / 2 : (s.rIn + rOut[k]) / 2;
-        ballR[i * steps.length + k] = r * k0;
+      ballsDef.forEach((b, k) => {
+        const r = b.r * ballK(s);
+        ledge[i * nK + k] = s.rIn + b.d * s.rOutScale;
+        ballR[i * nK + k] = r;
+        ledgeY[i * nK + k] = b.y * k0 + r * 0.85;
       });
     }
   }
   kit.root.add(balls);
-  const qkRings = qkNormRings(kit, params, A, kind === 'rms' ? color : theme.accent.teal, kind);
-  if (ctx.standalone) normContext(kit, sites, A);
-  const nK = steps.length;
-  const dys = new Float32Array(nK), hs = new Float32Array(nK);
-  for (let k = 0; k < nK; k++) {
-    hs[k] = steps[k][1];
-    dys[k] = steps[k][2];
-  }
+  // Standalone: one hero collar with its context and flow cue; QK-Norm rings belong to the layer view.
+  const qkRings = hero ? null : qkNormRings(kit, params, A, kind === 'rms' ? color : theme.accent.teal, kind);
+  const cue = hero ? (heroContext(kit), flowCue(kit, kind, 0.5, kind === 'rms' ? theme.accent.cobalt : theme.accent.teal)) : null;
+  const dirs = new Float32Array(nK);
+  for (let k = 0; k < nK; k++) dirs[k] = ballsDef[k].dir;
   const place = (t: number, flow: number) => {
     for (let s = 0; s < nS; s++) {
       const site = sites[s];
       for (let k = 0; k < nK; k++) {
         // Mean and variance circle in opposite directions so the two passes read as two.
-        const a = flow * 0.6 * (k === 0 ? 1 : -1) + s * Math.PI * 0.75 + k * Math.PI;
+        const a = flow * 0.6 * dirs[k] + s * Math.PI * 0.75 + k * Math.PI;
         const bob = 0.015 * Math.sin(t * 2.4 + s + k);
         const j = s * nK + k, r = ballR[j];
-        setTRS(balls, j, site.x + Math.cos(a) * ledge[j], site.y + (dys[k] + hs[k] / 2) * hk[s] + r * 0.85 + bob, Math.sin(a) * ledge[j], 0, 0, 0, r);
+        setTRS(balls, j, site.x + Math.cos(a) * ledge[j], site.y + ledgeY[j] + bob, Math.sin(a) * ledge[j], 0, 0, 0, r);
       }
     }
     commit(balls);
@@ -163,71 +300,78 @@ export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext,
   const baseCols = mats.map((m) => m.color.clone());
   let glow = 0;
   const s0 = sites[0];
-  const haloR = RING_IN + 0.85;
   const handle = finishKit(kit, {
-    radius: 3.9,
-    halo: { radius: haloR, y: s0.y - 0.12, color },
+    radius: HALO_R,
+    halo: { radius: HALO_R, y: hero ? HERO_FLOOR + 0.02 : s0.y + (COLLAR_LO - 0.04) * kOf(s0), color },
     update(a) {
       place(a.t, a.flow);
       qkRings?.update(a.t, a.flow);
+      cue?.update(a.t, a.flow);
       // Backward: the collars hold the norm's only weights (γ, and β on LayerNorm), which receive gradients.
       glow += ((a.phase === 'backward' ? 1 : 0) - glow) * Math.min(1, a.dt * 4);
-      for (let k = 0; k < nK; k++) mats[k].color.copy(baseCols[k]).lerp(a.phaseColor, glow * GRAD_TINT);
+      for (let k = 0; k < mats.length; k++) mats[k].color.copy(baseCols[k]).lerp(a.phaseColor, glow * GRAD_TINT);
     },
   });
-  placeHalo(kit, s0, (s0.rIn + 0.55) / haloR);
+  placeHalo(kit, s0, hero ? (HERO_PLINTH_R + 0.15) / HALO_R : (s0.rIn + 1.25 * s0.rOutScale) / HALO_R);
   return handle;
 }
 
 /**
  * DyT: y = γ·tanh(α·x) + β. A rose clay donut per norm site (same `normSites` as RMSNorm, so a
- * hot-swap keeps the collars in place) and no ball on it, because DyT has no mean / variance
- * reduction to carry. The donuts squash flat and spring back along tanh(α·…): a larger α saturates
- * sooner, so the squash turns into a hard clamp. In backward the donuts lean toward the phase colour:
- * γ, β and the per-site scalar α all receive gradients.
+ * hot-swap keeps the collars in place) on an S-curved bell whose outer wall follows tanh: wide
+ * hem on the input side, narrow top on the output side, with flat (saturated) ends. No ball rides
+ * it, because DyT has no mean / variance reduction to carry. The donuts squash flat and spring back
+ * along tanh(α·…): a larger α saturates sooner, so the squash turns into a hard clamp. In backward the
+ * collars lean toward the phase colour: γ, β and the per-site scalar α all receive gradients.
  */
 export function buildDyt(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'dyt');
   const A = ctx.anchors;
-  const sites = normSites(params, A);
+  const hero = !!ctx.standalone;
+  const sites: CollarSite[] = hero ? [heroSite()] : normSites(params, A);
   const alpha = num(params, 'alpha', 0.5, 0.1, 4);
   const rose = theme.accent.rose;
   const mat = clayMat(kit, rose, { roughness: 0.7 });
   const rings: Mesh[] = [];
   for (const group of groupSites(sites)) {
     const s0 = group[0];
-    const k0 = Math.max(0.45, s0.rOutScale);
-    const geo = kit.bag.add(new TorusGeometry(s0.rIn + 0.3 * s0.rOutScale, 0.14 * k0, kit.seg(16, 8), kit.seg(128, 48)));
+    const k0 = kOf(s0);
+    const geo = kit.bag.add(new TorusGeometry(s0.rIn + 0.3 * s0.rOutScale, 0.14 * ballK(s0) * (hero ? 1.6 : 1), kit.seg(16, 8), kit.seg(128, 48)));
     geo.rotateX(Math.PI / 2);
+    const lipGeo = kit.bag.add(new LatheGeometry(roundedLoop(DYT_LIP, s0.rIn, s0.rOutScale, k0, kit.low ? 2 : 3), kit.seg(96, 48)));
+    const lips = instanced(kit, lipGeo, mat, group.length, s0.name ? `${s0.name}-lip` : 'dyt-lip');
+    group.forEach((s, j) => setTRS(lips, j, s.x, s.y, 0));
+    commit(lips);
+    kit.root.add(lips);
     for (const s of group) {
       const m = new Mesh(geo, mat);
       m.name = s.name ?? 'dyt-collar';
-      m.position.set(s.x, s.y, 0);
+      m.position.set(s.x, s.y + 0.02 * k0, 0);
       kit.root.add(m);
       rings.push(m);
     }
   }
-  const qk = qkNormRings(kit, params, A, rose, 'dyt', alpha); // only when qkNorm is on
-  if (ctx.standalone) normContext(kit, sites, A);
+  const qk = hero ? null : qkNormRings(kit, params, A, rose, 'dyt', alpha); // only when qkNorm is on (layer view)
+  const cue = hero ? (heroContext(kit), flowCue(kit, 'dyt', alpha, rose)) : null;
   const baseCol = mat.color.clone();
   let glow = 0;
   const s0 = sites[0];
-  const haloR = 3.85;
   const handle = finishKit(kit, {
-    radius: 3.7,
-    halo: { radius: haloR, y: s0.y - 0.1, color: rose },
+    radius: HALO_R,
+    halo: { radius: HALO_R, y: hero ? HERO_FLOOR + 0.02 : s0.y + (COLLAR_LO - 0.04) * kOf(s0), color: rose },
     update(a) {
       for (let i = 0; i < rings.length; i++) {
         const k = Math.tanh(alpha * 4 * Math.sin(a.flow * 2.2 + i)) * (0.35 + 0.65 * a.activity);
         rings[i].scale.set(1 + 0.012 * k, 1 - 0.22 * k, 1 + 0.012 * k);
       }
       qk?.update(a.t, a.flow);
+      cue?.update(a.t, a.flow);
       // Backward: γ, β and the scalar α of every DyT site receive gradients.
       glow += ((a.phase === 'backward' ? 1 : 0) - glow) * Math.min(1, a.dt * 4);
       mat.color.copy(baseCol).lerp(a.phaseColor, glow * GRAD_TINT);
     },
   });
-  placeHalo(kit, s0, (s0.rIn + 0.55) / (RING_IN + 0.8));
+  placeHalo(kit, s0, hero ? (HERO_PLINTH_R + 0.15) / HALO_R : (s0.rIn + 1.25 * s0.rOutScale) / HALO_R);
   return handle;
 }
 
@@ -251,7 +395,6 @@ function shelfRow(kit: Kit, n: number, width: number, shelfW: number, y: number,
   const dx = width / n;
   return { mesh, n, x0: -width / 2 + dx / 2, dx, y };
 }
-
 
 /** Signed value → world y on a shelf: positive values stand on the board, negative ones hang under it. */
 function shelfY(r: Shelf, v: number, scale: number): number {
@@ -277,27 +420,45 @@ function segAt(r: Shelf, m: InstancedMesh, i: number, a: number, b: number, scal
  * the three norms differ: RMSNorm and LayerNorm divide it back out, DyT does not.
  */
 export const NORM_MICRO_GAIN = { lo: 0.35, hi: 1.15, period: 8 } as const;
+/**
+ * The work shelf's cycle (fractions of `period` visual seconds): a copy of the raw channels first
+ * slides by −μ (LayerNorm only; RMSNorm holds) during `slide`, then rescales to unit spread during
+ * `squeeze`, then holds the result. Reduced motion holds the finished pose.
+ */
+export const NORM_MICRO_STEPS = { period: 5, slide: [0.12, 0.38], squeeze: [0.5, 0.78] } as const;
 /** ε inside the square root (PyTorch's LayerNorm / RMSNorm default order of magnitude). */
 const NORM_EPS = 1e-5;
+/** Mean of the sampled raw channels before the gain: a clear positive offset, so RMSNorm's output stays lopsided. */
+const RAW_MEAN = 1.1;
+
+const smooth01 = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
 /**
- * Norm micro: one token's channels before and after the norm, each a shelf of clay bars, with the
- * reduction (or its absence) as an instrument on the stage between them. A global input gain
- * (`NORM_MICRO_GAIN`) breathes the raw channels every frame and the outputs are recomputed from the
- * drawn inputs, so the shelves show what normalisation does, not only its parts:
- * - `raw-x` (bottom): signed activations with a positive mean and 2–3 outlier spikes (coral),
- *   re-sampled each step and scaled by the gain;
- * - stage: RMSNorm has a cobalt caliper whose jaws measure RMS(x) (they breathe with the gain) with one
- *   cream ball sweeping the sum of squares; LayerNorm has an ice mean bar at μ (one ball) and a teal
- *   variance caliper spanning μ ± σ (a second ball, counter-moving); DyT has nothing on the stage (no
- *   reduction) and a side plot of tanh(α·x) whose slope is α, with one bead per channel riding it;
- * - `norm-y` (top): the normalised value x̂ per channel (x / RMS(x), (x − μ) / σ, or tanh(α·x)) between
- *   two ink rails at ±1 (`unit-rails`: unit RMS / unit σ; DyT's `tanh-plates`: the ±1 asymptotes), an
- *   ice `out-mean` tick at mean(x̂) (above zero for RMSNorm, which keeps the input's offset; on zero for
- *   LayerNorm, which removes it), gold `gamma-caps` spanning x̂ → γ·x̂ and, where there is a β, teal
- *   `beta-shims` spanning γ·x̂ → γ·x̂ + β, so the shim end (cap end for RMSNorm) is the true output y.
- *   RMSNorm / LayerNorm bars hold still while the input breathes; DyT bars grow and shrink with it and
- *   the outliers flatten against the ±1 plates.
+ * Norm micro: one token's channels before and after the norm, each a shelf of clay bars, with what
+ * the norm does in between. A global input gain (`NORM_MICRO_GAIN`) breathes the raw channels every
+ * frame and the outputs are recomputed from the drawn inputs, so the shelves show what normalisation
+ * does, not only its parts:
+ * - `raw-x` (bottom): signed activations with a clear positive mean (`RAW_MEAN`) and 2–3 outlier
+ *   spikes (coral), re-sampled each step and scaled by the gain; a cream highlight sweeps them (the
+ *   reduction reading every channel; DyT has none);
+ * - `work-x` (middle, RMSNorm / LayerNorm): the same channels going through the norm's steps on a
+ *   cycle (`NORM_MICRO_STEPS`). LayerNorm slides the whole row by −μ first (the ice `mean-bar` rides
+ *   down onto the zero line), then squeezes it about zero to unit σ; RMSNorm only squeezes about zero
+ *   to unit RMS, and its ice `kept-mean` tick never reaches zero (the offset survives). The bars turn
+ *   from the input colour to the norm's colour as they are rescaled. A gauge at the right end
+ *   (`rms-caliper` / `var-caliper`: ink stem, ink notch at 1, coloured slider) measures the row's
+ *   spread (RMS about zero, σ about the mean, so LayerNorm's slider rides down with the mean) and
+ *   lands on the notch when the squeeze finishes. Cream balls ride the measured levels (one for
+ *   RMSNorm; mean and σ for LayerNorm, counter-moving);
+ * - DyT has no work row (no statistics): a side plot of tanh(α·x) whose slope is α, one bead per
+ *   channel riding it, each bent on its own;
+ * - `norm-y` (top): x̂ per channel (x / RMS(x), (x − μ) / σ, or tanh(α·x)). RMSNorm / LayerNorm carry a
+ *   `spread-gauge` with a single "RMS = 1" / "σ = 1" notch (a level, not a wall: outliers rightly
+ *   cross 1); DyT has hard ink `tanh-plates` at ±1, its true bounds. An ice `out-mean` tick at mean(x̂)
+ *   (above zero for RMSNorm, on zero for LayerNorm), gold `gamma-caps` spanning x̂ → γ·x̂ and, where
+ *   there is a β, teal `beta-shims` spanning γ·x̂ → γ·x̂ + β, so the shim end (cap end for RMSNorm) is
+ *   the true output y. RMSNorm / LayerNorm bars hold still while the input breathes; DyT bars grow and
+ *   shrink with it and the outliers flatten against the ±1 plates.
  * - backward: the γ caps glow in the phase colour in proportion to |x̂| (∂L/∂γ = ∂L/∂y · x̂), the β shims
  *   uniformly (∂L/∂β = ∂L/∂y) and, on DyT, the tanh curve (the one scalar α also gets a gradient).
  */
@@ -308,9 +469,9 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
   const dyt = kind === 'dyt';
   const hasBeta = kind !== 'rms';
   const FLOOR = -4.8, TOP = FLOOR + 0.4;
-  const RAW_Y = -2.6, MID_Y = -0.35, OUT_Y = 3.5;
-  // Raw values are drawn at S_RAW world units per unit (|x| ≤ RAW_MAX), outputs at S_OUT (|y| ≤ OUT_MAX).
-  const SW = 8.6, BW = 7.6, S_RAW = 0.4, RAW_MAX = 4, S_OUT = 0.42, OUT_MAX = 4.6;
+  const RAW_Y = -2.85, WORK_Y = 0.35, OUT_Y = 4.3;
+  // Raw and work values are drawn at S_RAW world units per unit (|x| ≤ RAW_MAX), outputs at S_OUT (|y| ≤ OUT_MAX).
+  const SW = 8.6, BW = 7.6, S_RAW = 0.36, RAW_MAX = 4, S_OUT = 0.42, OUT_MAX = 4.6;
   const color = kind === 'rms' ? theme.accent.cobalt : kind === 'layer' ? theme.accent.teal : theme.accent.rose;
   const base = plinth(kit, dyt ? 13.6 : 10.0, 0.4, 2.4, FLOOR, CLAY.bone, 0.16, 'micro-plinth');
   base.position.x = dyt ? 1.8 : 0;
@@ -323,9 +484,12 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
   kit.root.add(posts);
   const raw = shelfRow(kit, C, BW, SW, RAW_Y, 'raw-x');
   const out = shelfRow(kit, C, BW, SW, OUT_Y, 'norm-y');
-  const stage = clayMesh(kit, roundedBoxGeo(kit, SW, 0.08, 0.5, 0.04), CLAY.boneLight, { roughness: 0.85 }, 'stage-rail');
-  stage.position.set(0, MID_Y, 0);
-  kit.root.add(stage);
+  const work = dyt ? null : shelfRow(kit, C, BW, SW, WORK_Y, 'work-x');
+  if (dyt) {
+    const stage = clayMesh(kit, roundedBoxGeo(kit, SW, 0.08, 0.5, 0.04), CLAY.boneLight, { roughness: 0.85 }, 'stage-rail');
+    stage.position.set(0, WORK_Y, 0);
+    kit.root.add(stage);
+  }
 
   const gamma = new Float32Array(C), beta = new Float32Array(C);
   for (let i = 0; i < C; i++) {
@@ -338,34 +502,56 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
   kit.root.add(caps);
   const shims = hasBeta ? instanced(kit, softUnit, instanceClay(kit, { roughness: 0.7 }), C, 'beta-shims') : null;
   if (shims) kit.root.add(shims);
-  // ±1 reference rails behind the output bars: unit RMS (RMSNorm), unit σ about 0 (LayerNorm), the tanh asymptotes (DyT).
-  const rails = instanced(kit, unit, clayMat(kit, CLAY.ink, { roughness: 0.8 }), 2, dyt ? 'tanh-plates' : 'unit-rails');
-  setTRS(rails, 0, 0, shelfY(out, 1, S_OUT), -0.24, 0, 0, 0, BW + 0.3, 0.045, 0.06);
-  setTRS(rails, 1, 0, shelfY(out, -1, S_OUT), -0.24, 0, 0, 0, BW + 0.3, 0.045, 0.06);
-  commit(rails);
-  kit.root.add(rails);
+  const ink = new Color(CLAY.ink), accent = new Color(color);
+  // Spread gauges (RMSNorm / LayerNorm): [0] ink stem, [1] ink notch at spread 1, [2] the measured spread as a coloured slider.
+  const GX = BW / 2 + 0.38, GZ = 0.26;
+  const gauge = (r: Shelf, scale: number, stemTop: number, name: string) => {
+    const g = instanced(kit, unit, instanceClay(kit, { roughness: 0.75 }), 3, name);
+    const y0 = shelfY(r, 0, scale), y1 = shelfY(r, stemTop, scale);
+    setTRS(g, 0, GX, (y0 + y1) / 2, GZ - 0.06, 0, 0, 0, 0.05, y1 - y0, 0.05);
+    setTRS(g, 1, GX, shelfY(r, 1, scale), GZ - 0.06, 0, 0, 0, 0.42, 0.05, 0.12);
+    setColor(g, 0, ink);
+    setColor(g, 1, ink);
+    setColor(g, 2, accent);
+    commit(g, true);
+    kit.root.add(g);
+    return g;
+  };
+  /** Slider [2] of a gauge spanning values a → b. */
+  const slide = (g: InstancedMesh, r: Shelf, a: number, b: number, scale: number) => {
+    const ya = shelfY(r, a, scale), yb = shelfY(r, b, scale);
+    setTRS(g, 2, GX, (ya + yb) / 2, GZ, 0, 0, 0, 0.15, Math.max(0.03, Math.abs(yb - ya)), 0.1);
+    commit(g);
+  };
+  const outGauge = dyt ? null : gauge(out, S_OUT, 1.6, 'spread-gauge');
+  if (dyt) {
+    // DyT's true bounds: tanh never leaves ±1, so these are walls.
+    const plates = instanced(kit, unit, clayMat(kit, CLAY.ink, { roughness: 0.8 }), 2, 'tanh-plates');
+    setTRS(plates, 0, 0, shelfY(out, 1, S_OUT), -0.24, 0, 0, 0, BW + 0.3, 0.045, 0.06);
+    setTRS(plates, 1, 0, shelfY(out, -1, S_OUT), -0.24, 0, 0, 0, BW + 0.3, 0.045, 0.06);
+    commit(plates);
+    kit.root.add(plates);
+  }
   const outMean = clayMesh(kit, roundedBoxGeo(kit, BW + 0.2, 0.05, 0.05, 0.02), theme.accent.ice, { roughness: 0.7 }, 'out-mean');
   outMean.position.set(0, OUT_Y + 0.05, 0.22);
   kit.root.add(outMean);
 
-  // Stage instruments, all unit cubes scaled per frame.
+  // Stage instruments.
   const ballMat = clayMat(kit, CREAM, { roughness: 0.55 });
-  let caliper: InstancedMesh | null = null, meanBar: Mesh | null = null, varCal: InstancedMesh | null = null, beads: InstancedMesh | null = null;
+  let workGauge: InstancedMesh | null = null, meanTick: Mesh | null = null, beads: InstancedMesh | null = null;
   let curveMat: MeshPhysicalMaterial | null = null;
   const balls: Mesh[] = [];
-  const PX = 6.6, PY = 0.6, XS = 1 / RAW_MAX, YS = 0.7;
-  if (kind === 'rms') {
-    caliper = instanced(kit, unit, clayMat(kit, theme.accent.cobalt, { roughness: 0.7 }), 3, 'rms-caliper');
-    kit.root.add(caliper);
-    balls.push(clayMesh(kit, ballGeo(kit, 0.13), CREAM, { roughness: 0.55 }, 'rms-ball'));
-  } else if (kind === 'layer') {
-    meanBar = new Mesh(unit, clayMat(kit, theme.accent.ice, { roughness: 0.7 }));
-    meanBar.name = 'mean-bar';
-    varCal = instanced(kit, unit, clayMat(kit, theme.accent.teal, { roughness: 0.7 }), 4, 'var-caliper');
-    kit.root.add(meanBar, varCal);
-    balls.push(new Mesh(ballGeo(kit, 0.13), ballMat), new Mesh(ballGeo(kit, 0.13), ballMat));
-    balls[0].name = 'mean-ball';
-    balls[1].name = 'var-ball';
+  const PX = 6.6, PY = WORK_Y + 0.5, XS = 1 / RAW_MAX, YS = 0.7;
+  if (work) {
+    workGauge = gauge(work, S_RAW, 2.8, kind === 'rms' ? 'rms-caliper' : 'var-caliper');
+    meanTick = new Mesh(unit, clayMat(kit, theme.accent.ice, { roughness: 0.7 }));
+    meanTick.name = kind === 'rms' ? 'kept-mean' : 'mean-bar';
+    meanTick.scale.set(BW + 0.3, 0.07, 0.06);
+    kit.root.add(meanTick);
+    if (kind === 'rms') balls.push(new Mesh(ballGeo(kit, 0.13), ballMat));
+    else balls.push(new Mesh(ballGeo(kit, 0.13), ballMat), new Mesh(ballGeo(kit, 0.13), ballMat));
+    balls[0].name = kind === 'rms' ? 'rms-ball' : 'mean-ball';
+    if (balls[1]) balls[1].name = 'var-ball';
   } else {
     // Side plot: tanh(α·x) over the drawn input range as a clay tube on a little standing board.
     const board = clayMesh(kit, roundedBoxGeo(kit, 2.2, 2.0, 0.16, 0.07), CLAY.boneLight, { roughness: 0.85 }, 'plot-board');
@@ -390,12 +576,12 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
 
   // xv: the step's sample; xd: the drawn (gain-scaled) inputs; zv: the normalised x̂ computed from xd.
   const xv = new Float32Array(C), xd = new Float32Array(C), zv = new Float32Array(C), spikeAt = new Uint8Array(C);
-  let rms = 1, mu = 0, sigma = 1, zMean = 0, zMax = 1;
-  const rawCol = new Color(theme.accent.violet), spike = new Color(theme.accent.coral), hot = new Color(CREAM), outCol = new Color(color), tmp = new Color();
+  let rms = 1, mu = 0, sigma = 1, zMean = 0, zMax = 1, zSpread = 1;
+  const rawCol = new Color(theme.accent.violet), spike = new Color(theme.accent.coral), hot = new Color(CREAM), outCol = accent, tmp = new Color();
   const gold = new Color(theme.accent.gold), teal = new Color(theme.accent.teal), rose = new Color(theme.accent.rose);
   const resample = (seed: number) => {
     for (let i = 0; i < C; i++) {
-      xv[i] = 0.5 + (hash01(seed, i) - 0.5) * 1.6;
+      xv[i] = RAW_MEAN + (hash01(seed, i) - 0.5) * 1.2;
       spikeAt[i] = 0;
     }
     const nO = 2 + (hash01(seed, 99) > 0.5 ? 1 : 0);
@@ -423,13 +609,17 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
     sigma = Math.sqrt(Math.max(0, s2 / C - mu * mu) + NORM_EPS);
     zMean = 0;
     zMax = 1e-6;
+    let z2 = 0;
     for (let i = 0; i < C; i++) {
       const z = kind === 'rms' ? xd[i] / rms : kind === 'layer' ? (xd[i] - mu) / sigma : Math.tanh(alpha * xd[i]);
       zv[i] = z;
       zMean += z;
+      z2 += z * z;
       zMax = Math.max(zMax, Math.abs(z));
     }
     zMean /= C;
+    // The output gauge reads the same statistic the norm fixed: RMS(x̂) for RMSNorm, σ(x̂) for LayerNorm.
+    zSpread = kind === 'layer' ? Math.sqrt(Math.max(0, z2 / C - zMean * zMean)) : Math.sqrt(z2 / C);
     for (let i = 0; i < C; i++) barAt(raw, raw.mesh, i, xd[i], S_RAW, 0.06, raw.dx * 0.66, 0.32);
     commit(raw.mesh);
     if (beads) {
@@ -446,6 +636,7 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
     commit(raw.mesh, true);
   };
   const clampOut = (v: number) => Math.max(-OUT_MAX, Math.min(OUT_MAX, v));
+  const clampRaw = (v: number) => Math.max(-RAW_MAX, Math.min(RAW_MAX, v));
   /** x̂ bars, γ segments x̂ → γ·x̂, β segments γ·x̂ → γ·x̂ + β, the mean tick; `glow` tints the parameters that get gradients. */
   const layOut = (glow: number, phaseCol: Color) => {
     for (let i = 0; i < C; i++) {
@@ -462,57 +653,66 @@ export function buildNormMicro(params: Params, theme: Theme, ctx: VisualBuildCon
     commit(out.mesh, true);
     commit(caps, true);
     if (shims) commit(shims, true);
-    outMean.position.y = shelfY(out, Math.abs(zMean) < 1e-6 ? 0 : clampOut(zMean), S_OUT);
+    const m0 = Math.abs(zMean) < 1e-6 ? 0 : clampOut(zMean);
+    outMean.position.y = shelfY(out, m0, S_OUT);
+    if (outGauge) slide(outGauge, out, kind === 'layer' ? m0 : 0, m0 * (kind === 'layer' ? 1 : 0) + zSpread, S_OUT);
     if (curveMat) curveMat.color.copy(rose).lerp(phaseCol, glow * 0.55);
   };
-  const xL = -BW / 2, jawX = BW / 2 + 0.35;
-  const layStage = (u: number) => {
-    if (caliper) {
-      // Jaws measure RMS(x) against the raw bars' scale; the ball sweeps the crossbar (Σx²).
-      const h = Math.max(0.04, Math.min(2.4, rms * S_RAW));
-      setTRS(caliper, 0, -jawX, MID_Y + h / 2, 0, 0, 0, 0, 0.14, h, 0.3);
-      setTRS(caliper, 1, jawX, MID_Y + h / 2, 0, 0, 0, 0, 0.14, h, 0.3);
-      setTRS(caliper, 2, 0, MID_Y + h, 0, 0, 0, 0, 2 * jawX + 0.14, 0.1, 0.3);
-      commit(caliper);
-      balls[0].position.set(xL + BW * u, MID_Y + h + 0.18, 0);
-    } else if (meanBar && varCal) {
-      const ym = MID_Y + 0.9 + mu * S_RAW;
-      const hs = Math.max(0.03, Math.min(0.75, sigma * S_RAW));
-      meanBar.position.set(0, ym, 0.05);
-      meanBar.scale.set(BW + 0.3, 0.09, 0.3);
-      setTRS(varCal, 0, -jawX, ym, 0, 0, 0, 0, 0.14, 2 * hs, 0.28);
-      setTRS(varCal, 1, jawX, ym, 0, 0, 0, 0, 0.14, 2 * hs, 0.28);
-      setTRS(varCal, 2, 0, ym + hs, -0.05, 0, 0, 0, 2 * jawX, 0.07, 0.24);
-      setTRS(varCal, 3, 0, ym - hs, -0.05, 0, 0, 0, 2 * jawX, 0.07, 0.24);
-      commit(varCal);
-      balls[0].position.set(xL + BW * u, ym + 0.17, 0.1);
-      balls[1].position.set(xL + BW * (1 - u), ym + hs + 0.15, -0.05);
+  /**
+   * The work shelf at slide progress `sh` and squeeze progress `sq` (0..1 each): w = (x − sh·μ) · (1/s)^sq
+   * with s = σ (LayerNorm) or RMS (RMSNorm), so it starts as a copy of x and ends on x̂.
+   */
+  const layWork = (sh: number, sq: number, u: number) => {
+    if (!work || !workGauge || !meanTick) return;
+    const shift = kind === 'layer' ? sh * mu : 0;
+    const sc = Math.pow(kind === 'layer' ? sigma : rms, -sq);
+    tmp.copy(rawCol).lerp(outCol, sq);
+    for (let i = 0; i < C; i++) {
+      barAt(work, work.mesh, i, clampRaw((xd[i] - shift) * sc), S_RAW, 0.06, work.dx * 0.66, 0.32);
+      setColor(work.mesh, i, tmp);
+    }
+    commit(work.mesh, true);
+    const wMean = clampRaw((mu - shift) * sc);
+    const ym = shelfY(work, Math.abs(wMean) < 1e-6 ? 0 : wMean, S_RAW);
+    meanTick.position.set(0, ym, 0.22);
+    const lo = kind === 'layer' ? wMean : 0;
+    const hi = clampRaw(lo + (kind === 'layer' ? sigma : rms) * sc);
+    slide(workGauge, work, lo, hi, S_RAW);
+    const yh = shelfY(work, hi, S_RAW);
+    if (kind === 'rms') balls[0].position.set(-BW / 2 + BW * u, yh + 0.14, 0.3);
+    else {
+      balls[0].position.set(-BW / 2 + BW * u, ym + 0.14, 0.3);
+      balls[1].position.set(-BW / 2 + BW * (1 - u), yh + 0.14, 0.3);
     }
   };
-  const G = NORM_MICRO_GAIN;
+  const G = NORM_MICRO_GAIN, P = NORM_MICRO_STEPS;
   let last = -1;
   let glow = 0;
-  // Static pose (also the reduced-motion pose): the gain at its peak, where DyT saturates hardest.
+  // Static pose (also the reduced-motion pose): the gain at its peak, where DyT saturates hardest, and the steps finished.
   resample(1);
   compute(G.hi);
   layOut(0, outCol);
   paintRaw(0);
-  layStage(0);
+  layWork(1, 1, 0);
   return finishKit(kit, {
-    radius: dyt ? 7 : 5.6,
+    radius: dyt ? 7.4 : 6.8,
     update(a) {
       const s = a.stepIndex < 0 ? Math.floor(a.t / 3) : a.stepIndex;
       if (s !== last) {
         last = s;
         resample(s + 1);
       }
-      const g = reducedMotion() ? G.hi : G.lo + (G.hi - G.lo) * (0.5 - 0.5 * Math.cos((2 * Math.PI * a.t) / G.period));
+      const still = reducedMotion();
+      const g = still ? G.hi : G.lo + (G.hi - G.lo) * (0.5 - 0.5 * Math.cos((2 * Math.PI * a.t) / G.period));
       compute(g);
       glow += ((a.phase === 'backward' ? 1 : 0) - glow) * Math.min(1, a.dt * 5);
       layOut(glow, a.phaseColor);
       const u = wrap01(a.flow * 0.3);
       paintRaw(u);
-      layStage(u);
+      const c = wrap01(a.t / P.period);
+      const sh = still ? 1 : smooth01((c - P.slide[0]) / (P.slide[1] - P.slide[0]));
+      const sq = still ? 1 : smooth01((c - P.squeeze[0]) / (P.squeeze[1] - P.squeeze[0]));
+      layWork(sh, sq, u);
     },
   });
 }

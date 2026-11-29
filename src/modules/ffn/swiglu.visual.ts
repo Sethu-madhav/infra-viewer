@@ -2,7 +2,7 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { buildGatedFfn } from '@/visuals/builders/ffn';
 import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 
-/** SwiGLU: coral W_up and gold W_gate slab towers under a ⊙ W_down bridge, with the true SiLU curve plotted in front. */
+/** SwiGLU: coral W_up and gold W_gate slab towers under a ⊙ cap and the narrow W_down slab, with the true SiLU plaque on the gate tower. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildGatedFfn(params, theme, ctx, 'swiglu');
 }

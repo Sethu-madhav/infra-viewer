@@ -3,7 +3,8 @@ import { Box3, BufferGeometry, Color, Group, InstancedMesh, LineSegments, Materi
 import type { ArchConfig, FrameState, Params, SimulationResult, SlotId, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from './theme';
-import { BETA1, BETA2, E2M1, E4M3, E5M2, adafactorBeta, adamMoments, pipeSlots, pipeWork, quantizeCode, railAmax, stageBusy, stageStart } from './builders/glyphs';
+import { CLAY_IDLE } from './lib/clay';
+import { BETA1, BETA2, DESCENT_STEPS, E2M1, E4M3, E5M2, Q_ANG, Q_SIZE, adafactorBeta, adamMoments, adamStepLen, ballRestY, bowlSurfaceY, haloRadius, SLICE_MIN, sliceWidth, tierHeights, pipeSlots, pipeWork, quantizeCode, railAmax, stageBusy, stageStart } from './builders/glyphs';
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock('@/ui/motion', () => ({ reducedMotion: () => motion.reduced, useReducedMotion: () => motion.reduced }));
@@ -250,7 +251,15 @@ describe('precision quantiser rail', () => {
       return { fwd, bwd: im(h, 'quant-ticks').count };
     });
     expect(ticks.fwd).toBeGreaterThan(ticks.bwd);
-    expect(ticks).toEqual({ fwd: 23, bwd: 16 });
+    expect(ticks).toEqual({ fwd: 15, bwd: 12 }); // fat ticks ≥ 0.05 apart; finer codes merge into the comb
+    // Blockwise (DeepSeek-V3) and MXFP8 stay E4M3 in backward: the grid does not coarsen.
+    for (const recipe of ['blockwise', 'mxfp8'])
+      expect(build('precision', 'fp8', { recipe }, (h) => {
+        const f = run(h, 'forward', 0.5, 3);
+        const fwd = im(h, 'quant-ticks').count;
+        run(h, 'backward', 0.5, 3, 60, f);
+        return im(h, 'quant-ticks').count - fwd;
+      }), recipe).toBe(0);
     expect(build('precision', 'nvfp4', {}, (h) => (run(h, 'forward', 0.5, 2), im(h, 'quant-ticks').count))).toBe(8);
     const fp32 = build('precision', 'fp32', {}, (h) => ({ ticks: has(h, 'quant-ticks'), comb: obj(h, 'quant-comb').visible, w: obj(h, 'quant-comb').scale.x }));
     expect(fp32).toEqual({ ticks: false, comb: true, w: expect.closeTo(1.8, 5) });
@@ -307,6 +316,64 @@ describe('precision quantiser rail', () => {
   });
 });
 
+describe('precision word wall', () => {
+  const read = (id: string, p: Params = {}, phase: TrainingPhase = 'forward') =>
+    build('precision', id, p, (h) => {
+      run(h, phase, 0.5, 0, 3);
+      const cells = im(h, 'bit-cells');
+      const count = (hex: string) => {
+        const want = new Color(hex).getHex();
+        let n = 0;
+        for (let i = 0; i < cells.count; i++) if (colorAt(cells, i).getHex() === want) n++;
+        return n;
+      };
+      const w = obj<Group>(h, 'word-wall');
+      return { n: cells.count, rows: w.userData.rows, cols: w.userData.cols, sign: count(THEME.accent.magenta), exp: count(THEME.accent.gold), man: count(THEME.accent.cyan), idle: count(CLAY_IDLE) };
+    });
+
+  it('tile count is the bit count: FP32 4×8, BF16 2×8, FP8 1×8, NVFP4 half a row, fields in IEEE proportions', () => {
+    expect(read('fp32', { tf32: false })).toEqual({ n: 32, rows: 4, cols: 8, sign: 1, exp: 8, man: 23, idle: 0 });
+    expect(read('bf16')).toEqual({ n: 16, rows: 2, cols: 8, sign: 1, exp: 8, man: 7, idle: 0 });
+    expect(read('fp8')).toEqual({ n: 8, rows: 1, cols: 8, sign: 1, exp: 4, man: 3, idle: 0 });
+    expect(read('nvfp4')).toEqual({ n: 4, rows: 1, cols: 4, sign: 1, exp: 2, man: 1, idle: 0 });
+    // TF32: 13 trailing mantissa tiles truncated (unpainted), 19 of 32 active.
+    expect(read('fp32', { tf32: true })).toEqual({ n: 32, rows: 4, cols: 8, sign: 1, exp: 8, man: 10, idle: 13 });
+  });
+
+  it('BF16 keeps FP32\'s exponent tiles and cuts only the mantissa', () => {
+    const fp32 = read('fp32', { tf32: false }), bf16 = read('bf16');
+    expect(bf16.exp).toBe(fp32.exp);
+    expect(bf16.man).toBeLessThan(fp32.man / 3);
+  });
+
+  it('reads in order: sign top-left, then left to right and down; the wall faces the viewer and never spins', () => {
+    build('precision', 'fp32', { tf32: false }, (h) => {
+      const cells = im(h, 'bit-cells');
+      run(h, 'forward', 0.5, 0, 40);
+      const p = (i: number) => (cells.getMatrixAt(i, m4), new Vector3().setFromMatrixPosition(m4));
+      for (let i = 1; i < 8; i++) expect(p(i).x).toBeGreaterThan(p(i - 1).x);
+      expect(p(8).y).toBeLessThan(p(0).y - 0.15);
+      expect(p(8).x).toBeCloseTo(p(0).x, 3);
+      expect(scaleAxis(cells, 0, 2)).toBeGreaterThan(0.1); // thick clay tiles: a readable side profile
+      expect(obj(h, 'word-wall').rotation.y).toBe(0);
+      inEnvelope(partBox(h, 'word-wall'), 'fp32 wall');
+      expect(partBox(h, 'word-wall').getSize(new Vector3()).x).toBeLessThan(1.9);
+    });
+  });
+
+  it('only the hybrid FP8 recipe flips E4M3 → E5M2 in backward; blockwise and MXFP8 stay E4M3', () => {
+    expect(read('fp8', { recipe: 'tensorwise' }, 'backward')).toMatchObject({ exp: 5, man: 2 });
+    expect(read('fp8', { recipe: 'blockwise' }, 'backward')).toMatchObject({ exp: 4, man: 3 });
+    expect(read('fp8', { recipe: 'mxfp8' }, 'backward')).toMatchObject({ exp: 4, man: 3 });
+  });
+
+  it('TF32 pulse runs faster than plain FP32; NVFP4 keeps a block-scale tile, the tensor-scale apex and the Hadamard frame', () => {
+    const rate = (tf32: boolean) => build('precision', 'fp32', { tf32 }, (h) => obj(h, 'word-wall').userData.waveRate as number);
+    expect(rate(true)).toBeGreaterThan(rate(false) * 2);
+    expect(build('precision', 'nvfp4', {}, (h) => [has(h, 'block-scale'), has(h, 'tensor-scale'), has(h, 'hadamard-frame'), has(h, 'bf16-cap'), has(h, 'sr-pips')])).toEqual([true, true, true, false, false]);
+  });
+});
+
 /* ───────────────────────────── Optimizer ───────────────────────────── */
 
 describe('optimizer state choreography', () => {
@@ -322,7 +389,7 @@ describe('optimizer state choreography', () => {
     expect(m0 / Math.hypot(s.mx, s.my)).toBeGreaterThan(v0 / s.v);
   });
 
-  it('AdamW: gradient bead only in backward → early sync; m reaches its new value before v; the orb steps', () => {
+  it('AdamW: gradient arrow only in backward → early sync; m reaches its new value before v; then the ball steps', () => {
     const r = build('optimizer', 'adamw', {}, (h) => {
       const bead = obj(h, 'grad-bead'), m = obj(h, 'moment-m'), v = obj(h, 'moment-v'), orb = obj(h, 'param-orb');
       const f = run(h, 'forward', 0.5, K);
@@ -334,29 +401,119 @@ describe('optimizer state choreography', () => {
       run(h, 'sync', 1, K, 5, f);
       const m1 = m.userData.ema, v1 = v.userData.ema;
       run(h, 'sync', 0.4, K, 5, f);
-      return { beadFwd, beadBwd, stepFwd, step: orb.userData.step, mP: (m.userData.ema - m0) / (m1 - m0), vP: (v.userData.ema - v0) / (v1 - v0), beadLate: (run(h, 'sync', 0.8, K, 5, f), bead.visible) };
+      const at4 = { step: orb.userData.step, mP: (m.userData.ema - m0) / (m1 - m0), vP: (v.userData.ema - v0) / (v1 - v0) };
+      run(h, 'sync', 0.7, K, 5, f);
+      return { beadFwd, beadBwd, stepFwd, at4, step: orb.userData.step, beadLate: bead.visible };
     });
     expect(r.beadFwd).toBe(false);
     expect(r.beadBwd).toBe(true);
     expect(r.beadLate).toBe(false);
     expect(r.stepFwd).toBe(0);
-    expect(r.step).toBeGreaterThan(0.01);
-    expect(r.mP).toBeGreaterThan(0.95);
-    expect(r.vP).toBeLessThan(0.5);
+    expect(r.at4.step).toBe(0); // the ball waits for m and v
+    expect(r.at4.mP).toBeGreaterThan(0.95);
+    expect(r.at4.vP).toBeLessThan(0.5);
+    expect(r.step).toBeGreaterThan(0.03);
   });
 
-  it('8-bit Adam: moments snap onto the code grid at requantisation and the block studs flash', () => {
+  it('every optimizer walks the ball down the loss dish: distance to the centre falls each step, then re-seeds outward', () => {
+    for (const id of POLICY.optimizer) {
+      const r = build('optimizer', id, {}, (h) => {
+        const orb = obj(h, 'param-orb');
+        const f = frame();
+        const d: number[] = [];
+        for (let k = 8; k <= 12; k++) {
+          run(h, 'forward', 0.9, k, 3, f);
+          run(h, 'sync', 1, k, 3, f);
+          d.push(orb.userData.dist);
+        }
+        return { d, dish: has(h, 'loss-dish'), trail: im(h, 'step-trail').count };
+      });
+      expect(r.dish, id).toBe(true);
+      expect(r.trail, id).toBe(DESCENT_STEPS);
+      for (let i = 1; i < DESCENT_STEPS; i++) expect(r.d[i], `${id} step ${i}`).toBeLessThan(r.d[i - 1] - 1e-3);
+      expect(r.d[DESCENT_STEPS], `${id} re-seed`).toBeGreaterThan(r.d[DESCENT_STEPS - 1]); // step 12 starts a new descent on the rim
+    }
+  });
+
+  it('the loss bowl is concave (depth ≈ 0.4 of its radius) and the ball rests on its slope; trail discs stay visible', () => {
+    for (const id of POLICY.optimizer) {
+      const r = build('optimizer', id, {}, (h) => {
+        const dish = obj<Group>(h, 'loss-dish').userData as { R: number; D: number; y0: number };
+        const orb = obj(h, 'param-orb'), trail = im(h, 'step-trail');
+        const f = frame();
+        const rest: number[] = [];
+        let minDisc = Infinity, discs = 0;
+        for (let k = 8; k <= 11; k++) {
+          run(h, 'sync', 1, k, 3, f);
+          const p = orb.position;
+          const rr = Math.hypot(p.x, p.z);
+          const surf = dish.y0 + dish.D * (rr / dish.R) ** 2;
+          // Centre over the surface: the ball radius stretched by the slope (tangent contact).
+          const s = (2 * dish.D * rr) / (dish.R * dish.R);
+          rest.push((p.y - surf) / Math.sqrt(1 + s * s));
+          for (let i = 0; i < trail.userData.shown; i++) {
+            discs++;
+            minDisc = Math.min(minDisc, trail.userData.discRadius * scaleAxis(trail, i, 0));
+          }
+        }
+        return { ratio: dish.D / dish.R, R: dish.R, rest, minDisc, discs, ballR: (orb.geometry as unknown as { parameters: { radius: number } }).parameters.radius };
+      });
+      expect(r.ratio, id).toBeGreaterThanOrEqual(0.35);
+      expect(r.ratio, id).toBeLessThanOrEqual(0.45);
+      if (id !== 'muon') for (const x of r.rest) expect(x, `${id}: ball on the slope`).toBeCloseTo(r.ballR, 3);
+      expect(r.R / r.ballR, id).toBeGreaterThanOrEqual(4);
+      expect(r.R / r.ballR, id).toBeLessThanOrEqual(5);
+      expect(r.discs, id).toBeGreaterThan(0);
+      expect(r.minDisc, `${id}: trail disc radius`).toBeGreaterThan(0.05);
+    }
+    expect(ballRestY(0)).toBeCloseTo(bowlSurfaceY(0) + 0.2, 9);
+  });
+
+  it('Muon: the gimbal rings travel with the ball, centred just above it', () => {
+    const r = build('optimizer', 'muon', {}, (h) => {
+      const g = obj<Group>(h, 'ns-gimbal'), orb = obj(h, 'param-orb');
+      const f = frame();
+      const d: number[] = [];
+      for (const [ph, pt] of [['forward', 0.5], ['sync', 0.5], ['sync', 1]] as const) {
+        run(h, ph, pt, 9, 3, f);
+        d.push(g.position.distanceTo(orb.position));
+      }
+      return d;
+    });
+    for (const x of r) expect(x).toBeLessThan(0.25);
+  });
+
+  it('v halo: radius grows with the second moment, and a bigger v shortens the step', () => {
+    expect(haloRadius(0.25)).toBeLessThan(haloRadius(0.5));
+    expect(haloRadius(0.5)).toBeLessThan(haloRadius(1));
+    expect(adamStepLen(0.5, 0.25)).toBeGreaterThan(adamStepLen(0.5, 0.5));
+    expect(adamStepLen(0.5, 0.5)).toBeGreaterThan(adamStepLen(0.5, 1));
+    // Drawn halo = haloRadius(v̂) of the value it shows.
+    const r = build('optimizer', 'adamw', {}, (h) => {
+      const v = obj(h, 'moment-v');
+      run(h, 'sync', 1, K, 5);
+      return { radius: v.userData.radius, vs: v.userData.ema, drawn: v.scale.x * 0.4 };
+    });
+    expect(r.radius).toBeCloseTo(haloRadius(r.vs * r.vs), 6);
+    expect(r.drawn).toBeCloseTo(r.radius, 6);
+  });
+
+  it('8-bit Adam: state at a quarter of AdamW\'s volume; m and v snap onto the code grid at requantisation and the block studs flash', () => {
+    const vol = (id: string) => build('optimizer', id, {}, (h) => h.object.userData.stateVolume as number);
+    expect(vol('adam8bit') / vol('adamw')).toBeCloseTo(0.25, 2);
     const r = build('optimizer', 'adam8bit', {}, (h) => {
-      const m = obj(h, 'moment-m');
+      const m = obj(h, 'moment-m'), v = obj(h, 'moment-v');
       const studMat = im(h, 'quant-blocks').material as MeshPhysicalMaterial;
       const f = run(h, 'sync', 0.5, K);
       const mid = { ang: m.userData.angle, c: studMat.color.clone() };
-      run(h, 'sync', 0.92, K, 5, f);
-      return { mid, snapAng: m.userData.angle, snapEma: m.userData.ema, c: studMat.color.clone() };
+      run(h, 'sync', 0.94, K, 5, f);
+      return { mid, snapAng: m.userData.angle, snapEma: m.userData.ema, snapV: v.userData.ema, c: studMat.color.clone(), notches: im(h, 'code-notches').count };
     });
-    const q = (2 * Math.PI) / 32;
+    const q = (2 * Math.PI) / Q_ANG;
+    expect(r.notches).toBe(Q_ANG);
     expect(Math.abs(r.snapAng / q - Math.round(r.snapAng / q))).toBeLessThan(1e-6);
-    expect(Math.abs(r.snapEma * 8 - Math.round(r.snapEma * 8))).toBeLessThan(1e-6);
+    expect(Math.abs(r.snapEma * Q_SIZE - Math.round(r.snapEma * Q_SIZE))).toBeLessThan(1e-6);
+    expect(Math.abs(r.snapV * Q_SIZE - Math.round(r.snapV * Q_SIZE))).toBeLessThan(1e-6);
     expect(Math.abs(r.mid.ang / q - Math.round(r.mid.ang / q))).toBeGreaterThan(1e-4); // mid-glide: off the grid
     expect(dist(r.c, new Color(THEME.accent.amber))).toBeGreaterThan(0.05);
     expect(dist(r.mid.c, new Color(THEME.accent.amber))).toBeLessThan(1e-4);
@@ -399,6 +556,11 @@ describe('optimizer state choreography', () => {
     });
     r.a.forEach((x, i) => expect(x).toBeCloseTo(r.b[i], 6)); // held until the update
     expect(r.a.some((x, i) => Math.abs(x - r.c[i]) > 1e-3)).toBe(true);
+    // Stored factors are solid clay; the reconstructed outer product is glass.
+    const mats = build('optimizer', 'adafactor', {}, (h) => ({ bars: im(h, 'factor-bars').material as Material, op: im(h, 'outer-product').material as Material }));
+    expect(mats.bars.transparent).toBe(false);
+    expect(mats.op.transparent).toBe(true);
+    expect(mats.op.opacity).toBeLessThan(0.5);
   });
 });
 
@@ -417,8 +579,12 @@ describe('recompute memory gauge', () => {
     const pcts = [0, 40, 80, 100].map((pct) => peakOf('recompute-full', { checkpointedPct: pct }, eager));
     expect(pcts[0]).toBeCloseTo(1, 6);
     for (let i = 1; i < pcts.length; i++) expect(pcts[i]).toBeLessThanOrEqual(pcts[i - 1] + 1e-9);
-    // FlashAttention never stores the core, so selective saves almost nothing over none.
-    expect(peakOf('recompute-selective', {}, { kernel: 'flash-attention' })).toBeGreaterThan(0.95);
+    // FlashAttention never stores the core, so selective only drops the norm / activation outputs: clearly
+    // below none, still well above full.
+    const flash = { kernel: 'flash-attention' };
+    const selF = peakOf('recompute-selective', {}, flash);
+    expect(selF).toBeLessThan(0.8);
+    expect(selF).toBeGreaterThan(peakOf('recompute-full', { checkpointedPct: 100 }, flash) + 0.3);
   });
 
   it('fills in forward, peaks at the loss, drains in backward and is empty in sync', () => {
@@ -442,19 +608,93 @@ describe('recompute memory gauge', () => {
     }
   });
 
-  it('a dropped slab adds a transient recompute bump in backward', () => {
+  it('a recomputed layer adds a transient working-buffer bump in backward (one real layer of nLayers)', () => {
     const r = build('recompute', 'recompute-full', { checkpointedPct: 100 }, (h) => {
       const g = obj(h, 'memory-gauge');
       const f = frame();
-      let max = 0;
+      let max = 0, bump = 0;
       for (let k = 0; k <= 40; k++) {
         run(h, 'backward', k / 40, 0, 1, f);
         max = Math.max(max, g.userData.level);
+        bump = Math.max(bump, g.userData.recompute);
       }
       run(h, 'loss', 0.5, 0, 1, f);
-      return { max, loss: g.userData.level };
+      return { max, bump, loss: g.userData.level, peak: g.userData.peak };
     });
-    expect(r.max).toBeGreaterThan(r.loss + 0.05);
+    expect(r.bump).toBeCloseTo(1 / 32, 3); // one whole layer of 32 being re-run
+    expect(r.max).toBeGreaterThan(r.loss + 0.02);
+    expect(r.max).toBeLessThanOrEqual(r.peak + 1e-9);
+  });
+});
+
+describe('recompute layer slabs', () => {
+  const FLASH = { kernel: 'flash-attention' }, EAGER = { kernel: 'eager-attention' };
+  const read = (id: string, p: Params = {}, swap: Partial<Record<SlotId, string>> = FLASH, phase: TrainingPhase = 'loss', phaseT = 0.5) =>
+    build('recompute', id, p, (h) => {
+      run(h, phase, phaseT, 0, 2);
+      const s = im(h, 'activations');
+      const plugs = has(h, 'recompute-plugs') ? im(h, 'recompute-plugs') : null;
+      return {
+        sy: [0, 1, 2, 3, 4, 5].map((i) => scaleAxis(s, i, 1)),
+        notch: s.userData.notch as { width: number } | null,
+        extruded: s.geometry.type === 'ExtrudeGeometry',
+        flat: (s.userData.flat as boolean[]).filter(Boolean).length,
+        plug2: plugs ? scaleAxis(plugs, 2, 0) : -1,
+        level: obj(h, 'memory-gauge').userData.level as number,
+        peak: obj(h, 'memory-gauge').userData.peak as number,
+      };
+    }, ctxWith('recompute', swap));
+  // Layer 2 (centre 2.5/6) is recomputed when the descending gradient front is just above it.
+  const REC2 = 1 - (2.5 / 6 + 0.1);
+
+  it('none keeps every layer whole: full slabs, no notch, no slivers', () => {
+    for (const swap of [FLASH, EAGER]) {
+      const r = read('recompute-none', {}, swap);
+      expect(r).toMatchObject({ notch: null, extruded: false, flat: 0, plug2: -1 });
+      for (const v of r.sy) expect(v).toBeCloseTo(1, 6);
+    }
+  });
+
+  it('selective carves a notch out of every layer (with FlashAttention too) and refills it ahead of the gradient', () => {
+    for (const swap of [FLASH, EAGER]) {
+      const rest = read('recompute-selective', {}, swap);
+      expect(rest.extruded, swap.kernel).toBe(true);
+      expect(rest.notch!.width, swap.kernel).toBeGreaterThan(0.15);
+      expect(rest.flat).toBe(0);
+      for (const v of rest.sy) expect(v).toBeCloseTo(1, 6); // the body stays full height
+      expect(rest.plug2).toBeLessThan(0.01);
+      expect(read('recompute-selective', {}, swap, 'backward', REC2).plug2, swap.kernel).toBeGreaterThan(0.6);
+    }
+    // The eager core (5as/h) is a bigger bite than the norm / activation outputs alone.
+    expect(read('recompute-selective', {}, EAGER).notch!.width).toBeGreaterThan(read('recompute-selective', {}, FLASH).notch!.width);
+  });
+
+  it('full flattens checkpointed layers to an input sliver that re-inflates ahead of the gradient', () => {
+    const rest = read('recompute-full', { checkpointedPct: 100 });
+    expect(rest).toMatchObject({ notch: null, flat: 6 });
+    for (const v of rest.sy) expect(v).toBeCloseTo(0.25, 3);
+    expect(read('recompute-full', { checkpointedPct: 100 }, FLASH, 'backward', REC2).sy[2]).toBeGreaterThan(0.85);
+    expect(read('recompute-full', { checkpointedPct: 50 }).flat).toBe(3);
+    expect(read('recompute-full', { checkpointedPct: 0 }).flat).toBe(0);
+  });
+
+  it('gauge ordering none > selective > full, both kernels, at the peak and at the loss', () => {
+    for (const swap of [FLASH, EAGER]) {
+      const none = read('recompute-none', {}, swap), sel = read('recompute-selective', {}, swap), full = read('recompute-full', { checkpointedPct: 100 }, swap);
+      expect(none.peak, swap.kernel).toBeGreaterThan(sel.peak);
+      expect(sel.peak, swap.kernel).toBeGreaterThan(full.peak);
+      expect(none.level, swap.kernel).toBeGreaterThan(sel.level);
+      expect(sel.level, swap.kernel).toBeGreaterThan(full.level);
+    }
+  });
+
+  it('the gauge is a fat column as tall as the layer stack', () => {
+    build('recompute', 'recompute-none', {}, (h) => {
+      const tube = partBox(h, 'memory-tube').getSize(new Vector3());
+      const stack = partBox(h, 'activations').getSize(new Vector3());
+      expect(tube.x).toBeGreaterThan(0.3);
+      expect(tube.y).toBeGreaterThan(stack.y - 0.05);
+    });
   });
 });
 
@@ -477,24 +717,32 @@ describe('parallelism comm and pipeline behaviour', () => {
     // 256 GPUs / pp 4 → dp 64; 512 seqs / 64 = 8 micro-batches → S = 11 slots.
     const r = build('parallelism', 'zero1', { pp: 4 }, (h) => {
       const beads = im(h, 'microbatch-beads');
-      const slabs = im(h, 'zero-slabs');
+      const pips = im(h, 'pp-pips');
       const f = run(h, 'forward', 0.03, 0, 30);
       const early = [0, 1, 2, 3].map((i) => scaleAxis(beads, i, 0));
-      // Slab layout: ((x·ny + y)·nz + z)·3 + k, nx = 1 → row y of DP rank 0 is slab (y·nz)·3.
-      const nz = 4;
-      const row0 = colorAt(slabs, 0), row3 = colorAt(slabs, 3 * nz * 3);
+      const pip3 = colorAt(pips, 3);
       run(h, 'forward', 0.5, 0, 30, f);
       const mid = [0, 1, 2, 3].map((i) => scaleAxis(beads, i, 0));
-      const row3Mid = colorAt(slabs, 3 * nz * 3);
-      return { early, mid, dimDelta: dist(row3, row3Mid), row0, row3, pipe: obj(h, 'rank-lattice').userData.pipe };
+      return { early, mid, dimDelta: dist(pip3, colorAt(pips, 3)), pips: pips.count, pipe: obj(h, 'rank-lattice').userData.pipe };
     });
     expect(r.pipe).toMatchObject({ p: 4, m: 8, slots: 11 });
     expect(r.pipe.bubble).toBeCloseTo(3 / 11, 6);
+    expect(r.pips).toBe(4);
     expect(r.early[0]).toBeGreaterThan(0.5);
     expect(r.early[3]).toBeLessThan(0.01);
     for (const s of r.mid) expect(s).toBeGreaterThan(0.99);
-    expect(r.dimDelta).toBeGreaterThan(0.05); // the last stage brightens once it starts work
-    expect(build('parallelism', 'zero1', { pp: 1 }, (h) => has(h, 'microbatch-beads'))).toBe(false);
+    expect(r.dimDelta).toBeGreaterThan(0.05); // the last stage's pip brightens once it starts work
+    expect(build('parallelism', 'zero1', { pp: 1 }, (h) => has(h, 'microbatch-beads') || has(h, 'pp-pips'))).toBe(false);
+    // Standalone: the full lattice, its stage rows dim instead. Slab layout ((t·ny + p)·nD + d)·3 + k.
+    const dim = build('parallelism', 'zero1', { pp: 4 }, (h) => {
+      const slabs = im(h, 'zero-slabs');
+      const f = run(h, 'forward', 0.03, 0, 30);
+      const row3 = colorAt(slabs, 3 * 4 * 3);
+      run(h, 'forward', 0.5, 0, 30, f);
+      return { d: dist(row3, colorAt(slabs, 3 * 4 * 3)), pips: has(h, 'pp-pips') };
+    }, ctxWith('parallelism', {}, null, true));
+    expect(dim.d).toBeGreaterThan(0.05);
+    expect(dim.pips).toBe(false);
   });
 
   it('uses the sim micro-batch count when there is one', () => {
@@ -532,19 +780,65 @@ describe('parallelism comm and pipeline behaviour', () => {
       }, ctxWith('parallelism', {}, fakeSim(4)));
     expect(dpGlow('ddp')).toBeGreaterThan(0.1);
     expect(dpGlow('zero3')).toBeLessThan(1e-4);
-    const tp = build('parallelism', 'ddp', { tp: 2 }, (h) => {
-      const rods = im(h, 'axis-links');
-      const f = frame();
-      const cols: number[] = [];
-      for (let k = 0; k < 30; k++) {
-        run(h, 'forward', k / 30, 0, 1, f);
-        cols.push(dist(colorAt(rods, 0), new Color(THEME.accent.cyan)));
+    // TP pulses: the cyan TP pips in the layer view, the TP rods of the standalone lattice.
+    for (const [part, standalone] of [['tp-pips', false], ['axis-links', true]] as const) {
+      const tp = build('parallelism', 'ddp', { tp: 2 }, (h) => {
+        const rods = im(h, part);
+        const f = frame();
+        const cols: number[] = [];
+        for (let k = 0; k < 30; k++) {
+          run(h, 'forward', k / 30, 0, 1, f);
+          cols.push(dist(colorAt(rods, 0), new Color(THEME.accent.cyan)));
+        }
+        run(h, 'loss', 0.5, 0, 30, f);
+        return { n: rods.count, range: spread(cols), loss: dist(colorAt(rods, 0), new Color(THEME.accent.cyan)) };
+      }, ctxWith('parallelism', {}, fakeSim(1, 2), standalone));
+      if (!standalone) expect(tp.n, part).toBe(2);
+      expect(tp.range, part).toBeGreaterThan(0.1);
+      expect(tp.loss, part).toBeLessThan(1e-4);
+    }
+  });
+
+  it('tiers stack weights : grads : optimizer in bytes 2 : 2 : 12, each at least a sliver', () => {
+    const [w, g, o] = tierHeights(1.6);
+    expect(w / g).toBeCloseTo(1, 6);
+    expect(o / w).toBeCloseTo(6, 6);
+    expect(w + g + o).toBeCloseTo(1.6, 6);
+    const small = tierHeights(0.3);
+    expect(Math.min(...small)).toBeGreaterThanOrEqual(0.05 - 1e-9);
+    const tiers = build('parallelism', 'ddp', {}, (h) => {
+      const slabs = im(h, 'zero-slabs');
+      return [0, 1, 2].map((k) => scaleAxis(slabs, k, 1));
+    }, ctxWith('parallelism', {}, fakeSim(4)));
+    // Drawn heights are the tier heights less a constant gap.
+    expect((tiers[2] + 0.03) / (tiers[0] + 0.03)).toBeCloseTo(6, 3);
+  });
+
+  it('per-rank stack: DDP > ZeRO-1 (≈ ¼ + ¾/dp) > ZeRO-2 > ZeRO-3; a sharded slice is 1/dp of the brick, with a visible minimum', () => {
+    const vol = (id: string, dp: number) => build('parallelism', id, {}, (h) => im(h, 'zero-slabs').userData.rankStackVolume as number, ctxWith('parallelism', {}, fakeSim(dp)));
+    for (const dp of [4, 64]) {
+      const [v0, v1, v2, v3] = ['ddp', 'zero1', 'zero2', 'zero3'].map((id) => vol(id, dp));
+      expect(v1, `dp ${dp}`).toBeLessThan(v0);
+      expect(v2, `dp ${dp}`).toBeLessThan(v1);
+      expect(v3, `dp ${dp}`).toBeLessThan(v2);
+      if (dp === 64) {
+        expect(v1 / v0).toBeGreaterThan(0.22);
+        expect(v1 / v0).toBeLessThan(0.36); // ZeRO-1 drops ~75% of the stack (the slice minimum keeps a sliver)
+        expect(v3 / v0).toBeLessThan(0.15);
       }
-      run(h, 'loss', 0.5, 0, 30, f);
-      return { range: spread(cols), loss: dist(colorAt(rods, 0), new Color(THEME.accent.cyan)) };
-    }, ctxWith('parallelism', {}, fakeSim(1, 2)));
-    expect(tp.range).toBeGreaterThan(0.1);
-    expect(tp.loss).toBeLessThan(1e-4);
+    }
+    const width = (dp: number) => build('parallelism', 'zero3', {}, (h) => {
+      const s = im(h, 'zero-slabs');
+      return { shard: s.userData.shardWidth as number, full: s.userData.fullWidth as number, drawn: scaleAxis(s, 2, 0) / 0.92 };
+    }, ctxWith('parallelism', {}, fakeSim(dp)));
+    for (const dp of [1, 2, 4]) {
+      const w = width(dp);
+      expect(w.shard, `dp ${dp}`).toBeCloseTo(w.full / dp, 6);
+      expect(w.drawn, `dp ${dp}`).toBeCloseTo(w.shard, 6);
+    }
+    expect(width(1024).shard).toBeCloseTo(SLICE_MIN, 6);
+    expect(sliceWidth(1, 8)).toBeCloseTo(1 / 8, 9);
+    expect(sliceWidth(1, 1000)).toBe(SLICE_MIN);
   });
 });
 
@@ -572,7 +866,7 @@ describe('reduced motion holds every new part still', () => {
     ['optimizer', 'muon', {}, ['ns-ring-0', 'ns-ring-1', 'ns-ring-2', 'ns-axis-0', 'ns-pucks']],
     ['optimizer', 'adafactor', {}, ['factor-bars', 'outer-product']],
     ['recompute', 'recompute-full', {}, ['memory-fill', 'activations', 'hourglass-bulbs']],
-    ['parallelism', 'zero3', { pp: 4, tp: 2 }, ['zero-slabs', 'microbatch-beads', 'rank-lattice', 'axis-links']],
+    ['parallelism', 'zero3', { pp: 4, tp: 2 }, ['zero-slabs', 'microbatch-beads', 'rank-lattice', 'axis-links', 'pp-pips', 'tp-pips']],
     ['parallelism', 'ddp', { pp: 2 }, ['zero-slabs', 'microbatch-beads', 'axis-links']],
   ];
   it('static across phases and time within a step', () => {
@@ -611,9 +905,11 @@ describe('exports the keys read', () => {
   it('activationWeights matches the glyph peak and pipeBubble the glyph bubble', async () => {
     const { activationWeights, pipeBubble } = await import('./builders/glyphs');
     const peak = build('recompute', 'recompute-selective', {}, (h) => obj(h, 'memory-gauge').userData.peak, ctxWith('recompute', { kernel: 'eager-attention' }));
-    expect(activationWeights('selective', 0, false, 32, 8192, 4096)).toBeCloseTo(peak, 9);
-    expect(activationWeights('selective', 0, false, 32, 8192, 4096)).toBeCloseTo((68 + 320) / (68 + 640), 9);
-    expect(activationWeights('none', 0, true, 32, 8192, 4096)).toBe(1);
+    expect(activationWeights('selective', 0, false, 32, 8192, 4096, 32)).toBeCloseTo(peak, 9);
+    // 34 + 5as/h = 354 per layer; selective keeps 34 − 12 in all 32 layers plus one layer's 12 + 320 working buffer.
+    expect(activationWeights('selective', 0, false, 32, 8192, 4096, 32)).toBeCloseTo((32 * 22 + 332) / (32 * 354), 6);
+    expect(activationWeights('none', 0, true, 32, 8192, 4096, 32)).toBe(1);
+    expect(activationWeights('full', 100, true, 32, 8192, 4096, 32)).toBeCloseTo((32 * 2 + 34) / (32 * 34), 6);
     expect(pipeBubble(1, 8, '1f1b', 1)).toBe(0);
     expect(pipeBubble(4, 8, '1f1b', 1)).toBeCloseTo(3 / 11, 9);
     expect(pipeBubble(4, 8, 'interleaved', 4)).toBeCloseTo(3 / 35, 9);

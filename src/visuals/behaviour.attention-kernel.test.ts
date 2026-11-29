@@ -11,7 +11,7 @@ import * as swa from '@/modules/attention/swa.visual';
 import * as flash from '@/modules/kernel/flash-attention.visual';
 import * as eager from '@/modules/kernel/eager-attention.visual';
 import { CAUSAL_TOKENS, causalWeights } from './builders/attentionMicro';
-import { swaLayerIsGlobal } from './builders/attention';
+import { maskedTokenColor, swaLayerIsGlobal } from './builders/attention';
 import { cursorAtCol, onlineSoftmax, type Cursor, type SoftmaxState } from './builders/kernel';
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -392,6 +392,150 @@ describe('SWA: interleaved local / global layers', () => {
   });
 });
 
+/* ───────────────────────── Layer sculptures: causal token track, drums, ripples ───────────────────────── */
+
+describe('attention sculptures: the causal token track', () => {
+  /** The track this frame: the query is the raised token; lit = not the masked slate. */
+  const track = (h: VisualHandle) => {
+    const n = im(h, 'tokens').count;
+    const ys = Array.from({ length: n }, (_, i) => posAt(h, 'tokens', i).y);
+    const cols = Array.from({ length: n }, (_, i) => colorAt(h, 'tokens', i));
+    const masked = maskedTokenColor();
+    return { n, ys, cols, q: ys.indexOf(Math.max(...ys)), lit: cols.map((c) => !near(c, masked)), rest: Math.min(...ys) };
+  };
+  /** Runs forward until the query has walked at least `min` tokens in. */
+  const walk = (c: ReturnType<typeof clock>, h: VisualHandle, min: number, phase: TrainingPhase = 'forward') => {
+    let guard = 0;
+    while ((track(h).q < min || track(h).q > track(h).n - 3) && guard++ < 600) c.run(1, phase);
+    expect(track(h).q).toBeGreaterThanOrEqual(min);
+  };
+  const dist = (a: Color, b: Color) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+
+  it('MHA / GQA / MQA: forward lights the query and its whole causal past, later tokens stay masked; backward re-tints them', () => {
+    const cases: [string, Factory, Params][] = [
+      ['mha', mha.createVisual as Factory, {}],
+      ['gqa', gqa.createVisual as Factory, { numKvHeads: 8 }],
+      ['mqa', mqa.createVisual as Factory, {}],
+    ];
+    const fwd = new Color(THEME.phase.forward), bwd = new Color(THEME.phase.backward);
+    for (const [id, f, p] of cases) {
+      const h = f(p, THEME, ctxFor('attention', 'layer'));
+      expect(h.object.getObjectByName('token-track'), `${id} track`).toBeDefined();
+      const c = clock(h);
+      walk(c, h, 8);
+      const s = track(h);
+      for (let t = 0; t < s.n; t++) {
+        expect(s.lit[t], `${id} token ${t} (query ${s.q}) lit`).toBe(t <= s.q);
+        if (t > s.q) expect(s.ys[t], `${id} masked token ${t} at rest`).toBeCloseTo(s.rest, 6);
+        else expect(s.ys[t], `${id} past token ${t} raised`).toBeGreaterThan(s.rest + 0.01);
+      }
+      expect(dist(s.cols[s.q], fwd), `${id} query in forward colour`).toBeLessThan(1e-3);
+      // Backward: the query walks back and its past takes the backward colour.
+      c.run(20, 'backward');
+      walk(c, h, 8, 'backward');
+      const b = track(h);
+      expect(b.lit.filter(Boolean).length, `${id} backward lit`).toBe(b.q + 1);
+      for (let t = 0; t < b.q; t++) expect(dist(b.cols[t], bwd), `${id} backward token ${t}`).toBeLessThan(dist(b.cols[t], fwd));
+      check(h, `${id} track`, false);
+    }
+  });
+
+  it('MLA: the same track runs round the plinth rim', () => {
+    const h = mla.createVisual({}, THEME, ctxFor('attention', 'layer'));
+    const c = clock(h);
+    walk(c, h, 8);
+    const s = track(h);
+    expect(s.lit.filter(Boolean).length).toBe(s.q + 1);
+    check(h, 'mla track', false);
+  });
+
+  it('SWA: only the last W tokens light, and no token ever sinks below the track', () => {
+    const h = swa.createVisual({ window: 1024 }, THEME, ctxFor('attention', 'layer'));
+    const c = clock(h);
+    const n = track(h).n;
+    const W = Math.round((1024 / 8192) * n);
+    walk(c, h, W + 2);
+    const rest = track(h).rest;
+    let checked = 0;
+    for (let i = 0; i < 160; i++) {
+      c.run(1, i < 80 ? 'forward' : 'backward');
+      const s = track(h);
+      expect(Math.min(...s.ys), 'nothing dips').toBeGreaterThan(rest - 1e-6);
+      expect(s.lit.filter(Boolean).length, `frame ${i}: lit = min(W, q + 1)`).toBe(Math.min(W, s.q + 1));
+      for (let t = 0; t < n; t++) {
+        const inWin = t <= s.q && t > s.q - W;
+        expect(s.lit[t], `token ${t} (query ${s.q})`).toBe(inWin);
+        if (!inWin) expect(s.ys[t], `masked token ${t} at rest`).toBeCloseTo(rest, 6);
+      }
+      checked++;
+    }
+    expect(checked).toBe(160);
+    h.dispose();
+  });
+});
+
+describe('attention sculptures: KV drums and MQA ripples', () => {
+  /** Total K + V drum volume from the instanced puck geometry (π r² h per drum). */
+  const drumVolume = (h: VisualHandle) => {
+    let v = 0;
+    for (const name of ['kv-v', 'kv-k']) {
+      const m = im(h, name);
+      m.geometry.computeBoundingBox();
+      const size = m.geometry.boundingBox!.getSize(new Vector3());
+      v += m.count * Math.PI * (size.x / 2) ** 2 * size.y;
+    }
+    return v;
+  };
+
+  it('GQA: total drum volume falls ∝ numKvHeads (like the KV cache), never down to wafers', () => {
+    const vol = (numKvHeads: number) => {
+      const h = gqa.createVisual({ numKvHeads }, THEME, ctxFor('attention', 'layer'));
+      const v = drumVolume(h);
+      h.dispose();
+      return v;
+    };
+    const v32 = vol(32);
+    const m = mha.createVisual({}, THEME, ctxFor('attention', 'layer'));
+    expect(drumVolume(m)).toBeCloseTo(v32, 6);
+    m.dispose();
+    for (const G of [16, 8, 4]) expect(vol(G) / v32, `G = ${G}`).toBeCloseTo(G / 32, 1);
+    expect(vol(8) / v32).toBeGreaterThan(0.2);
+    expect(vol(8) / v32).toBeLessThan(0.3);
+    expect(vol(2)).toBeLessThan(vol(4));
+    expect(vol(1)).toBeLessThan(vol(2));
+    // Heavily grouped drums keep a real height.
+    const h = gqa.createVisual({ numKvHeads: 1 }, THEME, ctxFor('attention', 'layer'));
+    const g = im(h, 'kv-v').geometry;
+    g.computeBoundingBox();
+    expect(g.boundingBox!.getSize(new Vector3()).y * 2).toBeGreaterThan(0.4);
+    h.dispose();
+  });
+
+  it('MQA: ripples expand core → heads in forward and contract heads → core in backward', () => {
+    const h = mqa.createVisual({}, THEME, ctxFor('attention', 'layer'));
+    const c = clock(h);
+    c.run(30, 'forward');
+    const deltas = (phase: TrainingPhase) => {
+      let out = 0, inn = 0;
+      for (let i = 0; i < 60; i++) {
+        const r0 = scaleAt(h, 'kv-ripples', 0).x;
+        c.run(1, phase);
+        const r1 = scaleAt(h, 'kv-ripples', 0).x;
+        if (Math.abs(r1 - r0) < 0.3) (r1 > r0 ? out++ : r1 < r0 ? inn++ : 0); // skip the wrap
+      }
+      return { out, inn };
+    };
+    const fwd = deltas('forward');
+    expect(fwd.out).toBeGreaterThan(fwd.inn);
+    expect(fwd.inn).toBe(0);
+    c.run(30, 'backward');
+    const bwd = deltas('backward');
+    expect(bwd.inn).toBeGreaterThan(bwd.out);
+    expect(bwd.out).toBe(0);
+    h.dispose();
+  });
+});
+
 /* ───────────────────────── Attention kernels ───────────────────────── */
 
 describe('FlashAttention: online softmax and a recomputing backward', () => {
@@ -428,6 +572,35 @@ describe('FlashAttention: online softmax and a recomputing backward', () => {
     expect(seq.slice(0, 6)).toEqual([[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [1, 1]]);
     expect(seq[total - 1]).toEqual([4, 4]);
     for (const [r, c] of seq) expect(r).toBeGreaterThanOrEqual(c);
+  });
+
+  it('the score matrix is never materialised: visited tiles lie flat, exactly the resident tile stands', () => {
+    const ice = new Color(THEME.accent.ice);
+    for (const version of ['fa2', 'fa3'])
+      for (const view of ['layer', 'micro'] as const) {
+        const f = (view === 'micro' ? flash.createMicroVisual : flash.createVisual) as Factory;
+        const h = f({ version }, THEME, ctxFor('kernel', view));
+        const c = clock(h);
+        const label = `flash ${version} ${view}`;
+        for (const [phase, frames] of [['forward', 23], ['forward', 41], ['backward', 17], ['backward', 33]] as const) {
+          c.run(frames, phase); // walk part of the board
+          c.run(3, phase, false); // paused: the cursor holds and the depths settle
+          const tiles = im(h, 'flash-tiles');
+          let raised = 0, tinted = 0;
+          for (let k = 0; k < tiles.count; k++) {
+            const z = scaleAt(h, 'flash-tiles', k).z;
+            if (z > 0.1 + 1e-4) raised++;
+            else {
+              expect(z, `${label} ${phase} tile ${k} flat`).toBeCloseTo(0.1, 4);
+              if (!near(colorAt(h, 'flash-tiles', k), ice)) tinted++;
+            }
+          }
+          expect(raised, `${label} ${phase}: only the resident tile`).toBe(1);
+          // Flat tiles the walk has passed keep a faint tint.
+          expect(tinted, `${label} ${phase}: visited tint`).toBeGreaterThan(1);
+        }
+        check(h, label, view === 'micro');
+      }
   });
 
   it('micro gauges: ℓ and O dip on a rescale in forward, hold the saved row statistics in backward', () => {

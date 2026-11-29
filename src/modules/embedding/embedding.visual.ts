@@ -1,7 +1,7 @@
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { buildEmbedding, buildEmbeddingMicro } from '@/visuals/builders/embedding';
 
-/** Embedding: fanned vocab-sheet table with token lookups, the LM head and its logit bars at the top; a tie rod behind the layer when `tied`. */
+/** Embedding: fanned, row-ruled vocab-sheet table whose looked-up rows slide out as strips, the LM head and its logit bars at the top; a tie rod behind the layer when `tied`. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildEmbedding(params, theme, ctx);
 }
