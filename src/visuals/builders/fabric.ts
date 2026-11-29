@@ -5,6 +5,7 @@ import { clusterLayout } from '@/core/layout';
 import { CLAY } from '../theme';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
+import { plinth, puckGeo, roundedBoxGeo } from '../lib/clay';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { arcCurve, lineCurve } from '../lib/geo';
 import { beamBundle } from '../lib/beams';
@@ -68,6 +69,43 @@ function switches(kit: Kit, at: Vector3[], color: string, name: string, w = 1.9)
 }
 
 /**
+ * Standalone ground for the fabric: a thin bone plinth whose top is the lowest node baseline
+ * (`floor`), covering the node footprint and the spine row with a margin. Nodes above the floor
+ * (lifted pipeline stages) get a slim post; ICI nodes get a low socket where their links meet.
+ */
+function standaloneBase(kit: Kit, nodes: Vector3[], floor: number, spineHalf: number, ici: boolean): void {
+  let x0 = -spineHalf, x1 = spineHalf, z0 = Infinity, z1 = -Infinity;
+  for (const p of nodes) {
+    x0 = Math.min(x0, p.x);
+    x1 = Math.max(x1, p.x);
+    z0 = Math.min(z0, p.z);
+    z1 = Math.max(z1, p.z);
+  }
+  const M = 1.0, PH = 0.28;
+  const base = plinth(kit, x1 - x0 + 2 * M, PH, z1 - z0 + 2 * M, floor - PH, CLAY.bone, 0.14, 'fabric-plinth');
+  base.position.x = (x0 + x1) / 2;
+  base.position.z = (z0 + z1) / 2;
+  kit.root.add(base);
+  // Node baseline: nodes sit 0.13 above their stage top (see `nodes` in buildFabric).
+  const lifted = nodes.filter((p) => p.y - 0.13 > floor + 0.01);
+  if (lifted.length) {
+    const posts = instanced(kit, roundedBoxGeo(kit, 0.22, 1, 0.22, 0.06), clayMat(kit, CLAY.bone, { roughness: 0.85 }), lifted.length, 'fabric-node-posts');
+    lifted.forEach((p, i) => {
+      const h = p.y - 0.13 - floor;
+      setTRS(posts, i, p.x, floor + h / 2, p.z, 0, 0, 0, 1, h, 1);
+    });
+    commit(posts);
+    kit.root.add(posts);
+  }
+  if (ici) {
+    const sockets = instanced(kit, puckGeo(kit, 0.34, 0.14), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), nodes.length, 'ici-sockets');
+    nodes.forEach((p, i) => setTRS(sockets, i, p.x, p.y - 0.06, p.z));
+    commit(sockets);
+    kit.root.add(sockets);
+  }
+}
+
+/**
  * Scale-out fabric as clay cabling between the clusterLayout nodes (on their stage platforms).
  * InfiniBand / RoCE: spine-leaf. A leaf pad on every node, rounded spine switches overhead (fewer as
  * the oversubscription tapers the tree), and solid clay cables with a painted band that travels
@@ -77,6 +115,9 @@ function switches(kit: Kit, at: Vector3[], color: string, name: string, w = 1.9)
  * TPU ICI: a teal torus at the chip's real ICI axis bandwidth (grid links and wrap-around arcs,
  * plus a loop over each node for the third axis on 3D-torus chips only). Past one pod, the torus
  * stays inside each pod slice and thinner, slower DCN bridges join the pods through gateways.
+ * Standalone (`ctx.standalone`, the module library: no node grid underneath) the fabric stands on a
+ * thin bone plinth sized to its footprint, with a small socket under every ICI node and a post under
+ * any node a pipeline stage lifts above the lowest one. Inside the cluster view nothing changes.
  */
 export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContext, spec: FabricSpec): VisualHandle {
   const kit = createKit(theme, ctx, `fabric-${spec.id}`);
@@ -102,12 +143,15 @@ export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContex
   let speed = bandSpeed(effBw);
   // Band boldness follows the effective bandwidth a little (NICs up, oversubscription down).
   let intensity = look.intensity * Math.min(1.25, Math.max(0.7, 0.85 + (0.15 * effBw) / specBw));
+  /** Half-width of the spine-switch row (for the standalone plinth). */
+  let spineHalf = 0;
   if (!isIci) {
     const S = spineCount(nodes.length, over, kit.low);
     const width = Math.max((L.cols - 1) * L.spacing * 0.8, (S - 1) * 2.4);
     spineY = highest + 4.5 + Math.min(3, L.rows * 0.4);
     const spines: Vector3[] = [];
     for (let s = 0; s < S; s++) spines.push(new Vector3(S === 1 ? 0 : -width / 2 + (width * s) / (S - 1), spineY, 0));
+    spineHalf = (S === 1 ? 0 : width / 2) + 0.95;
     switches(kit, spines, look.color, 'spine-switches');
     // Navy port strips under each spine, where the cables plug in (XDR: twin strips).
     const strips = look.dual ? [-0.24, 0.24] : [0];
@@ -201,6 +245,7 @@ export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContex
       for (let a = 0; a < gates.length; a++) for (let b = a + 1; b < gates.length; b++) dcn.push(arcCurve(gates[a], gates[b], 1.6));
     }
   }
+  if (ctx.standalone && nodes.length) standaloneBase(kit, nodes, top + Math.min(...stages.nodeLift), spineHalf, isIci);
   const beams: { mat: ShaderMaterial; base: number }[] = [];
   const addBeams = (list: Curve<Vector3>[], name: string, r: number, color: string, sp: number, base: number, jitter: boolean, dash: number) => {
     if (!list.length) return;

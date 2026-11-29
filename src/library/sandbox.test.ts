@@ -6,11 +6,15 @@ import { registry } from '@/core/registry';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from '@/visuals/theme';
 import { simulate } from '@/engine/simulate';
-import { resolveSelection } from '@/state/library';
+import { parsePersisted, resolveSelection } from '@/state/library';
 import {
+  GRID_PITCH,
+  GRID_ROW_PITCH,
   allModules,
   defaultView,
+  displayedView,
   effectiveView,
+  gridCols,
   gridPositions,
   groupModules,
   hasMicro,
@@ -18,6 +22,7 @@ import {
   moduleMatches,
   sandboxConfig,
   sculptureZoom,
+  stepModuleId,
   type GroupBy,
   type LibraryView,
 } from './sandbox';
@@ -122,6 +127,59 @@ describe('module library sandbox', () => {
     const xs = p.map((q) => q[0]);
     expect(Math.min(...xs) + Math.max(...xs)).toBeCloseTo(0);
     expect(new Set(p.map((q) => `${q[0]},${q[2]}`)).size).toBe(5);
+  });
+
+  it('spaces grid rows deeper than columns, so a tag on a tile front edge clears the row in front', () => {
+    expect(GRID_ROW_PITCH).toBeGreaterThan(GRID_PITCH);
+    const n = 7;
+    const cols = gridCols(n);
+    const p = gridPositions(n);
+    expect(p[1]![0] - p[0]![0]).toBeCloseTo(GRID_PITCH);
+    expect(p[cols]![2] - p[0]![2]).toBeCloseTo(GRID_ROW_PITCH);
+    // Rows are centred in depth too.
+    const zs = p.map((q) => q[2]);
+    expect(Math.min(...zs) + Math.max(...zs)).toBeCloseTo(0);
+    // An explicit pitch keeps the same row/column proportion; an explicit row pitch is used as is.
+    const q = gridPositions(n, 10);
+    expect(q[cols]![2] - q[0]![2]).toBeCloseTo(10 * (GRID_ROW_PITCH / GRID_PITCH));
+    const sq = gridPositions(n, 10, 10);
+    expect(sq[cols]![2] - sq[0]![2]).toBeCloseTo(10);
+  });
+
+  it('steps through the index, wrapping, and from a group opens its first / last member', () => {
+    const order = MODS.map((m) => m.meta.id);
+    const second = order[1]!;
+    expect(stepModuleId(order, { kind: 'module', ids: [order[0]!] }, 1)).toBe(second);
+    expect(stepModuleId(order, { kind: 'module', ids: [second] }, -1)).toBe(order[0]);
+    expect(stepModuleId(order, { kind: 'module', ids: [order[0]!] }, -1)).toBe(order[order.length - 1]);
+    expect(stepModuleId(order, { kind: 'module', ids: [order[order.length - 1]!] }, 1)).toBe(order[0]);
+    const att = registry.forSlot('attention').map((m) => m.meta.id);
+    expect(stepModuleId(order, { kind: 'group', ids: att }, 1)).toBe(att[0]);
+    expect(stepModuleId(order, { kind: 'group', ids: att }, -1)).toBe(att[att.length - 1]);
+    expect(stepModuleId(order, { kind: 'group', ids: [] }, 1)).toBe(order[0]);
+    expect(stepModuleId(order, { kind: 'module', ids: ['no-such-module'] }, 1)).toBe(order[0]);
+    expect(stepModuleId([], { kind: 'module', ids: ['gqa'] }, 1)).toBeNull();
+  });
+
+  it('reports the view on screen: explicit choice, else what every member opens in', () => {
+    const rms = registry.require('rmsnorm');
+    const gqa = registry.require('gqa');
+    expect(displayedView([rms], 'auto')).toBe('micro');
+    expect(displayedView([gqa], 'auto')).toBe('sculpture');
+    expect(displayedView([rms, gqa], 'auto')).toBe('sculpture');
+    expect(displayedView([gqa], 'micro')).toBe('micro');
+    expect(displayedView([], 'auto')).toBe('sculpture');
+  });
+
+  it('loads saved library blobs, old ones (no turntable) included', () => {
+    expect(parsePersisted({ groupBy: 'tag', userGroups: [{ id: 'g1', name: 'Mine', ids: ['gqa', 'gone'] }] })).toEqual({
+      groupBy: 'tag',
+      userGroups: [{ id: 'g1', name: 'Mine', ids: ['gqa'] }],
+      turntable: true,
+    });
+    expect(parsePersisted({ groupBy: 'slot', userGroups: [], turntable: false }).turntable).toBe(false);
+    expect(parsePersisted({ turntable: 'yes', groupBy: 'nope' })).toEqual({ groupBy: 'slot', userGroups: [], turntable: true });
+    expect(parsePersisted(null)).toEqual({ groupBy: 'slot', userGroups: [], turntable: true });
   });
 
   it('resolves selections, including user groups and missing modules', () => {

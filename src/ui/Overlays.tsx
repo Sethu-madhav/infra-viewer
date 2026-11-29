@@ -6,6 +6,7 @@ import { useSim } from '@/state/sim';
 import { fmtInt } from './format';
 import { Icon } from './icons';
 import { setGuideOpen, useGuideOpen } from './guide';
+import { useLibrary } from '@/state/library';
 
 /* ───────────────────────── Chapter status (current view, top centre) ───────────────────────── */
 
@@ -59,8 +60,18 @@ const MORE_KEYS: { key: string; label: string }[] = [
   { key: 'Esc', label: 'Reframe the view' },
 ];
 
+/** In the module library, H and C don't apply; its own keys take their place. */
+const LIBRARY_KEYS: { key: string; label: string }[] = [
+  { key: '← →', label: 'Previous / next module' },
+  { key: 'V', label: 'Sculpture / close-up' },
+  { key: 'R', label: 'Turntable on / off' },
+  { key: 'L', label: 'Back to your architecture' },
+  { key: 'Esc', label: 'Reframe the view' },
+];
+
 export function FieldGuide() {
   const open = useGuideOpen();
+  const library = useLibrary((s) => s.open);
   if (!open) return null;
   return (
     <section className="lb-guide lb-glass" aria-label="Field guide">
@@ -97,7 +108,7 @@ export function FieldGuide() {
         </div>
       </div>
       <ul className="lb-guide-more">
-        {MORE_KEYS.map((k) => (
+        {(library ? LIBRARY_KEYS : MORE_KEYS).map((k) => (
           <li key={k.key}>
             <span className="lb-key">{k.key}</span>
             {k.label}

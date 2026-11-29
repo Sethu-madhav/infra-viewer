@@ -1,13 +1,11 @@
 import { useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { SceneHtml } from './SceneHtml';
 import { Box3, Vector3 } from 'three';
-import type { SlotId, Vec3, VisualKeyItem } from '@/core/types';
+import type { SlotId, Vec3 } from '@/core/types';
 import { registry } from '@/core/registry';
 import { SLOTS } from '@/core/slots';
 import { useStore } from '@/state/store';
-import { simulateSafe } from '@/state/sim';
 import { allMounted, getMounted, mountedVersion, subscribeMounted } from './mounted';
-import { VIEW_ORIGIN } from './views';
 import { solidBox, surfacePoint } from './calloutAnchor';
 
 const box = new Box3();
@@ -148,59 +146,6 @@ export function SlotLabel({
         </span>
         {children}
       </button>
-    </SceneHtml>
-  );
-}
-
-/** Caption position (micro-group local) when no close-up is mounted (module without micro geometry). */
-const FALLBACK_CAPTION_POS = new Vector3(0, -4.2, 0);
-const MICRO_ORIGIN = new Vector3(...VIEW_ORIGIN.micro);
-
-/** Caption under the micro-kernel close-up. */
-export function MicroCaption() {
-  const microSlot = useStore((s) => s.microSlot);
-  const sel = useStore((s) => s.config.slots[microSlot]);
-  const mod = registry.get(sel.moduleId);
-  const def = SLOTS.find((s) => s.id === microSlot)!;
-  const hasMicro = !!mod?.createMicroGeometry;
-  // Hang the caption from the bottom-front edge of the mounted close-up (world space), so it never
-  // covers geometry that reaches below a fixed line (e.g. the GQA mask tile under the KV bar).
-  // Rendered inside the VIEW_ORIGIN.micro group, so convert the world-space anchor to local.
-  const anchor = useSlotAnchor(microSlot);
-  const pos = useMemo(() => (anchor ? anchor.bottom.clone().sub(MICRO_ORIGIN) : FALLBACK_CAPTION_POS), [anchor]);
-  const config = useStore((s) => s.config);
-  const sim = simulateSafe(config);
-  let keys: VisualKeyItem[] = [];
-  if (hasMicro && mod?.inspect && sim) {
-    try {
-      keys = mod.inspect(sel.params, sim.context, sim).visualKey?.slice(0, 4) ?? [];
-    } catch {
-      keys = [];
-    }
-  }
-  return (
-    <SceneHtml position={pos} pointerEvents="none" style={{ transform: 'translate3d(-50%, 14px, 0)' }}>
-      <div className="lb-caption" style={{ ['--c' as string]: mod?.meta.color ?? '#8e948d' }}>
-        <div className="lb-muted">
-          <span className="lb-callout-n">{tierIndex(microSlot)}</span>
-          {def.label} · micro-kernel
-        </div>
-        <div className="lb-caption-v">
-          <span className="lb-dot" />
-          {mod?.meta.name ?? sel.moduleId}
-        </div>
-        {keys.length > 0 && (
-          <div className="lb-micro-key">
-            {keys.map((k, i) => (
-              <span key={i} title={k.detail}>
-                <span className="lb-dot" style={{ ['--c' as string]: k.swatch }} />
-                {k.label}
-              </span>
-            ))}
-          </div>
-        )}
-        {!hasMicro && <div className="lb-muted">No close-up available for this module</div>}
-      </div>
     </SceneHtml>
   );
 }

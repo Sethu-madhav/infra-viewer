@@ -91,24 +91,59 @@ export function effectiveView(mod: AtomicModule, view: LibraryView): LibraryView
 
 /* ───────────────────────── Group layout ───────────────────────── */
 
-/** Distance between grid cells on the library stage (each piece is scaled to fit an 8-unit cell). */
+/** Distance between grid columns on the library stage (each piece is scaled to fit an 8-unit cell). */
 export const GRID_PITCH = 12.5;
+
+/**
+ * Distance between grid rows. Deeper than the column pitch: each piece's name tag sits on the front
+ * edge of its floor tile, and the extra depth keeps the row in front from standing over that tag.
+ */
+export const GRID_ROW_PITCH = 17.5;
 
 /** Grid columns for n pieces: a little wider than deep, as the camera looks from the front. */
 export function gridCols(n: number): number {
   return Math.max(1, Math.min(n, Math.ceil(Math.sqrt(n * 1.8))));
 }
 
-/** Centred grid positions (x across, z toward the viewer row by row); a short last row is centred. */
-export function gridPositions(n: number, pitch = GRID_PITCH): [number, number, number][] {
+/**
+ * Centred grid positions (x across, z toward the viewer row by row); a short last row is centred.
+ * `pitch` spaces the columns and `rowPitch` the rows (by default deeper than `pitch` in the same
+ * proportion as GRID_ROW_PITCH to GRID_PITCH).
+ */
+export function gridPositions(n: number, pitch = GRID_PITCH, rowPitch = pitch * (GRID_ROW_PITCH / GRID_PITCH)): [number, number, number][] {
   const cols = gridCols(n);
   const rows = Math.ceil(n / cols);
   return Array.from({ length: n }, (_, i) => {
     const r = Math.floor(i / cols);
     const c = i % cols;
     const inRow = r === rows - 1 ? n - r * cols : cols;
-    return [(c - (inRow - 1) / 2) * pitch, 0, (r - (rows - 1) / 2) * pitch];
+    return [(c - (inRow - 1) / 2) * pitch, 0, (r - (rows - 1) / 2) * rowPitch];
   });
+}
+
+/* ───────────────────────── Stepping & view ───────────────────────── */
+
+/**
+ * The module one step from what is shown, in `order` (index order), wrapping at the ends. From a
+ * single module: its neighbour. From a group: forward opens its first member, back its last.
+ * Null when nothing can be stepped to.
+ */
+export function stepModuleId(order: readonly string[], shown: { kind: 'module' | 'group'; ids: readonly string[] }, dir: 1 | -1): string | null {
+  if (order.length === 0) return null;
+  if (shown.kind === 'group') {
+    const members = shown.ids.filter((id) => order.includes(id));
+    if (members.length > 0) return dir > 0 ? members[0]! : members[members.length - 1]!;
+    return dir > 0 ? order[0]! : order[order.length - 1]!;
+  }
+  const i = order.indexOf(shown.ids[0] ?? '');
+  if (i < 0) return dir > 0 ? order[0]! : order[order.length - 1]!;
+  return order[(i + dir + order.length) % order.length]!;
+}
+
+/** The view on screen for these modules: the explicit choice, else what every member opens in. */
+export function displayedView(mods: readonly AtomicModule[], view: LibraryView | 'auto'): LibraryView {
+  if (view !== 'auto') return view;
+  return mods.length > 0 && mods.every((m) => effectiveView(m, defaultView(m)) === 'micro') ? 'micro' : 'sculpture';
 }
 
 /* ───────────────────────── Grouping ───────────────────────── */

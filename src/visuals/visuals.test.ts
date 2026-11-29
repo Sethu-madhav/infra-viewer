@@ -245,6 +245,99 @@ describe('procedural visuals', () => {
     expect(count({ placement: 'post', qkNorm: false })).toEqual({ rings: 2, qk: false });
   });
 
+  describe('standalone (library) variants', () => {
+    const sa = (ctx: VisualBuildContext, standalone: boolean | undefined): VisualBuildContext => (standalone === undefined ? ctx : { ...ctx, standalone });
+    /** Names + world matrices + instance layouts: equal fingerprints mean identical scene output. */
+    const fingerprint = (o: Object3D): string => {
+      o.updateMatrixWorld(true);
+      const out: string[] = [];
+      o.traverse((c) => {
+        let s = `${c.type}:${c.name}:${c.matrixWorld.elements.map((v) => v.toFixed(5)).join(',')}`;
+        const m = c as Mesh;
+        if (m.geometry) s += `|${m.geometry.type}:${m.geometry.getAttribute('position')?.count}`;
+        const im = c as InstancedMesh;
+        if (im.isInstancedMesh) s += `|${im.count}:${Array.from(im.instanceMatrix.array.slice(0, im.count * 16)).map((v) => v.toFixed(5)).join(',')}`;
+        out.push(s);
+      });
+      return out.join('\n');
+    };
+    const STANDALONE_PARTS = ['embedding-riser', 'embedding-riser-flange', 'ghost-attention', 'ghost-ffn', 'norm-plinth', 'norm-residual-spine', 'norm-residual-adds', 'fabric-plinth', 'fabric-node-posts', 'ici-sockets'];
+    const noStandaloneParts = (h: VisualHandle, label: string) => {
+      for (const n of STANDALONE_PARTS) expect(h.object.getObjectByName(n), `${label}: no ${n} in layer mode`).toBeUndefined();
+    };
+    /** Layer mode (standalone false or absent) is identical either way and carries none of the library parts. */
+    const layerUnchanged = (build: (ctx: VisualBuildContext) => VisualHandle, ctx: VisualBuildContext, label: string) => {
+      const a = build(sa(ctx, undefined));
+      const b = build(sa(ctx, false));
+      expect(fingerprint(a.object), label).toBe(fingerprint(b.object));
+      noStandaloneParts(a, label);
+      a.dispose();
+      b.dispose();
+    };
+
+    it('embedding stacks the LM head on a riser, builds and disposes cleanly', () => {
+      for (const m of registry.forSlot('embedding'))
+        for (const tied of [false, true]) {
+          const p = { tied };
+          const ctx = ctxFor('embedding', 'layer', 'high');
+          const h = m.createGeometry(p as never, THEME, sa(ctx, true));
+          expect(h.object.getObjectByName('embedding-riser'), `${m.meta.id} tied=${tied}`).toBeDefined();
+          h.object.updateMatrixWorld(true);
+          const height = new Box3().setFromObject(h.object).getSize(new Vector3()).y;
+          expect(height, `${m.meta.id} standalone is compact`).toBeLessThan(8);
+          check(h, `${m.meta.id} standalone tied=${tied}`);
+          layerUnchanged((c) => m.createGeometry(p as never, THEME, c), ctx, `${m.meta.id} layer tied=${tied}`);
+        }
+    });
+
+    it('norm adds a residual spine, ghost pucks and a plinth, builds and disposes cleanly', () => {
+      for (const m of registry.forSlot('norm'))
+        for (const placement of ['pre', 'sandwich', 'post'])
+          for (const qkNorm of [false, true]) {
+            const p = { placement, qkNorm };
+            const ctx = ctxFor('norm', 'layer', 'high');
+            const h = m.createGeometry(p as never, THEME, sa(ctx, true));
+            for (const n of ['ghost-attention', 'ghost-ffn', 'norm-plinth', 'norm-residual-spine']) expect(h.object.getObjectByName(n), `${m.meta.id} ${placement}: ${n}`).toBeDefined();
+            const ghost = h.object.getObjectByName('ghost-attention') as Mesh;
+            expect((ghost.material as Material).transparent, 'ghosts are glass').toBe(true);
+            check(h, `${m.meta.id} standalone ${placement}`);
+            layerUnchanged((c) => m.createGeometry(p as never, THEME, c), ctx, `${m.meta.id} layer ${placement}`);
+          }
+    });
+
+    it('fabric sits on a plinth sized to its footprint, builds and disposes cleanly', () => {
+      const fn = entries.find(([p]) => p.includes('fabric/fabric.visual'))![1].createVisual as Factory;
+      for (const spec of FABRICS)
+        for (const acc of [null, H100, ACCELS[5]!])
+          for (const gpuCount of [8, 72, 4096]) {
+            const ctx = ctxFor('fabric', 'cluster', 'high', acc ? fakeSim(acc, gpuCount) : null);
+            const label = `${spec.id}/${acc?.id}/${gpuCount}`;
+            const h = fn({}, THEME, sa(ctx, true), spec);
+            const plinth = h.object.getObjectByName('fabric-plinth');
+            if (acc) {
+              expect(plinth, `${label}: plinth`).toBeDefined();
+              if (spec.kind === 'ici') expect(h.object.getObjectByName('ici-sockets'), `${label}: sockets`).toBeDefined();
+              h.object.updateMatrixWorld(true);
+              const all = new Box3().setFromObject(h.object);
+              const base = new Box3().setFromObject(plinth!);
+              expect(base.max.y, `${label}: plinth is the floor`).toBeLessThanOrEqual(all.min.y + 0.3 + 1e-3);
+            }
+            check(h, `${label} standalone`);
+            layerUnchanged((c) => fn({}, THEME, c, spec), ctx, `${label} layer`);
+          }
+    });
+
+    it('parallelism rank bricks grow to fill the plate when there are few ranks', async () => {
+      const { rankBrickSize } = await import('./builders/glyphs');
+      expect(rankBrickSize(1, 1, 1)).toEqual({ cx: 1, cy: 1, cz: 1 });
+      const dense = rankBrickSize(4, 4, 4);
+      expect(dense.cx).toBeCloseTo(1.5 / (4 + 3 * 0.6), 6);
+      const thin = rankBrickSize(1, 1, 4);
+      expect(thin.cx).toBeGreaterThan(dense.cx * 2.5);
+      expect(Math.max(thin.cx, thin.cy, thin.cz) / Math.min(thin.cx, thin.cy, thin.cz)).toBeLessThanOrEqual(3.2 + 1e-9);
+    });
+  });
+
   it('micro visuals exist for embedding / posenc / norm / attention / kernel / ffn', () => {
     for (const [path, mod] of entries) {
       const slot = path.split('/')[2];

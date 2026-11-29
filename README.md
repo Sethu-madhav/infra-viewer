@@ -102,5 +102,10 @@ Drop one `*.module.ts` file into `src/modules/<slot>/` — no core, engine, regi
 | `1` `2` `3` `4` | Cluster / Model stack / Layer / Micro-kernel |
 | `Space` | Play / pause the training loop |
 | `H` | Toggle bottleneck heatmap |
+| `C` | Compact / full labels |
+| `L` | Open / close the module library |
+| `←` `→` | Library: previous / next module (from a group: its first / last member) |
+| `V` | Library: sculpture / close-up kernel |
+| `R` | Library: turntable on / off |
 | `?` | Toggle field guide |
 | `Esc` | Deselect and reframe (or close field guide) |

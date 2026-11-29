@@ -1,14 +1,15 @@
 import { Color, Mesh, TorusGeometry, TubeGeometry, type InstancedMesh } from 'three';
-import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import type { LayerAnchors, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
-import { clayMat } from '../lib/materials';
+import { clayMat, glassMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
-import { normSites, qkNormRings, type NormSite } from '../lib/normSites';
+import { NORM_SPINE_X, normSites, qkNormRings, type NormSite } from '../lib/normSites';
 import { FnCurve } from '../lib/geo';
+import { mesh } from '../lib/meshes';
 import { num } from '../lib/params';
 import { hash01 } from '../lib/rng';
 import { CLAY } from '../theme';
-import { ballGeo, clayMesh, CREAM, gaussBump, instanceClay, plinth, roundedBoxGeo, washerGeo, wrap01 } from '../lib/clay';
+import { ballGeo, beanGeo, CLAY_IDLE, clayMesh, CREAM, gaussBump, instanceClay, plinth, puckGeo, roundedBoxGeo, roundPlinth, washerGeo, wrap01 } from '../lib/clay';
 
 /** Inner radius of a block collar (just outside the attention / FFN plinths). */
 const RING_IN = 3.05;
@@ -31,6 +32,54 @@ function placeHalo(kit: Kit, site: NormSite, scale: number): void {
   if (!halo) return;
   halo.position.x = site.x;
   halo.scale.setScalar(scale);
+}
+
+/**
+ * Standalone context for the collars (module library, `ctx.standalone`): a slim neutral residual
+ * spine through them, faint frosted ghosts of the attention and FFN sub-blocks they wrap, small
+ * beads where each sub-block adds back into the stream (the ⊕ at `residual1Y` / `residual2Y`), all
+ * on a low plinth. Everything is unpainted or translucent so the coloured collars stay the subject.
+ * Pre / sandwich collars ring the blocks, so the spine runs up their common axis; post collars hug
+ * the layer's residual spine (x = NORM_SPINE_X), so the spine stands there and the ghosts beside it.
+ */
+function normContext(kit: Kit, sites: NormSite[], A: LayerAnchors): void {
+  const { theme } = kit;
+  const post = sites.some((s) => s.x !== 0);
+  const spineX = post ? NORM_SPINE_X : 0;
+  const bh = A.blockHalfHeight;
+  const ghostR = post ? 2.4 : 2.75;
+  const ghostX = post ? NORM_SPINE_X + 0.95 + ghostR : 0;
+  const ghostH = 2 * (bh - 0.2);
+  const bone = new Color(CLAY.boneLight);
+  for (const [by, color, name] of [
+    [A.attentionY, theme.slot.attention, 'ghost-attention'],
+    [A.ffnY, theme.slot.ffn, 'ghost-ffn'],
+  ] as const) {
+    const ghost = mesh(kit, puckGeo(kit, ghostR, ghostH, 0.35), glassMat(kit, bone.clone().lerp(new Color(color), 0.14), { opacity: 0.17, emissiveIntensity: 0.1 }), name);
+    ghost.position.set(ghostX, by, 0);
+    kit.root.add(ghost);
+  }
+  let lo = A.attentionY - ghostH / 2, hi = -Infinity;
+  for (const s of sites) {
+    lo = Math.min(lo, s.y - 0.25);
+    hi = Math.max(hi, s.y);
+  }
+  const floorTop = lo - 0.25;
+  const PH = 0.3;
+  if (post) {
+    const x0 = spineX - 0.8, x1 = ghostX + ghostR + 0.3;
+    const base = plinth(kit, x1 - x0, PH, 2 * ghostR + 0.6, floorTop - PH, CLAY.bone, 0.14, 'norm-plinth');
+    base.position.x = (x0 + x1) / 2;
+    kit.root.add(base);
+  } else kit.root.add(roundPlinth(kit, RING_IN + 0.9, PH, floorTop - PH, CLAY.bone, 'norm-plinth'));
+  const spine = clayMesh(kit, beanGeo(kit, 0.09, hi + 0.7 - floorTop), CLAY_IDLE, { roughness: 0.8 }, 'norm-residual-spine');
+  spine.position.set(spineX, floorTop, 0);
+  kit.root.add(spine);
+  const adds = instanced(kit, ballGeo(kit, 0.2), clayMat(kit, CLAY_IDLE, { roughness: 0.8 }), 2, 'norm-residual-adds');
+  setTRS(adds, 0, spineX, A.residual1Y, 0);
+  setTRS(adds, 1, spineX, A.residual2Y, 0);
+  commit(adds);
+  kit.root.add(adds);
 }
 
 /**
@@ -85,6 +134,7 @@ export function buildNorm(params: Params, theme: Theme, ctx: VisualBuildContext,
   }
   kit.root.add(balls);
   const qkRings = qkNormRings(kit, params, A, kind === 'rms' ? color : theme.accent.teal, kind);
+  if (ctx.standalone) normContext(kit, sites, A);
   const place = (t: number, flow: number) => {
     sites.forEach((site, s) => {
       steps.forEach(([, h, dy], k) => {
@@ -140,6 +190,7 @@ export function buildDyt(params: Params, theme: Theme, ctx: VisualBuildContext):
     }
   }
   const qk = qkNormRings(kit, params, A, rose, 'dyt', alpha); // only when qkNorm is on
+  if (ctx.standalone) normContext(kit, sites, A);
   const s0 = sites[0];
   const haloR = 3.85;
   const handle = finishKit(kit, {

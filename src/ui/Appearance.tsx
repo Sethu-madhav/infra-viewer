@@ -39,7 +39,7 @@ function StagePicker() {
             tabIndex={on ? 0 : -1}
             className={`lb-swatch ${c === 'auto' ? 'lb-swatch--auto' : ''} ${on ? 'is-on' : ''}`}
             // Auto shows both tones it switches between, split on the diagonal.
-            style={(c === 'auto' ? { ['--c' as string]: STAGE_TONES.sky.bg, ['--c2' as string]: STAGE_TONES.night.bg } : { ['--c' as string]: STAGE_TONES[c].bg }) as CSSProperties}
+            style={(c === 'auto' ? { ['--c' as string]: STAGE_TONES.sky.swatch, ['--c2' as string]: STAGE_TONES.night.swatch } : { ['--c' as string]: STAGE_TONES[c].swatch }) as CSSProperties}
             onClick={() => setStageChoice(c)}
             onKeyDown={(e) => move(e, i)}
           />

@@ -692,9 +692,9 @@ export function buildRecompute(params: Params, theme: Theme, ctx: VisualBuildCon
 
 /* ───────────────────────────── Parallelism ───────────────────────────── */
 
-/** Hairline cube edges (12 segments) of size `c` at each centre. */
-function cubeEdges(centres: [number, number, number][], c: number): BufferGeometry {
-  const h = c / 2;
+/** Hairline box edges (12 segments) of size cx × cy × cz at each centre. */
+function boxEdges(centres: [number, number, number][], cx: number, cy: number, cz: number): BufferGeometry {
+  const hs = [cx / 2, cy / 2, cz / 2];
   const out: number[] = [];
   for (const [x, y, z] of centres)
     for (let ax = 0; ax < 3; ax++)
@@ -702,10 +702,10 @@ function cubeEdges(centres: [number, number, number][], c: number): BufferGeomet
         for (const s2 of [-1, 1]) {
           const p = [0, 0, 0], q = [0, 0, 0];
           const b = (ax + 1) % 3, d = (ax + 2) % 3;
-          p[ax] = -h;
-          q[ax] = h;
-          p[b] = q[b] = s1 * h;
-          p[d] = q[d] = s2 * h;
+          p[ax] = -hs[ax];
+          q[ax] = hs[ax];
+          p[b] = q[b] = s1 * hs[b];
+          p[d] = q[d] = s2 * hs[d];
           out.push(x + p[0], y + p[1], z + p[2], x + q[0], y + q[1], z + q[2]);
         }
   const g = new BufferGeometry();
@@ -714,10 +714,32 @@ function cubeEdges(centres: [number, number, number][], c: number): BufferGeomet
 }
 
 /**
+ * Rank lattice sizing. Each axis fills the same span whatever its rank count (a 4-rank axis keeps
+ * the dense look; fewer ranks grow into it), so the lattice always covers the plate. Bricks are
+ * capped in size and in aspect so a lone rank stays a brick rather than a wafer.
+ */
+const LATTICE_SPAN = 1.5;
+/** Gap between neighbouring rank bricks, as a fraction of the brick. */
+const LATTICE_GAP = 0.6;
+const BRICK_MAX = 1.0;
+const BRICK_ASPECT = 3.2;
+/** Largest base plate side that stays on the round plinth (r 1.12) at any rotation. */
+const FOOT_MAX = 1.58;
+
+/** Rank brick size along x (TP), y (PP) and z (DP) for an nx × ny × nz lattice. */
+export function rankBrickSize(nx: number, ny: number, nz: number): { cx: number; cy: number; cz: number } {
+  const fit = (n: number) => Math.min(BRICK_MAX, LATTICE_SPAN / (n + (n - 1) * LATTICE_GAP));
+  const fx = fit(nx), fy = fit(ny), fz = fit(nz);
+  const lim = BRICK_ASPECT * Math.min(fx, fy, fz);
+  return { cx: Math.min(fx, lim), cy: Math.min(fy, lim), cz: Math.min(fz, lim) };
+}
+
+/**
  * Parallelism: a lattice of clay rank blocks joined by rods — x = TP (cyan), y = PP (magenta),
  * z = DP (gold). Each block stacks weight / grad / optimizer slabs inside a hairline full-model
  * frame; ZeRO stages shard those slabs across DP (a rank keeps a 1/dp slice, notched by brackets so
- * the stages differ even at dp = 1).
+ * the stages differ even at dp = 1). The bricks grow to fill the plate when there are few ranks
+ * (`rankBrickSize`), and the plate under the lattice turns with it.
  * - ZeRO-3 weight shards inflate to the full layer as the stage wave passes (per-layer all-gather);
  *   ZeRO-2+ gradient shards inflate in backward then collapse (reduce-scatter); optimizer shards
  *   pulse in sync.
@@ -737,14 +759,17 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
   const virtualStages = num(params, 'virtualStages', 1, 1, 16);
   const rawSched = str(params, 'schedule', '1f1b');
   const sched = pp <= 1 ? '1f1b' : rawSched === 'dualpipe' ? 'dualpipe' : virtualStages > 1 ? 'interleaved' : '1f1b';
+  const vStages = Math.min(4, Math.round(virtualStages));
   const hasEp = ep > 1 && (ctx.sim ? (ctx.sim.comm?.ep?.bytesPerStep ?? 0) > 0 : ctx.config.slots.ffn?.moduleId === 'moe');
   const nx = Math.min(4, Math.max(1, Math.round(tp)));
   const ny = Math.min(4, Math.max(1, Math.round(pp)));
   const nz = Math.min(4, Math.max(1, Math.round(dp)));
-  const span = 1.8;
-  const step = span / Math.max(nx, ny, nz, 2);
-  const c = Math.min(0.4, step * 0.6);
-  const pos = (i: number, n: number) => (i - (n - 1) / 2) * step;
+  const { cx, cy, cz } = rankBrickSize(nx, ny, nz);
+  const cMin = Math.min(cx, cy, cz);
+  // Centre-to-centre pitch per axis and the lattice's outer extent.
+  const sx = cx * (1 + LATTICE_GAP), sy = cy * (1 + LATTICE_GAP), sz = cz * (1 + LATTICE_GAP);
+  const lx = (nx - 1) * sx + cx, ly = (ny - 1) * sy + cy, lz = (nz - 1) * sz + cz;
+  const at = (i: number, n: number, s: number) => (i - (n - 1) / 2) * s;
   const total = nx * ny * nz;
   const slabs = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.12), instanceClay(kit, { roughness: 0.72 }), total * 3, 'zero-slabs');
   const sharded = [zero >= 3, zero >= 2, zero >= 1]; // weights, grads, optimizer
@@ -760,60 +785,65 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
   }
   const rest: Slab[] = [];
   const centres: [number, number, number][] = [];
-  const h = c / 3;
+  const h = cy / 3;
   for (let x = 0; x < nx; x++)
     for (let y = 0; y < ny; y++)
       for (let z = 0; z < nz; z++) {
-        centres.push([pos(x, nx), pos(y, ny), pos(z, nz)]);
+        const X = at(x, nx, sx), Y = at(y, ny, sy), Z = at(z, nz, sz);
+        centres.push([X, Y, Z]);
         for (let k = 0; k < 3; k++) {
-          const w = sharded[k] ? c / nz : c;
-          rest.push({ x: pos(x, nx), y: pos(y, ny) - c / 2 + h * (k + 0.5), z: pos(z, nz), w, ox: sharded[k] ? -c / 2 + w * (z + 0.5) : 0, row: y, k });
+          // A sharded tier keeps a 1/dp slice of the brick's width (x), offset by its DP rank.
+          const w = sharded[k] ? cx / nz : cx;
+          rest.push({ x: X, y: Y - cy / 2 + h * (k + 0.5), z: Z, w, ox: sharded[k] ? -cx / 2 + w * (z + 0.5) : 0, row: y, k });
         }
       }
   rest.forEach((s, i) => {
-    setTRS(slabs, i, s.x + s.ox, s.y, s.z, 0, 0, 0, s.w * 0.92, h * 0.84, c);
+    setTRS(slabs, i, s.x + s.ox, s.y, s.z, 0, 0, 0, s.w * 0.92, h * 0.84, cz);
     setColor(slabs, i, kinds[s.k]);
   });
   commit(slabs, true);
-  slabs.userData.shardWidth = c / nz;
-  slabs.userData.fullWidth = c;
+  slabs.userData.shardWidth = cx / nz;
+  slabs.userData.fullWidth = cx;
+  slabs.userData.brick = { cx, cy, cz };
   const spin = new Group();
   spin.name = 'rank-lattice';
-  spin.position.y = BASE + 0.12 + (pos(ny - 1, ny) - pos(0, ny)) / 2 + c / 2;
+  spin.position.y = BASE + 0.12 + ly / 2;
   kit.root.add(spin);
   spin.add(slabs);
   // Full-model ghost frame around each rank: a shard sits inside the outline of what it doesn't own.
-  const frames = new LineSegments(kit.bag.add(cubeEdges(centres, c)), lineMat(kit, CLAY.ink, 1, 0.22));
+  const frames = new LineSegments(kit.bag.add(boxEdges(centres, cx, cy, cz)), lineMat(kit, CLAY.ink, 1, 0.22));
   frames.name = 'rank-frames';
   spin.add(frames);
   if (zero > 0) {
     // Partition brackets on every sharded tier: 0 on DDP, then 1 / 2 / 3 tiers for ZeRO-1 / 2 / 3.
+    const bt = Math.min(1.6, Math.max(1, cMin / 0.26));
     const br = instanced(kit, roundedBoxGeo(kit, 0.03, 1, 1, 0.01), clayMat(kit, CLAY.navy, { roughness: 0.7 }), total * zero, 'zero-brackets');
     let b = 0;
     for (const [x, y, z] of centres)
       for (let k = 0; k < 3; k++) {
         if (!sharded[k]) continue;
-        setTRS(br, b++, x + c / 2 + 0.02, y - c / 2 + h * (k + 0.5), z, 0, 0, 0, 1, h * 0.7, c * 0.5);
+        setTRS(br, b++, x + cx / 2 + 0.02 * bt, y - cy / 2 + h * (k + 0.5), z, 0, 0, 0, bt, h * 0.7, cz * 0.5);
       }
     commit(br);
     spin.add(br);
   }
 
-  // Axis links as thin clay rods, coloured per axis.
+  // Axis links as thin clay rods, coloured per axis (a little thicker on big bricks).
+  const rodR = Math.min(0.032, Math.max(0.018, cMin * 0.07));
   const links: { p: number[]; d: number[]; col: string }[] = [];
   for (let x = 0; x < nx; x++)
     for (let y = 0; y < ny; y++)
       for (let z = 0; z < nz; z++) {
-        const p = [pos(x, nx), pos(y, ny), pos(z, nz)];
-        if (x + 1 < nx) links.push({ p, d: [step, 0, 0], col: theme.accent.cyan });
-        if (y + 1 < ny) links.push({ p, d: [0, step, 0], col: theme.accent.magenta });
-        if (z + 1 < nz) links.push({ p, d: [0, 0, step], col: theme.accent.gold });
+        const p = [at(x, nx, sx), at(y, ny, sy), at(z, nz, sz)];
+        if (x + 1 < nx) links.push({ p, d: [sx, 0, 0], col: theme.accent.cyan });
+        if (y + 1 < ny) links.push({ p, d: [0, sy, 0], col: theme.accent.magenta });
+        if (z + 1 < nz) links.push({ p, d: [0, 0, sz], col: theme.accent.gold });
       }
   const rodGeo = kit.bag.add(new CylinderGeometry(1, 1, 1, kit.seg(8, 6)));
   if (links.length) {
     const rods = instanced(kit, rodGeo, instanceClay(kit, { roughness: 0.7 }), links.length, 'axis-links');
     links.forEach((l, k) => {
-      setAlong(rods, k, l.p[0] + l.d[0] / 2, l.p[1] + l.d[1] / 2, l.p[2] + l.d[2] / 2, l.d[0], l.d[1], l.d[2], 0.018, step, 0.018);
+      setAlong(rods, k, l.p[0] + l.d[0] / 2, l.p[1] + l.d[1] / 2, l.p[2] + l.d[2] / 2, l.d[0], l.d[1], l.d[2], rodR, Math.hypot(l.d[0], l.d[1], l.d[2]), rodR);
       setColor(rods, k, l.col);
     });
     commit(rods, true);
@@ -821,20 +851,22 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
   }
   const ppLinks = links.filter((l) => l.d[1] !== 0);
   const collarGeo = kit.bag.add(new TorusGeometry(0.04, 0.012, 6, kit.seg(16, 8)));
+  const collarS = rodR / 0.018;
+  // PP rod markers sit in the visible gap between two stacked bricks.
+  const gapY = sy - cy;
   if (sched === 'interleaved' && ppLinks.length) {
     // Model chunks per PP rank: divider ticks along each PP rod.
-    const v = Math.min(4, Math.round(virtualStages));
-    const ticks = instanced(kit, collarGeo, clayMat(kit, theme.accent.gold, { roughness: 0.6 }), ppLinks.length * v, 'vstage-ticks');
+    const ticks = instanced(kit, collarGeo, clayMat(kit, theme.accent.gold, { roughness: 0.6 }), ppLinks.length * vStages, 'vstage-ticks');
     let t = 0;
-    for (const l of ppLinks) for (let j = 0; j < v; j++) setTRS(ticks, t++, l.p[0], l.p[1] + (step * (j + 1)) / (v + 1), l.p[2], Math.PI / 2, 0, 0);
+    for (const l of ppLinks) for (let j = 0; j < vStages; j++) setTRS(ticks, t++, l.p[0], l.p[1] + cy / 2 + (gapY * (j + 1)) / (vStages + 1), l.p[2], Math.PI / 2, 0, 0, collarS);
     commit(ticks);
     spin.add(ticks);
   }
   if (sched === 'dualpipe' && ppLinks.length) {
     const marks = instanced(kit, collarGeo, instanceClay(kit, { roughness: 0.6 }), ppLinks.length * 2, 'dualpipe-markers');
     ppLinks.forEach((l, j) => {
-      setTRS(marks, j * 2, l.p[0], l.p[1] + step * 0.33, l.p[2], Math.PI / 2, 0, 0);
-      setTRS(marks, j * 2 + 1, l.p[0], l.p[1] + step * 0.67, l.p[2], Math.PI / 2, 0, 0);
+      setTRS(marks, j * 2, l.p[0], l.p[1] + cy / 2 + gapY * 0.33, l.p[2], Math.PI / 2, 0, 0, collarS);
+      setTRS(marks, j * 2 + 1, l.p[0], l.p[1] + cy / 2 + gapY * 0.67, l.p[2], Math.PI / 2, 0, 0, collarS);
       setColor(marks, j * 2, CLAY.cream);
       setColor(marks, j * 2 + 1, theme.accent.coral);
     });
@@ -849,10 +881,10 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
     for (let x = 0; x < nx; x++)
       for (let y = 0; y < ny; y++)
         for (let z = 0; z + 1 < nz; z++) {
-          const px = pos(x, nx), py = pos(y, ny) + c / 2 + 0.025, pz = pos(z, nz) + step / 2;
+          const px = at(x, nx, sx), py = at(y, ny, sy) + cy / 2 + 0.025, pz = at(z, nz, sz) + sz / 2;
           for (const s of [-1, 1]) {
-            const dx = s * c * 0.7;
-            setAlong(epRods, k++, px, py, pz, dx, 0, step, 0.012, Math.hypot(dx, step), 0.012);
+            const dx = s * cx * 0.7;
+            setAlong(epRods, k++, px, py, pz, dx, 0, sz, 0.012, Math.hypot(dx, sz), 0.012);
           }
         }
     commit(epRods);
@@ -868,14 +900,19 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
     cpBeads = instanced(kit, ballGeo(kit, 0.05), clayMat(kit, theme.accent.teal, { roughness: 0.6 }), Math.min(8, Math.round(cp)), 'cp-beads');
     kit.root.add(cpBeads);
   }
-  // Base under the lattice.
-  const foot = clayMesh(kit, roundedBoxGeo(kit, span * 0.75, 0.06, span * 0.75, 0.03), CLAY.boneLight, { roughness: 0.85 });
-  foot.position.y = BASE + 0.03;
-  kit.root.add(foot);
+  // Base plate under the lattice, sized to its footprint; it turns with the lattice (a turntable),
+  // and FOOT_MAX keeps every corner on the round plinth at any angle.
+  const footW = Math.min(FOOT_MAX, lx + 0.16), footD = Math.min(FOOT_MAX, lz + 0.16);
+  const foot = clayMesh(kit, roundedBoxGeo(kit, footW, 0.06, footD, 0.03), CLAY.boneLight, { roughness: 0.85 }, 'lattice-foot');
+  foot.position.y = BASE + 0.03 - spin.position.y;
+  spin.add(foot);
 
   const cream = new Color(CLAY.cream), coral = new Color(theme.accent.coral), tmp = new Color();
   const clock = phaseClock();
   const bump = (row: number, w: number) => (w < 0 ? 0 : Math.exp(-(((row + 0.5) / ny - w) ** 2) * 20));
+  // Wave crests per frame, preallocated (interleaved runs up to 4 forward crests).
+  const fwdWaves = new Float32Array(4);
+  const backWaves = new Float32Array(1);
   return finishKit(kit, {
     radius: 1.3,
     halo: { ...GLYPH_HALO, color: theme.slot.parallelism },
@@ -887,42 +924,41 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
       // Wave crests: forward rises through the stages, backward falls; interleaved runs several
       // chunk crests, DualPipe one each way at once.
       const main = a.phase === 'forward' ? a.phaseT : bwd ? 1 - a.phaseT : -1;
-      const fwdWaves: number[] = [];
-      const backWaves: number[] = [];
+      let nF = 0, nB = 0;
       if (fb) {
         if (sched === 'dualpipe') {
-          fwdWaves.push(a.phaseT);
-          backWaves.push(1 - a.phaseT);
+          fwdWaves[nF++] = a.phaseT;
+          backWaves[nB++] = 1 - a.phaseT;
         } else if (sched === 'interleaved') {
-          const v = Math.min(4, Math.round(virtualStages));
-          for (let k = 0; k < v; k++) fwdWaves.push((main + k) / v);
-        } else fwdWaves.push(main);
+          for (let k = 0; k < vStages; k++) fwdWaves[nF++] = (main + k) / vStages;
+        } else fwdWaves[nF++] = main;
       }
-      kit.root.userData.waveCount = fwdWaves.length + backWaves.length;
+      kit.root.userData.waveCount = nF + nB;
       const pulse = sync ? 0.5 + 0.5 * Math.sin(a.t * 10) : 0;
-      rest.forEach((s, j) => {
+      for (let j = 0; j < rest.length; j++) {
+        const s = rest[j];
         let gF = 0, gB = 0;
-        for (const w of fwdWaves) gF = Math.max(gF, bump(s.row, w));
-        for (const w of backWaves) gB = Math.max(gB, bump(s.row, w));
+        for (let k = 0; k < nF; k++) gF = Math.max(gF, bump(s.row, fwdWaves[k]));
+        for (let k = 0; k < nB; k++) gB = Math.max(gB, bump(s.row, backWaves[k]));
         gF *= a.activity;
         gB *= a.activity;
         const g = Math.max(gF, gB);
-        let w = s.w, ox = s.ox, sy = 1;
+        let w = s.w, ox = s.ox, sh = 1;
         // ZeRO-3: per-layer weight all-gather as the stage computes (forward and backward).
         if (s.k === 0 && zero === 3 && fb) {
-          w = lerp(s.w, c, g);
+          w = lerp(s.w, cx, g);
           ox = lerp(s.ox, 0, g);
         }
         // ZeRO-2+: the full layer gradient appears in backward, then reduce-scatters to its shard.
         if (s.k === 1 && zero >= 2 && bwd) {
-          w = lerp(s.w, c, g);
+          w = lerp(s.w, cx, g);
           ox = lerp(s.ox, 0, g);
         }
-        if (s.k === 2 && zero >= 1 && sync) sy = 1 + 0.3 * pulse * a.activity;
-        setTRS(slabs, j, s.x + ox, s.y, s.z, 0, 0, 0, w * 0.92, h * 0.84 * sy, c);
+        if (s.k === 2 && zero >= 1 && sync) sh = 1 + 0.3 * pulse * a.activity;
+        setTRS(slabs, j, s.x + ox, s.y, s.z, 0, 0, 0, w * 0.92, h * 0.84 * sh, cz);
         const glow = sync ? (0.5 + 0.3 * Math.sin(a.t * 10)) * a.activity : gF;
         setColor(slabs, j, tmp.copy(kinds[s.k]).lerp(cream, 0.55 * glow).lerp(coral, 0.5 * gB));
-      });
+      }
       commit(slabs, true);
       if (cpBeads) {
         // Ring attention: KV blocks circulate one way in forward, back the other way in backward.
