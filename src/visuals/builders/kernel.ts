@@ -15,8 +15,8 @@ import { ballGeo, bentCurve, CLAY_IDLE, CREAM, fract, phasePaint, roundBoxGeo, i
 /**
  * Attention kernels as a pegboard: the causal L×L score matrix is a bone board with one clay tile
  * per (query block, key block); the number of tiles follows seqLen / tileSize. How much of the
- * board is raised says what is materialised: Flash keeps tiles nearly flat and lifts only the
- * tiles resident in SRAM, eager raises every tile (the masked upper triangle too) and feeds them
+ * board is raised says what is materialised: Flash keeps every tile flat and lifts only the
+ * tile resident in SRAM, eager raises every tile (the masked upper triangle too) and feeds them
  * through HBM pipes whose girth grows with the sequence.
  */
 
@@ -254,8 +254,9 @@ export function flashInputs(params: Params, ctx: VisualBuildContext): { gen: Gen
 /**
  * FlashAttention (placed at the attention anchor; the board stands behind the attention diorama):
  * a causal tile board where the tile resident in SRAM pops out and walks the board block by block
- * with the phase flow (forward →, backward ←). Visited tiles stay a little raised; the rest are
- * nearly flat because they never reach HBM. A navy SRAM chip stands beside the board with an
+ * with the phase flow (forward →, backward ←). Every other tile lies flat: the L×L score matrix is
+ * never materialised, so a tile sinks back as soon as the walk leaves it (visited tiles keep only a
+ * faint cyan tint to show how far the pass has got). A navy SRAM chip stands beside the board with an
  * occupancy gauge (Q/K/V/O tiles vs 228 KB). Each kernel generation has its own signature:
  * FA2 one cursor and four cyan banks; FA3 ping-pong teal/cyan bank pairs and a see-through TMA
  * prefetch tile, 1.4× faster; FA4 a violet TMEM bar and two query rows in flight, 1.75× faster.
@@ -363,7 +364,7 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
   const sPrev: SoftmaxState = { m: 0, l: 0, o: 0 }, sNow: SoftmaxState = { m: 0, l: 0, o: 0 }, sEnd: SoftmaxState = { m: 0, l: 0, o: 0 };
   const gaugeBase = [theme.accent.gold, theme.accent.teal, theme.accent.cyan].map((c) => dim(c));
   const flashTint = new Color(CREAM), rescaleTint = new Color(theme.accent.coral);
-  const ice = new Color(theme.accent.ice), hot = cyan, seen = new Color(theme.accent.ice).lerp(hot, 0.45), paint = new Color(), tmp = new Color();
+  const ice = new Color(theme.accent.ice), hot = cyan, seen = new Color(theme.accent.ice).lerp(hot, 0.3), paint = new Color(), tmp = new Color();
   const cur: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const nxt: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const pv = new Vector3();
@@ -392,7 +393,8 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
       // Already walked this pass: earlier in row-major order forward, later in column-major order
       // backward (the backward progress runs down).
       const visited = bwd ? colIdx[k] > cur.idx : rowIdx[k] < cur.idx || (r === row2 && c < col);
-      const target = 0.1 + (active ? 0.45 : visited ? 0.1 : 0) * lift;
+      // Only the resident tile stands; visited tiles return flat (their scores were never stored).
+      const target = 0.1 + (active ? 0.45 * lift : 0);
       depth[k] += (target - depth[k]) * ease;
       b.place(k, depth[k]);
       if (active) setColor(b.tiles, k, tmp.copy(hot).lerp(paint, 0.25 * a.activity));

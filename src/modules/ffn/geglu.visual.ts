@@ -2,7 +2,7 @@ import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/typ
 import { buildGatedFfn } from '@/visuals/builders/ffn';
 import { buildFfnMicro } from '@/visuals/builders/ffnMicro';
 
-/** GeGLU: coral W_up and teal W_gate slab towers under a ⊙ W_down bridge, with the true GELU curve plotted in front. */
+/** GeGLU: coral W_up and teal W_gate slab towers under a ⊙ cap and the narrow W_down slab, with the true GELU plaque on the gate tower. */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildGatedFfn(params, theme, ctx, 'geglu');
 }

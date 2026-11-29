@@ -1,4 +1,4 @@
-import { Color, Shape, TorusGeometry, TubeGeometry, Vector3, type InstancedMesh, type Mesh } from 'three';
+import { Color, TorusGeometry, TubeGeometry, Vector3, type InstancedMesh, type Mesh } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
@@ -19,7 +19,6 @@ import {
   plinth,
   puckGeo,
   roundedBoxGeo,
-  slabFromShape,
   wrap01,
 } from '../lib/clay';
 
@@ -87,34 +86,70 @@ interface ActPlot {
 }
 
 /**
- * The true activation curve as a clay tube on a low bone backing along the front of the plinth,
- * with an ink axis and a cream token ball riding the curve.
+ * Plotted activation domain. Wide on the negative side so SiLU's long shallow dip (still −0.07 at
+ * x = −4) reads against GELU's quick return to zero (−0.0001 there); the positive branch stops at 3.
  */
-function actPlot(kit: Kit, act: Act, color: string, z: number, name: string): ActPlot {
+export const PLOT_X0 = -6;
+export const PLOT_X1 = 3;
+/** Plaque width (fits on one gated tower's face, TW = 1.5) and the curve's tube radius. */
+const PLAQUE_W = 1.4;
+const CURVE_R = 0.05;
+/** Down projection slab: W_down maps d_ff back to d_model, so it is the narrowest slab on the FFN. */
+const DOWN_H = 0.26, DOWN_D = 1.3;
+/** Width of the W_down slab: ∝ d_model / d_ff against a 3.0-wide hidden stack, clamped to stay visible. */
+export function downWidth(dModel: number, ffnDim: number): number {
+  return clamp((3.0 * dModel) / Math.max(1, ffnDim), 0.45, 0.95);
+}
+
+/** Where a plaque hangs: centred on a tower's front face (`faceZ`), as tall as the tower allows. */
+function plaqueOn(x: number, faceZ: number, y0: number, top: number): { x: number; z: number; yMid: number; h: number } {
+  const h = clamp(top - y0 - 0.16, 0.8, 1.2);
+  return { x, z: faceZ, h, yMid: Math.max(y0 + 0.08 + h / 2, (y0 + top) / 2) };
+}
+
+/**
+ * The activation plaque every dense FFN shares: a bone board on a tower's front face carrying the
+ * true activation curve as a raised clay tube over x ∈ [PLOT_X0, PLOT_X1], an ink zero axis with a
+ * tick at x = 0, and a cream token riding the curve.
+ */
+function actPlot(kit: Kit, act: Act, color: string, at: { x: number; z: number; yMid: number; h: number }, name: string): ActPlot {
   const f = ACT[act];
-  const X0 = -4, X1 = 2.5, SX = 2.6 / (X1 - X0), SY = 0.3;
-  const BH = 1.05, base = PLINTH_TOP + 0.25;
-  const board = clayMesh(kit, roundedBoxGeo(kit, 3.0, BH, 0.1, 0.05), CLAY.boneLight, { roughness: 0.85 }, 'act-board');
-  board.position.set(0, PLINTH_TOP + BH / 2, z - 0.09);
-  board.rotation.x = -0.12;
+  const W = PLAQUE_W, H = at.h, BD = 0.12;
+  const yb = at.yMid - H / 2;
+  // Room under the axis for SiLU's −0.28 dip; the top margin holds f(3) ≈ 3.
+  const base = yb + 0.2;
+  const SX = (W - 0.16) / (PLOT_X1 - PLOT_X0), SY = (H - 0.3) / PLOT_X1;
+  const board = clayMesh(kit, roundedBoxGeo(kit, W, H, BD, 0.05), CLAY.boneLight, { roughness: 0.85 }, 'act-board');
+  board.position.set(at.x, at.yMid, at.z + BD / 2 + 0.01);
   kit.root.add(board);
-  const px = (x: number) => (x - (X0 + X1) / 2) * SX;
+  const zc = at.z + BD + 0.02;
+  const px = (x: number) => at.x + (x - (PLOT_X0 + PLOT_X1) / 2) * SX;
   const curve = new FnCurve((t, out) => {
-    const x = X0 + (X1 - X0) * t;
-    return out.set(px(x), base + f(x) * SY, z);
+    const x = PLOT_X0 + (PLOT_X1 - PLOT_X0) * t;
+    return out.set(px(x), base + f(x) * SY, zc);
   });
-  kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(curve, kit.seg(72, 36), 0.045, kit.seg(8, 5), false)), color, { roughness: 0.65 }, name));
-  const axis = clayMesh(kit, roundedBoxGeo(kit, 2.7, 0.03, 0.03, 0.012), CLAY.ink, { roughness: 0.8 }, 'act-axis');
-  axis.position.set(0, base, z - 0.03);
-  kit.root.add(axis);
-  const ball = clayMesh(kit, ballGeo(kit, 0.1), CLAY.cream, { roughness: 0.6 }, 'token');
+  kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(curve, kit.seg(96, 48), CURVE_R, kit.seg(8, 5), false)), color, { roughness: 0.65 }, name));
+  const axis = clayMesh(kit, roundedBoxGeo(kit, W - 0.1, 0.024, 0.03, 0.01), CLAY.ink, { roughness: 0.8 }, 'act-axis');
+  axis.position.set(at.x, base, zc - 0.02);
+  const tick = clayMesh(kit, roundedBoxGeo(kit, 0.024, 0.14, 0.03, 0.01), CLAY.ink, { roughness: 0.8 }, 'act-axis-zero');
+  tick.position.set(px(0), base, zc - 0.02);
+  kit.root.add(axis, tick);
+  const rb = 0.075;
+  const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
   kit.root.add(ball);
   const ride = (u: number) => {
-    const x = X0 + (X1 - X0) * u;
-    ball.position.set(px(x), base + f(x) * SY + 0.12, z + 0.02);
+    const x = PLOT_X0 + (PLOT_X1 - PLOT_X0) * u;
+    ball.position.set(px(x), base + f(x) * SY + CURVE_R + rb * 0.85, zc + 0.02);
   };
   ride(0);
   return { ride };
+}
+
+/** The narrow W_down slab (d_ff → d_model) that ends every dense FFN. */
+function downSlab(kit: Kit, color: string, dModel: number, ffnDim: number): Mesh {
+  const m = clayMesh(kit, roundedBoxGeo(kit, downWidth(dModel, ffnDim), DOWN_H, DOWN_D, 0.1), color, { roughness: 0.72 }, 'w-down');
+  kit.root.add(m);
+  return m;
 }
 
 /** Ping-pong 0..1..0 from a flow value (the token rides back and forth along the curve). */
@@ -123,10 +158,12 @@ const pingPong = (x: number) => 0.5 - 0.5 * Math.cos(wrap01(x) * Math.PI * 2);
 /**
  * Dense gated FFN (SwiGLU / GeGLU): twin towers on one bone plinth, `w-up` (coral) on the left and
  * `w-gate` on the right (gold for SwiGLU, teal for GeGLU), each with one slab per half d_model of
- * hidden width, joined across the top by the rounded ⊙ bridge cap `w-down` (the elementwise product
- * feeding the down projection). Twin phase waves run up both towers in parallel (down on backward)
- * and the bridge pinches as each wave reaches it. The true activation (SiLU with its dip near
- * x ≈ −1.28, or GELU) is plotted on a low backing along the front, with a cream token riding it.
+ * hidden width, joined across the top by the rounded violet ⊙ cap `gate-product` (the elementwise
+ * product of both branches), with the narrow coral `w-down` slab on top (width ∝ d_model / d_ff: the
+ * projection back down to d_model). Twin phase waves run up both towers in parallel (down on
+ * backward) and the cap pinches as each wave reaches it. The true activation (SiLU with its long
+ * shallow dip, or GELU returning to zero quickly) is plotted on a plaque on the gate tower's face,
+ * since it acts on the gate branch only, with a cream token riding it.
  */
 export function buildGatedFfn(params: Params, theme: Theme, ctx: VisualBuildContext, variant: 'swiglu' | 'geglu'): VisualHandle {
   const kit = createKit(theme, ctx, variant);
@@ -138,18 +175,26 @@ export function buildGatedFfn(params: Params, theme: Theme, ctx: VisualBuildCont
   const TX = 0.95, TW = 1.5, TD = 2.0;
   const up = slabStack(kit, n, theme.slot.ffn, { x: -TX, y0: PLINTH_TOP, W: TW, D: TD, name: 'w-up' });
   const gate = slabStack(kit, n, gateColor, { x: TX, y0: PLINTH_TOP, W: TW, D: TD, name: 'w-gate' });
-  // The ⊙ bridge: a rounded violet cap spanning both towers with a cream ⊙ inlaid on its front.
+  // The ⊙ cap: a rounded violet bridge joining both branches with a cream ⊙ inlaid on its front.
   const CH = 0.42;
-  const down = clayMesh(kit, roundedBoxGeo(kit, 2 * TX + TW + 0.2, CH, TD + 0.1, 0.17), theme.accent.violet, { roughness: 0.7 }, 'w-down');
-  const odot = clayMesh(kit, kit.bag.add(new TorusGeometry(0.16, 0.045, kit.seg(10, 6), kit.seg(28, 14))), CLAY.cream, { roughness: 0.6 }, 'w-down-odot');
-  const dot = clayMesh(kit, ballGeo(kit, 0.055), CLAY.cream, { roughness: 0.6 }, 'w-down-dot');
+  const prod = clayMesh(kit, roundedBoxGeo(kit, 2 * TX + TW + 0.2, CH, TD + 0.1, 0.17), theme.accent.violet, { roughness: 0.7 }, 'gate-product');
+  const odot = clayMesh(kit, kit.bag.add(new TorusGeometry(0.16, 0.045, kit.seg(10, 6), kit.seg(28, 14))), CLAY.cream, { roughness: 0.6 }, 'gate-product-odot');
+  const dot = clayMesh(kit, ballGeo(kit, 0.055), CLAY.cream, { roughness: 0.6 }, 'gate-product-dot');
   odot.position.set(0, 0, (TD + 0.1) / 2 + 0.01);
   dot.position.set(0, 0, (TD + 0.1) / 2 + 0.02);
-  down.add(odot, dot);
-  down.position.set(0, up.top + 0.04 + CH / 2, 0);
-  kit.root.add(down);
-  const plot = actPlot(kit, variant === 'swiglu' ? 'silu' : 'gelu', gateColor, 1.6, 'act-curve');
+  prod.add(odot, dot);
+  prod.position.set(0, up.top + 0.04 + CH / 2, 0);
+  kit.root.add(prod);
+  const down = downSlab(kit, theme.slot.ffn, dModel, ffnDim);
+  const plot = actPlot(kit, variant === 'swiglu' ? 'silu' : 'gelu', gateColor, plaqueOn(TX, TD / 2, PLINTH_TOP, gate.top), 'act-curve');
   const tint = new Color();
+  const place = (lift: number, pulse: number) => {
+    prod.scale.set(1 + 0.04 * pulse, 1 - 0.18 * pulse, 1 + 0.03 * pulse);
+    const capTop = up.top + lift + 0.04 + CH * (1 - 0.18 * pulse);
+    prod.position.y = capTop - (CH / 2) * (1 - 0.18 * pulse);
+    down.position.set(0, capTop + 0.04 + DOWN_H / 2, 0);
+  };
+  place(0, 0);
   return finishKit(kit, {
     radius: 3.0,
     halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: gateColor },
@@ -157,32 +202,18 @@ export function buildGatedFfn(params: Params, theme: Theme, ctx: VisualBuildCont
       const w = wrap01(a.flow * 0.35);
       const c = phaseClay(a, tint);
       const lift = Math.max(up.update(w, a.activity, c), gate.update(w, a.activity, c));
-      // The bridge pinches as the twin waves reach the top of the towers.
-      const pulse = gaussBump(Math.min(1 - w, w), 40) * (0.3 + 0.7 * a.activity);
-      down.scale.set(1 + 0.04 * pulse, 1 - 0.18 * pulse, 1 + 0.03 * pulse);
-      down.position.y = up.top + lift + 0.04 + (CH / 2) * (1 - 0.18 * pulse);
+      // The cap pinches as the twin waves reach the top of the towers.
+      place(lift, gaussBump(Math.min(1 - w, w), 40) * (0.3 + 0.7 * a.activity));
       plot.ride(pingPong(a.flow * 0.3));
     },
   });
 }
 
-/** ReLU's kinked response as an outline in the XY plane: flat for x < 0, a 45° ramp after. */
-function reluShape(): Shape {
-  const s = new Shape();
-  s.moveTo(-0.95, 0);
-  s.lineTo(0.04, 0);
-  s.lineTo(0.92, 0.8);
-  s.lineTo(0.78, 0.96);
-  s.lineTo(-0.05, 0.2);
-  s.lineTo(-0.95, 0.2);
-  s.lineTo(-0.95, 0);
-  return s;
-}
-
 /**
  * Plain MLP (ReLU or GELU): one wide central coral stack (slab count = expansion, default 4×) with
- * no gate. ReLU mounts a navy hockey-stick (the kink) on top; GELU mounts a teal tube tracing the
- * true GELU curve. A cream ball rides it. With biases on, a gold collar sits under the stack.
+ * no gate, ending in the narrow `w-down` slab (d_ff → d_model). The activation sits on the same
+ * plaque the gated FFNs use, on the stack's front face: ReLU in navy, GELU in teal, with a cream
+ * token riding the curve. With biases on, a gold collar sits under the stack.
  */
 export function buildReluMlp(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'relu-mlp');
@@ -198,40 +229,19 @@ export function buildReluMlp(params: Params, theme: Theme, ctx: VisualBuildConte
     kit.root.add(collar);
     y0 += 0.14;
   }
-  const stack = slabStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn, { x: 0, y0, W: 3.0, D: 2.4, name: 'ffn-width-slabs' });
-  const rb = 0.15;
-  let topper: Mesh;
-  if (act === 'relu') {
-    topper = clayMesh(kit, slabFromShape(kit, reluShape(), 0.4, 0.05), CLAY.navy, { roughness: 0.7 }, 'relu-kink');
-  } else {
-    const curve = new FnCurve((t, out) => {
-      const x = -3 + 6 * t;
-      return out.set(x * 0.31, 0.12 + ACT.gelu(x) * 0.27, 0.2);
-    });
-    topper = clayMesh(kit, kit.bag.add(new TubeGeometry(curve, kit.seg(64, 32), 0.09, kit.seg(10, 6), false)), theme.accent.teal, { roughness: 0.65 }, 'gelu-curve');
-  }
-  topper.position.set(0, stack.top, 0.1);
-  kit.root.add(topper);
-  const ball = clayMesh(kit, ballGeo(kit, rb), CLAY.cream, { roughness: 0.6 }, 'token');
-  topper.add(ball);
+  const SD = 2.4;
+  const stack = slabStack(kit, slabCount(ffnDim, dModel), theme.slot.ffn, { x: 0, y0, W: 3.0, D: SD, name: 'ffn-width-slabs' });
+  const down = downSlab(kit, theme.slot.ffn, dModel, ffnDim);
+  down.position.set(0, stack.top + 0.05 + DOWN_H / 2, 0);
+  const plot = actPlot(kit, act, act === 'relu' ? CLAY.navy : theme.accent.teal, plaqueOn(0, SD / 2, y0, stack.top), 'act-curve');
   const tint = new Color();
   return finishKit(kit, {
     radius: 2.9,
     halo: { radius: 2.9, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
       const lift = stack.update(wrap01(a.flow * 0.35), a.activity, phaseClay(a, tint));
-      topper.position.y = stack.top + lift;
-      const u = pingPong(a.flow * 0.35);
-      if (act === 'relu') {
-        // Ride the top edge of the kink: y = max(0, x) with the ball's radius pushed out along the normal.
-        const x = -0.85 + 1.65 * u;
-        const ramp = Math.max(0, x + 0.04) * 0.906;
-        const k = Math.min(1, Math.max(0, (x + 0.1) * 5));
-        ball.position.set(x, 0.2 + ramp + rb * (1 + 0.35 * k), 0);
-      } else {
-        const x = -2.8 + 5.4 * u;
-        ball.position.set(x * 0.31, 0.12 + ACT.gelu(x) * 0.27 + 0.09 + rb, 0.2);
-      }
+      down.position.y = stack.top + lift + 0.05 + DOWN_H / 2;
+      plot.ride(pingPong(a.flow * 0.35));
     },
   });
 }

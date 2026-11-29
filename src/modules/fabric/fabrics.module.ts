@@ -54,8 +54,8 @@ function makeFabric(spec: FabricSpec, i: number): AtomicModule {
           ? `In-pod collectives ride ICI (${ctx.cluster.accelerator.scaleUpBandwidthGBs / 2 / ctx.cluster.accelerator.iciTorusDims} GB/s per torus axis per direction); this fabric carries traffic between pods.`
           : `Scale-up (${ctx.cluster.accelerator.scaleUpBandwidthGBs} GB/s) is used for groups that fit in ${ctx.cluster.accelerator.scaleUpDomain} devices.`,
         spec.kind === 'ici'
-          ? 'In the 3D view: band boldness follows the ICI load per phase; DCN bridges between pods run slower.'
-          : `In the 3D view: band boldness follows the scale-out load per phase (DP sync surge); ${spec.kind === 'ethernet' && spec.id === 'roce-400' ? 'PFC pauses halt and restart the bands' : 'lossless, so tapered links slow but never stall'}; beads queue on tapered spines.`,
+          ? 'In the 3D view: band boldness follows the ICI load per phase; wrap-around arcs only on a full cube / pod slice (OCS prisms on 3D tori); DCN bridges between pods run slower.'
+          : `In the 3D view: rail-optimised spine-leaf (NIC k of every node → leaf k); band boldness follows the scale-out load per phase (DP sync surge); ${spec.id === 'roce-400' ? 'ECN marks slow the bands first, PFC pauses halt and restart them only under a tapered spine' : spec.kind === 'ethernet' ? 'packets spray across every spine, so tapered links slow but never stall' : 'credit-based and lossless, so tapered links slow but never stall; SHARP reduces in the spine during sync'}; beads queue on tapered spines.`,
         ...spec.sources.map((s) => `Source: ${s.label}`),
       ],
       stats: [

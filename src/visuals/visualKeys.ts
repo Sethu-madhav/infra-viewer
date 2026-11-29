@@ -4,14 +4,15 @@ import { clusterLayout } from '@/core/layout';
 import { fmtCount } from '@/engine/format';
 import { CLAY, THEME } from './theme';
 import { CLAY_IDLE } from './lib/clay';
-import { COPPER, EMPTY_SOCKET, familyStyle, HBM_CLAY, MIDPLANE } from './lib/hardware';
+import { COPPER, EMPTY_SOCKET, familyStyle, HBM_CLAY, NIC_CAGE } from './lib/hardware';
+import { rackTrays } from './lib/nodeRecipes';
 import { bool, num, str } from './lib/params';
 import { sheetCount } from './builders/embedding';
 import { slabCount } from './builders/ffn';
 import { yarnGamma, yarnTurns } from './builders/posenc';
 import { flashInputs } from './builders/kernel';
 import { activationWeights, pipeBubble } from './builders/glyphs';
-import { railCount, spineCount } from './builders/fabric';
+import { drawnRails, ICI_CUBE, iciWrapAround, railCount, spineCount } from './builders/fabric';
 
 /**
  * "Reading this 3D visual" keys: one short legend per module, painted with the exact clay colours the
@@ -49,13 +50,19 @@ export function groupedAttentionKey(kind: 'mha' | 'gqa' | 'mqa', p: Params, ctx:
   return cap([
     item(CLAY.cream, 'Query heads', kind === 'mqa' ? `cream balls on the canopy rim: n_h = ${h}${drawn}` : `cream balls: n_h = ${h}${drawn}${kind === 'gqa' ? `, ${g} per KV drum` : ', one per drum'}`),
     item(A.cyan, 'V puck (lower half)', kind === 'mqa' ? 'one shared K/V core that every query head reads' : `${int(kv)} KV ${kv === 1 ? 'drum' : 'drums'} = n_kv${drums < kv ? ` (${drums} drawn)` : ''}`),
-    item(K_TONE, 'K puck (upper half)', `drum height ∝ √d_h (d_h = ${hd}); fewer drums = smaller KV cache`),
+    item(
+      K_TONE,
+      'K puck (upper half)',
+      kind === 'mqa'
+        ? `height ∝ √d_h (d_h = ${hd}); one shared core = the smallest KV cache`
+        : `each drum holds one KV head, so total drum volume ∝ n_kv like the KV cache (height ∝ √d_h, d_h = ${hd})`,
+    ),
+    item(PHASE.forward, 'Causal token track', `the raised query token and every earlier token light in the phase colour, later tokens stay slate (masked). Close-up: ${rails}, strand girth ∝ √weight`),
     bias
       ? item(A.gold, 'QKV bias trim', 'gold puck under each drum: the bias added to Q, K and V')
       : kind === 'mqa'
-        ? item(CLAY.boneLight, 'Bone canopy', 'phase-coloured ripples run inward from the heads into the core')
+        ? item(CLAY.boneLight, 'Bone canopy', 'ripples expand from the core out to the heads in forward and run back in during backward')
         : item(PHASE.forward, 'Phase collar', 'each drum lifts and its collar tints as the K/V broadcast sweeps by'),
-    item(PHASE.forward, 'Causal read (close-up)', `${rails}: strands reach earlier tokens only (later ones slate), girth ∝ √weight; beads flow back in backward`),
   ]);
 }
 
@@ -66,10 +73,10 @@ export function mlaKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   const rope = num(p, 'ropeHeadDim', 64);
   const mhaKv = 2 * ctx.model.nHeads * ctx.model.headDim;
   return cap([
-    item(A.cyan, 'W_DKV down-projection', `wide cyan slabs narrowing d_model ${int(ctx.model.dModel)} → d_c`),
+    item(A.cyan, 'W_DKV down-projection', `wide cyan slabs narrowing d_model ${int(ctx.model.dModel)} → d_c to the latent waist; the rim track lights the query's causal past`),
     item(A.ultraviolet, `Latent c_KV · d_c = ${int(rank)}`, `on the gold cache tray${rope > 0 ? ' with k_R' : ''}: ${int(rank + rope)} cached per token vs MHA ${int(mhaKv)}`),
     item(A.magenta, 'W_UK / W_UV up-projections', `magenta K (nope ${num(p, 'nopeHeadDim', 128)}) and violet V (${num(p, 'vHeadDim', 128)}) re-expand from c_KV every pass, never cached`),
-    rope > 0 && item(A.rose, `Decoupled RoPE key · d_R = ${rope}`, 'rose k_R block cached beside the latent; pink pipe feeds it, gold rider'),
+    rope > 0 && item(A.rose, `Decoupled RoPE key · d_R = ${rope}`, 'rose k_R block cached beside the latent; the rose rod with its gold rider climbs the outside, bypassing the latent'),
     qRank > 0 && item(mix(A.teal, A.cyan, 0.3), `Query LoRA · d_c′ = ${int(qRank)}`, 'teal c_Q waist under the pale W_UQ platter'),
   ]);
 }
@@ -83,11 +90,10 @@ export function swaKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   const full = W >= L;
   const interleaved = f < 1 && !full;
   return cap([
-    item(A.gold, `Window cradle · W = ${int(W)}`, full ? `covers the whole track: W ≥ L = ${int(L)}, i.e. full causal attention` : `spans ${pct(W / L)} of the L = ${int(L)} token track and slides with the flow`),
-    interleaved && item(A.gold, `Global layers · ${pct(1 - f)}`, 'tall gold pips (teal = local); the cradle opens to the whole track on a global layer'),
-    item(A.cyan, 'Tokens in the window', 'raised and cyan: held in the rolling KV cache'),
-    !full && item(CLAY.slate, 'Evicted tokens', 'dip into the track and grey out just behind the trailing edge'),
-    item(PHASE.forward, 'Query token', 'the newest token at the leading edge takes the phase colour'),
+    item(A.gold, `Window cradle · W = ${int(W)}`, full ? `covers the query's whole causal past: W ≥ L = ${int(L)}, i.e. full causal attention` : `the last W tokens up to the query, ${pct(W / L)} of the L = ${int(L)} token track; slides with the query`),
+    interleaved && item(A.gold, `Global layers · ${pct(1 - f)}`, 'tall gold pips (teal = local); on a global layer the cradle opens and the whole causal past lights'),
+    item(PHASE.forward, 'Query and its window', 'the raised query token and the tokens in its window light in the phase colour'),
+    !full && item(mix(CLAY.cream, CLAY.slate, 0.5), 'Masked tokens', 'grey, at rest: outside the window or after the query, so not attended (in training nothing is evicted)'),
     !interleaved && item(K_TONE, `KV drums · n_kv = ${kv}`, 'two-tone K/V drums in the middle carry their query heads'),
   ]);
 }
@@ -102,7 +108,7 @@ export function ropeKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   const hd = ctx.model.headDim;
   const active = Math.max(1, Math.round(RINGS * frac));
   return cap([
-    item(S.posenc, 'Frequency rings', `one per band, fastest (smallest) on the left; θ = ${int(theta)}`),
+    item(S.posenc, 'Frequency rings', `one pink ring per band, fastest (smallest) on the left; θ = ${int(theta)}`),
     item(CLAY.navy, 'Navy hands + cream ball', 'hop θ_i per token; the ball marks the current position'),
     active < RINGS && item(CLAY_IDLE, 'Pass-through rings', `rotaryPct ${pct(frac)}: ${hd - Math.round(hd * frac)} of ${hd} head dims are not rotated`),
     item(A.cyan, 'q / k hands + gauge (micro)', 'fixed wedge θ_i·Δ; the gauge bar reads cos(θ_i·Δ) and never moves'),
@@ -123,8 +129,8 @@ export function yarnKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   return cap([
     item(A.rose, `Untouched rings (${kept} of ${RINGS})`, 'high-frequency bands, γ = 1 (β_fast = 32 turns per original context)'),
     item(A.violet, `Interpolated rings (${RINGS - kept} of ${RINGS})`, `NTK-by-parts ramp: low frequencies slowed by 1/s = 1/${s}`),
-    item(A.teal, 'Seen range (teal arc)', `angle each pair swept over the original ${int(orig)} tokens; slow hands stop inside it`),
-    s > 1 && slow > 0 && item(A.coral, 'Past the seen range (coral)', `where unscaled slow hands would run at ${s}× context; violet ghost hands show it`),
+    item(A.teal, 'Seen range (teal band)', `angle each pair swept over the original ${int(orig)} tokens; slow hands hit the dark stop at its end`),
+    s > 1 && slow > 0 && item(A.coral, 'Past the seen range (coral band)', `where unscaled slow hands would run at ${s}× context; violet ghost hands show it`),
     s > 1 && item(A.gold, `Temperature collar · √(1/t) = ${temp.toFixed(3)}`, `0.1·ln s + 1; context ${int(orig)} → ${int(orig * s)} (${s}×)`),
   ]);
 }
@@ -137,7 +143,7 @@ export function alibiKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   return cap([
     item(A.coral, `Steep heads · m₁ = ${m(1).toExponential(1)}`, 'front staircases: bias falls fast with distance'),
     item(A.amber, `Shallow heads · m_${H} = ${m(H).toExponential(1)}`, 'back staircases stay tall: they see far'),
-    item(CLAY.boneLight, 'Cube height = bias', `−m_h·(i − j), slopes m_h = 2^(−${base}h/${H}); fixed, no parameters`),
+    item(CLAY.boneLight, 'Cube height = score kept', `1 − m_h·(i − j): falls as the bias penalty grows; m_h = 2^(−${base}h/${H}), fixed, no parameters`),
     item(CLAY.cream, 'Cream ball', 'hops down its head’s staircase as tokens stream in'),
     item(mix(A.amber, A.coral, 0.5), 'Sinking scores (micro)', 'scores rise, then sink by m_h·(i − j) before softmax; nothing learns in backward'),
   ]);
@@ -145,9 +151,10 @@ export function alibiKey(p: Params, ctx: SimContext): VisualKeyItem[] {
 
 export function nopeKey(): VisualKeyItem[] {
   return [
-    item(A.ice, 'Plain plate', 'no positional signal is injected at all'),
-    item(CLAY.boneLight, 'Bare rails', 'cream tokens roll along with nothing marking where they are'),
-    item(A.ice, 'Causal grate (micro)', 'lower-triangular mask in the plinth: the only cue to order'),
+    item(A.ice, 'Causal mask tiles', 'flat, equal lower triangle: ALiBi with slope 0, nothing added to the scores'),
+    item(CLAY.cream, 'Identical tokens', 'unmarked cream row: no positional signal is injected, no parameters'),
+    item(mix(CLAY.cream, A.ice, 0.15), 'Current query strip', 'lights every earlier key equally, no decay: the mask alone orders tokens'),
+    item(A.ice, 'Causal grate (micro)', 'tokens ride the trough untouched; the grate below is the only cue to order'),
   ];
 }
 
@@ -157,13 +164,13 @@ export function learnedAbsoluteKey(p: Params, ctx: SimContext): VisualKeyItem[] 
   const max = num(p, 'maxPositions', 2048);
   const over = L > max;
   return cap([
-    item(A.rose, 'Position bars', `xylophone of learned vectors, rose → violet along the table; L_max = ${int(max)}`),
+    item(A.rose, 'Position stacks', `each a row of the learned table: segment height ∝ |value|, rose +, cyan −; L_max = ${int(max)}`),
     over
       ? item(A.coral, 'L_max stop (overflow)', `seqLen ${int(L)} > L_max ${int(max)}: ghost positions stand past the wall, the ball slams into it`)
       : item(CLAY.navy, 'L_max stop', `navy end-stop; seqLen ${int(L)} fits inside the table`),
-    item(PHASE.backward, 'Current position + gradient', 'its bar lifts in the phase colour; backward tints the bars used'),
-    item(CLAY.cream, 'Cream ball', 'hops from bar to bar, one position per token'),
-    L > 0 && L < max && item(CLAY_IDLE, 'Idle bars past seqLen', `positions ${int(L)}–${int(max)} never see a token, so never get a gradient`),
+    item(CLAY.cream, 'Token ball', 'hops one position per token; on forward it takes its stack’s colour: the row is added to it'),
+    item(PHASE.backward, 'Gradient', 'backward tints every stack the sequence used'),
+    L > 0 && L < max && item(CLAY_IDLE, 'Idle stacks past seqLen', `positions ${int(L)}–${int(max)} never see a token, so never get a gradient`),
   ]);
 }
 
@@ -180,7 +187,7 @@ export function flashKey(p: Params, ctx: SimContext, r: SimulationResult): Visua
         ? item(A.teal, 'FA3 · TMA prefetch tile', 'see-through next tile streaming in; ping-pong teal/cyan banks, 1.4× faster')
         : item(A.cyan, 'FA2 · four cyan banks', 'one cursor walks the board');
   return cap([
-    item(A.ice, 'Flat tiles', 'scores that never reach HBM (visited tiles stay slightly raised)'),
+    item(A.ice, 'Flat tiles', 'the L×L scores are never stored: visited tiles sink back flat (faint cyan tint)'),
     item(A.cyan, `Resident tile · B = ${tileSize}`, 'walks rows in forward; in backward walks K/V columns, recomputing S and writing dK, dV per column'),
     item(occ <= 1 ? A.teal : A.coral, `SRAM gauge · ${pct(occ)} of 228 KB/SM`, 'Q/K/V/O tiles on the navy SRAM chip; coral = spills'),
     fallback ? { ...genItem, detail: `${genItem.detail} (dimmed: ${ctx.cluster.accelerator.name} falls back to an FA2-class kernel)` } : genItem,
@@ -210,8 +217,8 @@ export function gatedFfnKey(variant: 'swiglu' | 'geglu', p: Params, ctx: SimCont
   return cap([
     item(S.ffn, 'W_up tower', `${slabs} slabs ∝ d_ff = ${int(f)} (${(f / ctx.model.dModel).toFixed(2)}× d_model)`),
     item(variant === 'swiglu' ? A.gold : A.teal, `W_gate tower → ${act}`, `${variant === 'swiglu' ? 'gold' : 'teal'} twin: the gate branch through ${act}`),
-    item(A.violet, '⊙ bridge = W_down', 'gate ⊙ up feeds the down projection; pinches as each wave arrives'),
-    item(CLAY.cream, `${act} plot + token`, variant === 'swiglu' ? 'true SiLU (dip near x ≈ −1.28) with a cream token riding it' : 'true GELU (dip near x ≈ −0.75) with a cream token riding it'),
+    item(A.violet, '⊙ cap → W_down slab', 'violet cap: gate ⊙ up, pinches as each wave arrives; the narrow coral slab on top projects back to d_model'),
+    item(CLAY.cream, `${act} plaque + token`, variant === 'swiglu' ? 'on the gate tower: true SiLU, x ∈ [−6, 3], long shallow dip (min −0.28 at x ≈ −1.28)' : 'on the gate tower: true GELU, x ∈ [−6, 3], back to zero quickly (min −0.17 at x ≈ −0.75)'),
     item(CLAY_IDLE, 'Shut gates (micro)', `g < 0: up ⊙ ${act}(g) ≈ 0 (min ${variant === 'swiglu' ? '−0.28' : '−0.17'}); ball shrinks, product bar idles`),
   ]);
 }
@@ -222,8 +229,8 @@ export function reluMlpKey(p: Params, ctx: SimContext): VisualKeyItem[] {
   const gelu = str(p, 'activation', 'relu') === 'gelu';
   return cap([
     item(S.ffn, 'Hidden-width stack', `${slabCount(f, ctx.model.dModel)} slabs ∝ d_ff = ${int(f)}, no gate`),
-    gelu ? item(A.teal, 'GELU curve', 'teal tube tracing the true GELU on top') : item(CLAY.navy, 'ReLU kink', 'navy hockey stick: max(0, x)'),
-    item(CLAY.cream, 'Token', 'cream ball riding the activation'),
+    gelu ? item(A.teal, 'GELU plaque + token', 'on the stack’s face: the true GELU with a cream token riding it') : item(CLAY.navy, 'ReLU plaque + token', 'on the stack’s face: max(0, x) with a cream token riding it'),
+    item(S.ffn, 'W_down slab', `narrow top slab: back to d_model = ${int(ctx.model.dModel)}`),
     bool(p, 'bias', true) && item(A.gold, 'Bias collar', 'gold band under the stack'),
     gelu
       ? item(CLAY_IDLE, 'Negative channels (micro)', 'GELU passes Φ(u) of each value and a small gradient back')
@@ -262,13 +269,13 @@ export function embeddingKey(p: Params): VisualKeyItem[] {
   const V = num(p, 'vocabSize', 128256);
   const tied = bool(p, 'tied', false);
   return cap([
-    item(S.embedding, `Vocab sheets · V = ${fmtCount(V)}`, `the V × d_model table as a fan (${sheetCount(V)} sheets ∝ log V)`),
-    item(CLAY.cream, 'Token lookups', 'cream balls brighten their sheet and rise into the model'),
+    item(S.embedding, `Vocab sheets · V = ${fmtCount(V)}`, `the V × d_model table as a fan of ruled pages (${sheetCount(V)} sheets ∝ log V), one row per token id`),
+    item(CLAY.cream, 'Token lookups · row strips', 'each token pulls its row out as a cream strip; the ball rides it, then rises into the model'),
     tied
       ? item(S.embedding, 'Tied LM head + rod', 'same periwinkle fan on top, linked by a rod with beads: one shared matrix')
       : item(A.gold, 'Untied LM head', 'gold fan on top: a separate W_out matrix'),
     item(A.violet, 'Softmax logits', 'bars renormalise to a fixed total at the loss; the target is in the loss colour'),
-    item(PHASE.backward, 'Gradient tint', tied ? 'dense from the head over the whole shared table; looked-up sheets strongest' : 'dense on every head sheet, sparse: only looked-up table sheets'),
+    item(PHASE.backward, 'Gradient tint', tied ? 'dense from the head over the whole shared table; looked-up rows strongest' : 'dense on every head sheet, sparse: only the looked-up rows and their sheets'),
   ]);
 }
 
@@ -284,8 +291,8 @@ export function normKey(kind: 'rms' | 'layer' | 'dyt', p: Params): VisualKeyItem
   if (kind === 'dyt') {
     const alpha = num(p, 'alpha', 0.5);
     return cap([
-      item(A.rose, `tanh(α·x) donuts · α = ${alpha}`, `${placementDetail(p)}; no ball: no mean / variance reduction`),
-      item(CLAY.ink, '±1 plates (micro)', 'no stats: output bars swell with the input and flatten at ±1'),
+      item(A.rose, `tanh(α·x) donut collars · α = ${alpha}`, `S-curved tanh lip, wide in, narrow out; no ball (no stats); ${placementDetail(p)}`),
+      item(CLAY.ink, '±1 plates (micro)', 'true bounds: each bar bent on its own, swells then flattens at ±1'),
       item(A.rose, 'tanh plot + beads (micro)', alpha >= 1.5 ? `steep α = ${alpha}: most channels clamp to ±1` : `one bead per channel on tanh(α·x), slope α = ${alpha}`),
       item(A.gold, 'γ caps · β shims (micro)', 'gold x̂ → γ·x̂, teal on to + β; γ, β and α glow in backward'),
       qk && item(A.rose, 'QK-Norm rings', 'small rings over the attention diorama'),
@@ -293,13 +300,13 @@ export function normKey(kind: 'rms' | 'layer' | 'dyt', p: Params): VisualKeyItem
   }
   const rms = kind === 'rms';
   return cap([
-    rms ? item(A.cobalt, 'RMSNorm collars', placementDetail(p)) : item(A.teal, 'LayerNorm collars', `stepped ice + teal pair; ${placementDetail(p)}`),
-    item(CLAY.cream, rms ? 'One ball: RMS(x)' : 'Two balls: μ then σ²', rms ? 'the single reduction riding each collar' : 'counter-orbiting mean and variance reductions'),
-    item(CLAY.ink, '±1 rails (micro)', rms ? 'x / RMS(x) holds unit RMS while the input gain breathes' : '(x − μ) / σ holds unit σ while the input gain breathes'),
+    rms ? item(A.cobalt, 'RMSNorm funnel collars', `wide in, narrow out: rescale; ${placementDetail(p)}`) : item(A.teal, 'LayerNorm funnel collars', `teal taper on an ice centring plate; ${placementDetail(p)}`),
+    item(CLAY.cream, rms ? 'One ball: RMS(x)' : 'Two balls: μ then σ²', rms ? 'the single reduction riding each funnel rim' : 'μ on the plate\'s inner lip (re-centre), σ² on the rim (rescale)'),
+    item(CLAY.ink, rms ? 'RMS = 1 gauge (micro)' : 'σ = 1 gauge (micro)', rms ? 'squeeze about 0 to unit RMS; a level, not a clamp: outliers cross it' : 'slide by −μ to 0, then squeeze to unit σ; outliers cross 1'),
     item(A.gold, rms ? 'γ caps (micro)' : 'γ caps · β shims (micro)', rms ? 'gold x̂ → γ·x̂ = y; glow with ∂L/∂γ in backward' : 'gold x̂ → γ·x̂, teal on to + β; both glow in backward'),
     qk
       ? item(rms ? A.cobalt : A.teal, 'QK-Norm rings', 'q̂, k̂ normalised per head over the attention diorama')
-      : item(A.ice, 'Mean tick (micro)', rms ? 'mean(x̂) stays above 0: RMSNorm keeps the offset' : 'mean(x̂) sits on 0: LayerNorm removes the offset'),
+      : item(A.ice, 'Mean tick (micro)', rms ? 'the mean shrinks but stays above 0: RMSNorm keeps the offset' : 'the μ bar rides down to 0: LayerNorm removes the offset'),
   ]);
 }
 
@@ -308,15 +315,31 @@ export function normKey(kind: 'rms' | 'layer' | 'dyt', p: Params): VisualKeyItem
 export function precisionKey(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', p: Params, ctx: SimContext): VisualKeyItem[] {
   const tf32 = fmt === 'fp32' && ctx.numerics.computeDtype === 'tf32';
   const bits = { fp32: [8, 23], bf16: [8, 7], fp8: [4, 3], nvfp4: [2, 1] }[fmt];
+  const recipe = str(p, 'recipe', 'tensorwise');
+  const word = { fp32: '4 rows of 8', bf16: '2 rows of 8', fp8: 'one row of 8', nvfp4: 'half a row' }[fmt];
   const fields = [
-    item(A.magenta, 'Sign bit', fmt === 'nvfp4' ? 'E2M1 shards on the cage corners' : 'one per word, two words per format'),
-    item(A.gold, `Exponent · ${bits[0]} bits`, fmt === 'fp8' ? 'E4M3 forward → E5M2 backward (one mantissa bit flips to exponent)' : `${fmt.toUpperCase()} dynamic range`),
-    item(A.cyan, `Mantissa · ${tf32 ? '10 of 23 bits' : bits[1] === 1 ? '1 bit' : `${bits[1]} bits`}`, tf32 ? 'TF32: 13 trailing bits recess into unpainted clay, wave runs 2× faster' : 'precision bits'),
+    item(A.magenta, 'Sign bit', `first tile of the word wall (${word} tiles, read left to right)`),
+    item(
+      A.gold,
+      `Exponent · ${bits[0]} bits`,
+      fmt === 'fp8'
+        ? recipe === 'tensorwise'
+          ? 'hybrid recipe: E4M3 forward, E5M2 gradients in backward (one mantissa tile turns gold)'
+          : 'E4M3 forward and backward: this recipe needs no E5M2'
+        : fmt === 'bf16'
+          ? 'the same 8 gold tiles as FP32: same dynamic range'
+          : `${fmt.toUpperCase()} dynamic range`,
+    ),
+    item(
+      A.cyan,
+      `Mantissa · ${tf32 ? '10 of 23 bits' : bits[1] === 1 ? '1 bit' : `${bits[1]} bits`}`,
+      tf32 ? 'TF32 matmuls keep 10; the pulse runs faster (tensor cores, ~8× FP32 peak on A100)' : fmt === 'bf16' ? '16 fewer than FP32: BF16 cuts precision, not range' : 'precision bits',
+    ),
   ];
   const master = item(A.gold, 'FP32 master ring', `${ctx.numerics.masterWeightBytes} B/param master weights for the optimizer`);
   switch (fmt) {
     case 'fp32':
-      return cap([...fields, tf32 && item(CLAY_IDLE, 'Truncated cells', '19 of 32 bits active in TF32 matmuls'), item(A.cyan, 'Quantiser rail', 'solid comb: every value here is representable, the bead never snaps'), item(S.precision, 'Bit dial', `${tf32 ? 19 : 32} of 32 bits painted`)]);
+      return cap([...fields, tf32 && item(CLAY_IDLE, 'Truncated cells', '13 recessed tiles: 19 of 32 bits active in TF32 matmuls'), item(A.cyan, 'Quantiser rail', 'solid comb: every value here is representable, the bead never snaps')]);
     case 'bf16':
       return cap([
         fields[1],
@@ -326,19 +349,18 @@ export function precisionKey(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', p: Params, 
         bool(p, 'fp32Grads', false) ? item(A.coral, 'FP32 gradient ring', 'swells in backward / sync: grads accumulate and reduce in FP32') : fields[0],
       ]);
     case 'fp8': {
-      const recipe = str(p, 'recipe', 'tensorwise');
       const scale =
         recipe === 'blockwise'
           ? item(A.amber, 'Block scale studs ×8', 'one amax per 1×128 / 128×128 tile (DeepSeek-V3)')
           : recipe === 'mxfp8'
-            ? item(A.cyan, 'MX scale brackets ×4', 'hardware E8M0 micro-scales on the cage edges')
+            ? item(A.cyan, 'MX scale brackets ×4', 'hardware E8M0 micro-scales clamped on the word')
             : item(A.amber, 'Tensor scale orb', 'one delayed amax-history scale per tensor');
       const rail =
         recipe === 'tensorwise'
           ? item(S.precision, 'Quantiser rail', 'bead snaps to E4M3 / E5M2 codes; the stop turns coral when a spike clips at the delayed scale')
           : recipe === 'mxfp8'
-            ? item(S.precision, 'Quantiser rail', 'bead snaps to the nearest code; the stop rounds up to a power of two (E8M0)')
-            : item(S.precision, 'Quantiser rail', 'bead snaps to the nearest code; the stop re-fits each block amax, never clips');
+            ? item(S.precision, 'Quantiser rail', 'bead snaps to the nearest E4M3 code; the stop rounds up to a power of two (E8M0)')
+            : item(S.precision, 'Quantiser rail', 'bead snaps to the nearest E4M3 code; the stop re-fits each block amax, never clips');
       const fp8Act = bool(p, 'fp8Activations', false);
       return cap([fields[1], fields[2], scale, rail, item(fp8Act ? A.cyan : A.cobalt, fp8Act ? 'FP8 activation wafer' : 'BF16 activation slab', fp8Act ? 'thin: saved activations cached in FP8' : 'thicker: saved activations stay BF16')]);
     }
@@ -347,9 +369,9 @@ export function precisionKey(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', p: Params, 
       return cap([
         fields[1],
         fields[2],
-        item(A.amber, 'E4M3 block scales', 'one per 16-element micro-block, under the gold FP32 tensor-scale apex'),
+        item(A.amber, 'E4M3 block-scale tile', 'beside the word: one scale per 16-element micro-block; gold apex = FP32 tensor scale'),
         item(S.precision, 'Quantiser rail', '8 E2M1 codes: coral bar = rounding error, amber stop = block amax'),
-        had ? item(A.violet, 'Hadamard frame', 'twists 45° in backward: random Hadamard on Wgrad') : item(A.cobalt, 'BF16 cap', `${num(p, 'bf16LayerPct', 15)}% of layers kept in BF16`),
+        had ? item(A.violet, 'Hadamard frame', 'twists 45° in backward: random Hadamard on Wgrad') : item(A.gold, 'Tensor-scale apex', 'one FP32 scale per tensor over the block scales'),
       ]);
     }
   }
@@ -360,32 +382,33 @@ export function precisionKey(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', p: Params, 
 
 export function optimizerKey(kind: 'adamw' | 'adam8bit' | 'muon' | 'adafactor', p: Params, ctx: SimContext): VisualKeyItem[] {
   const master = ctx.numerics.masterWeightBytes > 0 && item(A.gold, 'FP32 master ring', 'the optimizer updates FP32 master weights');
-  const orb = item(A.cobalt, 'Parameter orb', 'θ steps toward m by m̂ / (√v̂ + ε) in sync, then re-centres');
+  /** The ball's update rule differs per optimizer; the dish and trail are shared. */
+  const ball = (rule: string) => item(A.cobalt, 'Parameter ball on the loss dish', `${rule}; trail = last steps, re-seeds on the rim`);
   switch (kind) {
     case 'adamw': {
       const bf16 = str(p, 'stateDtype', 'fp32') === 'bf16';
       return cap([
-        orb,
-        item(A.coral, 'Gradient bead', 'lands on the m hoop in backward, absorbed into m in sync'),
-        item(A.cyan, 'm moon', `first moment, β₁ 0.9: moves 10% toward each gradient${bf16 ? ' (BF16)' : ''}`),
-        item(A.magenta, 'v moon', `second moment, β₂ 0.95: swells slowly${bf16 ? ' (BF16)' : ''}`),
+        ball('steps along m by lr·m̂ / (√v̂ + ε); squeezes = decoupled weight decay'),
+        item(A.coral, 'Gradient arrow', '−g grows in backward, absorbed into m early in sync'),
+        item(A.cyan, 'm pointer', `first moment, β₁ 0.9: swings 10% toward each gradient${bf16 ? ' (BF16, thinner)' : ''}`),
+        item(A.magenta, 'v halo', `second moment, β₂ 0.95: radius ∝ √v̂; bigger halo, shorter step${bf16 ? ' (BF16)' : ''}`),
         master,
       ]);
     }
     case 'adam8bit':
       return cap([
-        orb,
-        item(A.cyan, 'm cube', '8-bit code: glides to the FP32 result, snaps back on requantise'),
-        item(A.magenta, 'v cube', '8-bit second moment, same snap'),
-        item(A.amber, 'Quantisation studs', `one absmax per block of ${int(num(p, 'blockSize', 2048))} values; flash on requantise`),
+        ball('same Adam step, m̂ / (√v̂ + ε), from 8-bit state'),
+        item(A.cyan, 'm pointer · 8-bit', 'a quarter of AdamW\'s state: snaps to one of 16 notches on requantise'),
+        item(A.magenta, 'v halo · 8-bit', 'steps between a few code radii, same snap'),
+        item(A.amber, 'Absmax studs', `one scale per block of ${int(num(p, 'blockSize', 2048))} values round the rim; flash on requantise`),
         master,
       ]);
     case 'muon': {
       const steps = num(p, 'nsSteps', 5);
       const f = num(p, 'adamwFraction', 0.03);
       return cap([
-        orb,
-        item(A.cyan, 'Momentum rings', 'matrix columns: unequal and skewed → equal, orthogonal circles'),
+        ball('fixed-length step along the orthogonalised momentum U Vᵀ'),
+        item(A.cyan, 'Momentum rings', 'matrix columns: unequal and skewed → three equal, orthogonal circles'),
         item(A.gold, `Newton–Schulz pucks × ${steps}`, 'navy → gold; each step rounds the rings further'),
         f > 0 && item(A.amber, `AdamW moon · ${pct(f)}`, 'embeddings, LM head and norms stay on AdamW'),
         master,
@@ -393,11 +416,12 @@ export function optimizerKey(kind: 'adamw' | 'adam8bit' | 'muon' | 'adafactor', 
     }
     case 'adafactor': {
       const factored = bool(p, 'factored', true);
+      const mom = bool(p, 'momentum', false);
       return cap([
-        orb,
-        factored ? item(A.amber, 'Row factors', 'ease to the new EMA in sync, β̂₂ = 1 − t^−0.8') : item(A.violet, 'Full second moment', 'violet pillars: one value per parameter, β̂₂ = 1 − t^−0.8'),
-        factored && item(A.teal, 'Column factors', 'navy pillars = row × column ÷ mean row: the rank-1 v'),
-        bool(p, 'momentum', false) && item(A.cyan, 'Momentum moon', 'β₁ > 0 adds a first moment'),
+        ball(mom ? 'steps along m by m̂ / √v̂, clipped' : 'steps by g / √v̂ with update clipping (no momentum: it zig-zags)'),
+        factored ? item(A.amber, 'Row factors (stored)', 'solid bars ease to the new EMA in sync, β̂₂ = 1 − t^−0.8') : item(A.violet, 'Full second moment', 'solid violet pillars: one stored value per parameter, β̂₂ = 1 − t^−0.8'),
+        factored && item(A.teal, 'Column factors (stored)', 'glass pillars = row × column ÷ mean row: rank-1 v, rebuilt, not stored'),
+        mom && item(A.cyan, 'm pointer', 'β₁ > 0 adds a first moment'),
         master,
       ]);
     }
@@ -410,18 +434,25 @@ export function optimizerKey(kind: 'adamw' | 'adam8bit' | 'muon' | 'adafactor', 
 export function recomputeKey(mode: 'none' | 'selective' | 'full', p: Params, ctx: SimContext): VisualKeyItem[] {
   const fused = ctx.kernel.fusedAttention;
   const pctOn = num(p, 'checkpointedPct', 100, 0, 100);
-  const peak = activationWeights(mode, mode === 'full' ? pctOn : 0, fused, ctx.model.nHeads, ctx.training.seqLen, ctx.model.dModel);
-  const kept = item(S.recompute, 'Kept activations', 'painted slabs with a flag: saved for backward');
-  const gauge = item(S.recompute, `Memory gauge · peak ${pct(peak)}`, 'activation memory vs no recompute; fills in forward, drains in backward');
-  if (mode === 'none') return cap([kept, gauge, item(A.amber, 'Still hourglass', 'no sand runs: nothing is recomputed')]);
+  const peak = activationWeights(mode, mode === 'full' ? pctOn : 0, fused, ctx.model.nHeads, ctx.training.seqLen, ctx.model.dModel, ctx.model.nLayers);
+  const layers = item(S.recompute, 'Layer slabs', mode === 'none' ? 'one slab per layer, all stored whole (flag)' : 'one slab per layer; a flag marks a layer stored whole');
+  const gauge = item(S.recompute, `Memory gauge · peak ${pct(peak)}`, 'fat column: activation memory vs no recompute (100%); fills in forward, drains in backward');
+  if (mode === 'none') return cap([layers, gauge, item(A.amber, 'Still hourglass', 'no sand runs: nothing is recomputed')]);
   if (mode === 'selective')
     return cap([
-      kept,
+      layers,
       gauge,
-      fused ? item(A.cyan, 'SRAM wafers', 'FlashAttention never materialises the attention core: nothing to recompute') : item(CLAY_IDLE, 'Dropped attention core', 'the 5as/h scores term, re-inflated just ahead of the gradient'),
-      item(A.amber, 'Hourglass sand', fused ? 'idle: free recompute inside the kernel' : 'runs while the core is recomputed in backward'),
+      fused
+        ? item(A.amber, 'Notch · norm + activation outputs', 'dropped, refilled amber ahead of the gradient; FlashAttention never stores the core in any mode')
+        : item(A.amber, 'Notch · attention core', 'the 5as/h scores plus norm / activation outputs, refilled amber ahead of the gradient'),
+      item(A.amber, 'Hourglass sand', fused ? "a trickle: cheap elementwise reruns (Flash's backward recomputes S on-chip in every mode)" : 'runs while the core is recomputed in backward'),
     ]);
-  return cap([kept, gauge, item(CLAY_IDLE, `Dropped layers · ${pctOn}%`, 'flatten after forward, re-inflate ahead of the gradient front'), item(A.amber, 'Hourglass sand', 'heavier stream = more recompute FLOPs')]);
+  return cap([
+    layers,
+    gauge,
+    item(S.recompute, `Checkpointed layers · ${pctOn}%`, 'flatten to an input sliver, re-inflate amber ahead of the gradient front'),
+    item(A.amber, 'Hourglass sand', pctOn >= 100 ? 'about one extra forward pass per step' : 'heavier stream = more recompute FLOPs (100% ≈ one extra forward)'),
+  ]);
 }
 
 /* ───────────────────────────── Parallelism ───────────────────────────── */
@@ -429,24 +460,25 @@ export function recomputeKey(mode: 'none' | 'selective' | 'full', p: Params, ctx
 
 export function parallelismKey(zero: 0 | 1 | 2 | 3, ctx: SimContext, r: SimulationResult): VisualKeyItem[] {
   const { tp, pp, dp, cp, ep, virtualStages: v, schedule } = ctx.parallel;
-  const tier = (k: number) => (zero >= k ? `sharded 1/${dp} across DP` : 'replicated on every DP rank');
+  const slice = dp > 1 ? `keeps only its 1/${dp} slice${dp > 40 ? ' (drawn at a minimum width)' : ''}` : 'keeps its slice (1/1 at dp = 1)';
+  const tier = (k: number, bytes: string) => `${bytes}; ${zero >= k ? slice : 'replicated on every DP rank'}`;
   const hasEp = ep > 1 && r.comm.ep.bytesPerStep > 0;
   const sched = pp <= 1 ? '1f1b' : schedule === 'dualpipe' ? 'dualpipe' : v > 1 ? 'interleaved' : '1f1b';
   const bubble = pipeBubble(pp, Math.max(1, Math.round(ctx.derived.microBatchesPerStep)), sched, Math.max(1, Math.round(v)));
   return cap([
-    item(A.ice, 'Weights slab', tier(3)),
-    item(A.coral, 'Gradients slab', zero >= 2 ? `uneven per rank until reduce-scattered to 1/${dp} in backward` : `uneven per rank until the sync all-reduce${zero ? '' : ', replicated'}`),
-    item(A.amber, 'Optimizer-state slab', tier(1)),
-    item(A.cyan, `Mesh · TP ${tp} × PP ${pp} × DP ${dp}`, pp > 1 ? `PP bubble ${pct(bubble)}: idle stages dim, beads = micro-batches` : 'cyan TP / magenta PP / gold DP links pulse with their collectives'),
+    item(A.ice, 'Weights tier', tier(3, '2 B/param (BF16)') + (zero >= 3 ? ', regathered per layer in the passes' : '')),
+    item(A.coral, 'Gradients tier', zero >= 2 ? `2 B/param; uneven per rank, then reduce-scattered to 1/${dp} in backward` : `2 B/param; uneven per rank until the sync all-reduce${zero ? '' : ', replicated'}`),
+    item(A.amber, 'Optimizer-state tier', tier(1, '12 B/param (FP32 master + m + v), the tall tier')),
+    item(A.gold, `DP row · ${dp} ranks`, `TP ${tp} = cyan pips, PP ${pp} = magenta pips${pp > 1 ? ` (bubble ${pct(bubble)}: idle stages dim, beads = micro-batches)` : ''}`),
     hasEp
       ? item(A.magenta, `EP ${ep} links`, 'magenta rods: expert all-to-all')
       : cp > 1
         ? item(A.teal, `CP ring · ${cp}`, 'teal beads circling: ring-attention KV exchange')
-        : schedule === 'dualpipe'
+        : schedule === 'dualpipe' && pp > 1
           ? item(A.coral, 'DualPipe markers', 'cream / coral: forward and backward chunks run in opposite directions')
-          : v > 1
-            ? item(A.gold, `Virtual stages · v = ${v}`, 'gold ticks on the PP links: interleaved 1F1B')
-            : zero > 0 && item(CLAY.navy, 'ZeRO brackets', `navy brackets on the ${zero} sharded tier${zero > 1 ? 's' : ''}`),
+          : v > 1 && pp > 1
+            ? item(A.gold, `Virtual stages · v = ${v}`, 'gold ticks on the PP column: interleaved 1F1B')
+            : zero > 0 && item(CLAY.navy, 'ZeRO brackets', `navy bracket at each slice edge on the ${zero} sharded tier${zero > 1 ? 's' : ''}`),
   ]);
 }
 
@@ -465,52 +497,60 @@ export function hardwareKey(spec: AcceleratorSpec, gpuCount: number): VisualKeyI
     partial ? 'Empty sockets' : `${unit[0].toUpperCase()}${unit.slice(1)} chassis`,
     partial ? `${gpuCount} devices leave ${nodes * dpn - gpuCount} of ${dpn} slots dark in the last ${unit}` : `${int(nodes)} ${unit}${nodes > 1 ? 's' : ''} × ${dpn} devices`,
   );
+  const towers = item(st.fin, 'Fin-stack heatsinks', `air cooled, ${spec.tdpWatts} W: tower height ∝ TDP; lifts for the busy (HFU) share`);
+  const plates = item(st.plate, 'Liquid cold plates', 'low-profile plates on manifold rails; band flow ∝ power');
+  const cooling = st.coolingClass === 'air' ? towers : plates;
   switch (v) {
     case 'h100':
     case 'h200':
     case 'h800':
       return cap([
-        item(st.blade, `${v.toUpperCase()} die`, `${v === 'h800' ? 'export Hopper, sage-lime' : 'one Hopper die per package'}; lifts for the busy (HFU) share`),
-        v === 'h200' ? item(st.cap, 'Capped HBM3e', `ice caps on the HBM stacks; ${hbm}`) : item(HBM_CLAY, 'HBM stacks', hbm),
+        item(st.blade, `${v.toUpperCase()} die`, v === 'h800' ? 'export Hopper (H100 board), sage-lime' : 'one Hopper die per package'),
+        cooling,
+        item(HBM_CLAY, v === 'h200' ? 'Taller HBM3e stacks' : 'HBM3 stacks', hbm),
         v === 'h800'
-          ? item(st.trim, 'Throttled NVLink', `2 narrow switches on a thin bridge: ${spec.scaleUpBandwidthGBs} GB/s`)
+          ? item(st.trim, 'Throttled NVLink', `same 4 NVSwitch chips, fewer thinner traces: ${spec.scaleUpBandwidthGBs} GB/s`)
           : item(st.trim, '4 NVSwitch-4 chips', `NVLink spine: ${spec.scaleUpBandwidthGBs} GB/s per GPU; pulses with scale-up traffic`),
         chassis,
       ]);
     case 'b200':
     case 'b300':
       return cap([
-        item(st.blade, 'Twin reticle dies', 'two dies per package; lift for the busy (HFU) share'),
-        item(st.seam, 'NV-HBI seam', '10 TB/s die-to-die stitch'),
+        item(st.blade, 'Twin reticle dies', 'two dies per package, stitched by the 10 TB/s NV-HBI seam'),
+        cooling,
         item(st.trim, '2 NVSwitch-5 ASICs', `${spec.scaleUpBandwidthGBs} GB/s NVLink 5 per GPU`),
-        v === 'b300' ? item(st.glow, 'Liquid cold plates', 'perimeter loop + manifold arch; flow ∝ power') : item(HBM_CLAY, 'HBM3e stacks', hbm),
+        v === 'b300' ? item(NIC_CAGE, 'On-board SuperNICs', '8 ConnectX-8 cages on the baseboard edges, one per GPU') : item(HBM_CLAY, 'HBM3e stacks', hbm),
         chassis,
       ]);
-    case 'gb300':
+    case 'gb300': {
+      const rt = rackTrays(dpn);
       return cap([
-        item(st.blade, 'Blackwell Ultra GPUs', `18 compute trays × 4 in a ${spec.scaleUpDomain}-GPU NVL rack`),
+        item(st.blade, 'Blackwell Ultra twin dies', `NV-HBI seam; ${rt.trays} compute ${rt.trays === 1 ? 'tray' : 'trays'} × 4 in a ${spec.scaleUpDomain}-GPU NVL rack`),
         item(st.cpu, 'Grace CPUs', 'two per compute tray, at the front'),
-        item(st.trim, 'NVSwitch trays', '9 mid-rack (27 slots in all)'),
+        item(st.trim, 'NVSwitch trays', `${rt.switches} ${rt.switches === 1 ? 'tray' : 'trays'}: ${rt.upper} compute ${rt.upper === 1 ? 'tray' : 'trays'} above, ${rt.lower} below`),
         item(COPPER, 'Copper NVLink spine', 'cable cartridges down the back'),
         chassis,
       ]);
-    case 'rubin':
+    }
+    case 'rubin': {
+      const rt = rackTrays(dpn);
       return cap([
-        item(st.blade, 'Rubin twin dies', `NV-HBI seam; ${spec.scaleUpDomain}-GPU rack at ${spec.scaleUpBandwidthGBs} GB/s`),
+        item(st.blade, 'Rubin twin dies', `NV-HBI seam; ${spec.scaleUpDomain}-GPU rack, ${rt.upper} compute trays over ${rt.switches} switch trays over ${rt.lower}`),
         item(st.cpu, 'Vera CPUs', 'two per compute tray'),
-        item(MIDPLANE, 'Orthogonal midplane', 'cable-less, with switch blades on every slot'),
-        item(A.cyan, 'Coolant supply', 'cyan cool header (left); flow ∝ power draw'),
-        item(A.coral, 'Coolant return', 'coral warm header (right), flowing back'),
+        item(st.trim, 'HBM4 base dies', `logic base die under every HBM4 stack; ${spec.hbmGB} GB`),
+        item(COPPER, 'Copper NVLink spine', `denser cartridges for NVLink 6 at ${spec.scaleUpBandwidthGBs} GB/s`),
+        item(A.cyan, 'Dual coolant headers', 'cyan supply left, coral return right; flow ∝ power'),
       ]);
+    }
     case 'mi300x':
     case 'mi325x':
     case 'mi355x': {
       const cdna4 = v === 'mi355x';
       return cap([
-        item(st.blade, '8 XCD chiplets', cdna4 ? 'four per IOD on 2 large I/O dies (CDNA 4)' : 'two per IOD on 4 I/O dies (CDNA 3)'),
-        item(mix(st.blade, CLAY.navy, 0.55), 'I/O dies', 'darker tiles under the compute chiplets'),
-        item(st.trim, 'Infinity Fabric mesh', `switchless: every OAM links to every other (${(dpn * (dpn - 1)) / 2} links)`),
-        v === 'mi325x' ? item(st.cap, 'Capped HBM3E + fins', `cream caps; ${hbm}`) : cdna4 ? item(st.glow, 'Liquid loop', `cold plates, flow ∝ power; ${hbm}`) : item(HBM_CLAY, 'HBM3 stacks', hbm),
+        item(st.blade, '8 XCD chiplets', cdna4 ? 'four per I/O die on 2 large IODs (CDNA 4)' : 'two per I/O die on 4 darker IODs (CDNA 3)'),
+        item(st.trim, 'Infinity Fabric mesh', `switchless: raised arcs, every OAM to every other (${(dpn * (dpn - 1)) / 2} links)`),
+        cooling,
+        item(HBM_CLAY, cdna4 || v === 'mi325x' ? 'HBM3E stacks' : 'HBM3 stacks', hbm),
         chassis,
       ]);
     }
@@ -519,10 +559,10 @@ export function hardwareKey(spec: AcceleratorSpec, gpuCount: number): VisualKeyI
     case 'v7': {
       const dims = spec.iciTorusDims ?? 3;
       return cap([
-        item(st.blade, v === 'v7' ? 'Ironwood dual chiplet' : `TPU ${v} chip`, v === 'v6e' ? '4×2 planar tray, air-cooled fin ridges' : v === 'v7' ? 'two compute chiplets, 8 HBM3e stacks' : 'one large die per package'),
+        item(st.blade, v === 'v7' ? 'Ironwood dual chiplet' : `TPU ${v} chip`, v === 'v6e' ? '4×2 on a compact host tray' : v === 'v7' ? 'two compute chiplets, 8 HBM3e stacks' : 'one large die per package, 4 per host'),
         item(st.trim, v === 'v6e' ? 'ICI bridges (2D)' : `ICI torus rings (${dims}D)`, `${spec.scaleUpBandwidthGBs / 2 / dims} GB/s per axis; pod of ${int(spec.scaleUpDomain)} chips`),
-        v === 'v6e' ? item('#b9bcc4', 'Heatsink fins', 'air cooled: no OCS, no liquid') : item(A.ice, 'OCS mirror prisms', 'optical circuit switches reshape the torus'),
-        v !== 'v6e' && item(st.glow, 'Cooling loop', `${v === 'v7' ? 'cold-plate manifolds bridge each row' : 'liquid perimeter loop'}; flow ∝ power`),
+        cooling,
+        item(HBM_CLAY, 'HBM stacks', hbm),
         chassis,
       ]);
     }
@@ -556,10 +596,13 @@ export function fabricKey(spec: FabricSpec, p: Params, ctx: SimContext): VisualK
     const dims = acc.iciTorusDims ?? 3;
     const axis = acc.iciTorusDims ? acc.scaleUpBandwidthGBs / 2 / acc.iciTorusDims : 200;
     const multiPod = gpus > acc.scaleUpDomain;
+    const wrap = iciWrapAround(acc, gpus);
+    const unit = dims === 3 ? `a full ${ICI_CUBE}-chip cube` : `the full ${int(acc.scaleUpDomain)}-chip pod`;
     return cap([
-      item(color, `ICI ${dims}D torus links`, `grid links + wrap-around arcs at ${int(axis)} GB/s per axis`),
+      item(color, wrap ? `ICI ${dims}D torus links` : `ICI ${dims}D mesh links`, wrap ? `grid links + wrap-around arcs (slice ≥ ${unit}) at ${int(axis)} GB/s per axis` : `${int(axis)} GB/s per axis; no wrap-around: the slice is smaller than ${unit}`),
       dims === 3 && item(color, 'Z-axis loops', 'an upright loop over each tray: the third torus axis'),
-      multiPod ? item(A.cobalt, 'DCN gateways', `${int(gpus)} chips span ${Math.ceil(gpus / acc.scaleUpDomain)} pods: slower bridges join them`) : item(A.cobalt, 'One pod', `${int(gpus)} of ${int(acc.scaleUpDomain)} chips: no DCN bridges`),
+      dims === 3 && wrap && item(A.ice, 'OCS prisms', 'optical circuit switches at each cube face close the torus'),
+      multiPod ? item(CLAY.slate, 'DCN gateways', `${int(gpus)} chips span ${Math.ceil(gpus / acc.scaleUpDomain)} pods: slower bridges join them`) : item(CLAY.slate, 'One pod', `${int(gpus)} of ${int(acc.scaleUpDomain)} chips: no DCN bridges`),
       item(color, 'Band boldness', 'ICI busy share of each phase, from the simulated comm'),
     ]);
   }
@@ -567,21 +610,27 @@ export function fabricKey(spec: FabricSpec, p: Params, ctx: SimContext): VisualK
   const over = num(p, 'oversubscription', 1, 1, 4);
   const L = clusterLayout(gpus, acc.devicesPerNode, 32, 7, acc.scaleUpDomain);
   const spines = spineCount(L.visibleNodes, over);
-  const rails = railCount(nics);
+  const rails = railCount(L.devicesPerNode, nics);
+  const leaves = drawnRails(rails);
   const eff = (spec.perDeviceBandwidthGBs * nics) / over;
+  const sharp = spec.kind === 'infiniband';
   const behaviour =
     spec.id === 'roce-400'
-      ? item(color, 'PFC pauses', 'bands halt and restart: PAUSE frames from congested queues')
+      ? item(A.coral, 'ECN marks, then PFC', over > 1 ? `hot links tint coral and slow first; past the ${over}:1 taper PFC pauses stop and restart them` : 'hot links tint coral and slow senders; PFC pauses only under a tapered spine')
       : spec.id === 'roce-800'
-        ? item(color, 'Packet spray', 'every leaf to every spine; adaptive routing, no PFC stalls')
-        : spec.id === 'ib-xdr'
-          ? item(CLAY.navy, 'Dual-core rails', 'twin port strips per spine; credit-based: slows, never stalls')
-          : item(CLAY.navy, 'Spine ports', 'navy strips; credit-based links slow, never stall');
+        ? item(color, 'Packet spray', 'short packet bands on every uplink to every spine at once; no PFC stalls')
+        : sharp
+          ? item(mix(color, A.gold, 0.6), 'SHARP reduce (sync)', 'uplink bands merge at the root spine; one reduced band returns to each leaf')
+          : item(color, 'Band boldness', 'scale-out busy share per phase: faint in forward, DP sync surge');
   return cap([
-    item(color, `${spines} spine switch${spines > 1 ? 'es' : ''}`, over > 1 ? `tapered ${over}:1: coral beads queue on top under load` : 'non-blocking fat tree'),
-    item(color, `${rails} rail${rails > 1 ? 's' : ''} per uplink`, `${nics} NIC${nics > 1 ? 's' : ''}/GPU → ${int(eff)} GB/s per device; band speed ∝ bandwidth`),
-    item(color, 'Leaf pads', 'one per node, on top of each tray or rack'),
-    item(color, 'Band boldness', 'scale-out busy share per phase: faint in forward, DP sync surge'),
+    item(color, `${leaves} leaf switch${leaves > 1 ? 'es' : ''} = ${int(rails)} rail${rails > 1 ? 's' : ''}${leaves < rails ? ` (${leaves} drawn)` : ''}`, `rail-optimised: NIC k of every node cables to leaf k, so leaves are shared, not one per node`),
+    item(color, `${spines} spine switch${spines > 1 ? 'es' : ''}`, `every leaf uplinks to every spine; ${over > 1 ? `tapered ${over}:1: thinner uplinks, coral beads queue on top under load` : 'non-blocking fat tree'}`),
+    item(CLAY.navy, 'NIC ports', `${nics} NIC${nics > 1 ? 's' : ''}/GPU × ${L.devicesPerNode} GPUs per node → ${int(eff)} GB/s per device; band speed ∝ bandwidth`),
+    spec.id === 'ib-xdr'
+      ? item(CLAY.navy, '800G links', 'one thicker link per port; twin port strips on the denser spines; credit-based: slows, never stalls')
+      : sharp
+        ? item(color, 'Lossless credits', 'tapered links slow smoothly, never stall; band boldness = busy share per phase')
+        : item(color, 'Band boldness', 'scale-out busy share per phase: faint in forward, DP sync surge'),
     behaviour,
   ]);
 }

@@ -1,4 +1,4 @@
-import { BufferAttribute, CatmullRomCurve3, Color, ConeGeometry, Mesh, TorusGeometry, Vector3, type BufferGeometry, type Curve, type InstancedMesh, type Material, type MeshPhysicalMaterial, type ShaderMaterial } from 'three';
+import { BufferAttribute, CatmullRomCurve3, Color, Mesh, QuadraticBezierCurve3, TorusGeometry, Vector3, type BufferGeometry, type Curve, type InstancedMesh, type Material, type MeshPhysicalMaterial, type ShaderMaterial } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { AcceleratorSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { clusterLayout, type ClusterLayout } from '@/core/layout';
@@ -7,10 +7,9 @@ import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { beamBundle, tubeBundle } from '../lib/beams';
-import { lineCurve } from '../lib/geo';
-import { clusterPP, clusterStages, COPPER, deviceDrive, EMPTY_SOCKET, familyStyle, HBM_CLAY, hbmFillAt, MIDPLANE, stagePalette, type FamilyStyle } from '../lib/hardware';
+import { clusterPP, clusterStages, COPPER, deviceDrive, EMPTY_SOCKET, familyStyle, HBM_CLAY, hbmFillAt, NIC_CAGE, stagePalette, type FamilyStyle } from '../lib/hardware';
 import { reducedMotion } from '@/ui/motion';
-import { nodeRecipe, PRISM_H, type Box, type Pipe } from '../lib/nodeRecipes';
+import { nodeRecipe, type Box, type Pipe } from '../lib/nodeRecipes';
 import { num } from '../lib/params';
 
 type NodePos = readonly [number, number, number];
@@ -90,14 +89,16 @@ function partLook(st: FamilyStyle): Record<string, { color: string; round: numbe
     'gpu-dies': { color: st.blade, round: 0.22, rough: 0.65, coat: 0.2 },
     'nv-hbi-seams': { color: st.seam, round: 0.3, rough: 0.5 },
     'hbm-stacks': { color: HBM_CLAY, round: 0.3 },
-    'hbm-caps': { color: st.cap, round: 0.3, rough: 0.5 },
-    'heatsink-fins': { color: '#b9bcc4', round: 0.3, rough: 0.55 },
+    'hbm4-base-dies': { color: st.trim, round: 0.3, rough: 0.55 },
+    'heatsink-bases': { color: st.fin, round: 0.2, rough: 0.6 },
+    'heatsink-towers': { color: st.fin, round: 0.3, rough: 0.55 },
+    'cold-plates': { color: st.plate, round: 0.3, rough: 0.45, coat: 0.25 },
+    'coolant-stubs': { color: st.glow, round: 0.35, rough: 0.6 },
+    'nic-cages': { color: NIC_CAGE, round: 0.2, rough: 0.6 },
     'cpu-tiles': { color: st.cpu, round: 0.25 },
     'scale-up-bus': { color: st.trim, round: 0.3, rough: 0.7 },
     'nvlink-traces': { color: st.trim, round: 0.3, rough: 0.7 },
     'nvlink-cable-spine': { color: COPPER, round: 0.35, rough: 0.6 },
-    'orthogonal-midplane': { color: MIDPLANE, round: 0.1, rough: 0.8 },
-    'midplane-blades': { color: st.trim, round: 0.3, rough: 0.6 },
     'tray-manifolds': { color: st.glow, round: 0.35, rough: 0.6 },
   };
 }
@@ -164,8 +165,9 @@ function dutyWave(x: number, c: number): number {
  * pipeline stage (pale clay tinted with the stage colour, each a step higher than the last), and on
  * them every visible node from clusterLayout, drawn from the accelerator's node recipe (see
  * nodeRecipes): HGX trays, NVL72 racks, OAM trays and TPU trays, each with its own dies, HBM,
- * scale-up fabric and cooling. Unpopulated device slots stay as dark sockets. Busy dies lift (racks
- * slide out like drawers) in a wave that follows the training phase, staggered device by device
+ * scale-up fabric and cooling class (fin-stack towers ∝ TDP on air parts, cold plates on manifold
+ * rails on liquid ones). Unpopulated device slots stay as dark sockets. Busy dies lift with their
+ * heatsink or cold plate (racks slide out like drawers) in a wave that follows the training phase, staggered device by device
  * inside a tensor-parallel group, up for the share of the phase the tensor cores are busy (HFU over
  * the compute phases; in sync they mostly wait on DP comm). HBM stacks are fill gauges: used ÷
  * capacity, activations filling through forward and draining through backward, coral past capacity
@@ -236,14 +238,6 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
     commit(rings);
     kit.root.add(rings);
   }
-  if (recipe.prisms.length) {
-    const pg = kit.bag.add(new ConeGeometry(0.2, PRISM_H, 3));
-    const prisms = instanced(kit, pg, clayMat(kit, theme.accent.ice, { roughness: 0.35, clearcoat: 0.5 }), recipe.prisms.length * nodes.length, 'ocs-prisms');
-    let i = 0;
-    for (const p of nodes) for (const q of recipe.prisms) setTRS(prisms, i++, p[0] + q[0], p[1] + q[1], p[2] + q[2], 0, Math.PI / 6, 0);
-    commit(prisms);
-    kit.root.add(prisms);
-  }
   const coolClock = { value: 0 };
   for (const tone of ['glow', 'supply', 'return'] as const) {
     const list = recipe.pipes.filter((p) => p.tone === tone);
@@ -266,20 +260,37 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
     mesh.userData.flowSpeed = flow;
     kit.root.add(mesh);
   }
+  let linkLift: { pos: BufferAttribute; baseY: Float32Array; ends: Int32Array; per: number; ring: number; rings: number } | null = null;
   if (recipe.links.length) {
-    // Switchless full mesh: only between populated slots.
+    // Switchless full mesh, only between populated slots: raised arcs (quadratic, apex `h` above the
+    // higher end) so the family's strongest tell stays visible over the heatsinks.
     const curves: Curve<Vector3>[] = [];
+    const ends: number[] = [];
     nodes.forEach((p, n) => {
       for (const l of recipe.links) {
         if (l.slots[0] >= active[n] || l.slots[1] >= active[n]) continue;
-        curves.push(lineCurve(new Vector3(p[0] + l.a[0], p[1] + l.a[1], p[2] + l.a[2]), new Vector3(p[0] + l.b[0], p[1] + l.b[1], p[2] + l.b[2])));
+        ends.push(n, l.slots[0], l.slots[1]);
+        const a = new Vector3(p[0] + l.a[0], p[1] + l.a[1], p[2] + l.a[2]);
+        const b = new Vector3(p[0] + l.b[0], p[1] + l.b[1], p[2] + l.b[2]);
+        // A quadratic Bézier's midpoint sits halfway to its control point.
+        const c = a.clone().add(b).multiplyScalar(0.5);
+        c.y = 2 * (Math.max(a.y, b.y) + l.h) - c.y;
+        curves.push(new QuadraticBezierCurve3(a, c, b));
       }
     });
     if (curves.length) {
-      const mesh = new Mesh(tubeBundle(kit, curves, { radius: recipe.linkR, tubular: 2, radial: 6 }), clayMat(kit, st.trim, { roughness: 0.6 }));
+      const mesh = new Mesh(tubeBundle(kit, curves, { radius: recipe.linkR, tubular: 12, radial: 6 }), clayMat(kit, st.trim, { roughness: 0.6 }));
       mesh.name = 'if-mesh';
       mesh.frustumCulled = false;
       kit.root.add(mesh);
+      // The arcs end on heatsink / plate tops, which lift with their device, so each arc's vertices
+      // follow its two ends: a vertex a fraction u along the tube rises (1 − u)·lift_a + u·lift_b.
+      const pos = mesh.geometry.attributes.position as BufferAttribute;
+      const ring = kit.seg(6, 4) + 1;
+      const per = (kit.seg(12) + 1) * ring;
+      if (pos.count === per * curves.length) {
+        linkLift = { pos, baseY: Float32Array.from({ length: pos.count }, (_, i) => pos.getY(i)), ends: Int32Array.from(ends), per, ring, rings: kit.seg(12) };
+      }
     }
   }
 
@@ -320,18 +331,31 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
       const sync = a.phase === 'sync';
       const c = sync ? cSync : cCompute;
       const syncAmp = sync ? 0.45 : 1;
+      // Lift of device `slot` on node n. Reduced motion: a frozen lift ∝ utilisation (not eased by
+      // activity, so the pose holds exactly).
+      const lift = (n: number, slot: number) => {
+        const ph = slot * stagger;
+        return amp * (still ? drive.dutyCompute : dutyWave(sync ? a.t * 6 - ph : a.t * 3 - nodeX[n] * 2 * a.dir - ph, c) * syncAmp * a.activity);
+      };
       for (let d = 0; d < moving.length; d++) {
         const { mesh, node, slot } = moving[d];
         const arr = mesh.instanceMatrix.array as Float32Array;
         const base = baseVal[d];
-        for (let i = 0; i < mesh.count; i++) {
-          const ph = slot[i] * stagger;
-          const n = node[i];
-          // Reduced motion: a frozen lift ∝ utilisation.
-          const wave = still ? drive.dutyCompute : dutyWave(sync ? a.t * 6 - ph : a.t * 3 - nodeX[n] * 2 * a.dir - ph, c) * syncAmp;
-          arr[i * 16 + axis] = base[i] + amp * wave * a.activity;
-        }
+        for (let i = 0; i < mesh.count; i++) arr[i * 16 + axis] = base[i] + lift(node[i], slot[i]);
         mesh.instanceMatrix.needsUpdate = true;
+      }
+      if (linkLift && axis === 13) {
+        const { pos, baseY, ends, per, ring, rings } = linkLift;
+        const arr = pos.array as Float32Array;
+        for (let k = 0; k < ends.length / 3; k++) {
+          const la = lift(ends[k * 3], ends[k * 3 + 1]);
+          const lb = lift(ends[k * 3], ends[k * 3 + 2]);
+          for (let v = k * per, end = v + per; v < end; v++) {
+            const u = Math.floor((v - k * per) / ring) / rings;
+            arr[v * 3 + 1] = baseY[v] + la + (lb - la) * u;
+          }
+        }
+        pos.needsUpdate = true;
       }
       const target = drive.scaleUp[a.phase];
       busLevel += (target - busLevel) * Math.min(1, Math.max(0, a.dt) * 6);

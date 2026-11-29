@@ -4,9 +4,10 @@ import { buildHeadMapping, kvAccent } from '@/visuals/builders/attentionMicro';
 import { num } from '@/visuals/lib/params';
 
 /**
- * SWA: a clay token track with a sliding window arc (window / seqLen); evicted tokens dip behind its
- * trailing edge. Interleaved stacks (localLayerFraction < 1) step through the local/global pattern:
- * the arc widens to the whole track on global layers.
+ * SWA: the shared causal token track with a gold window arc (window / seqLen) ending at the query:
+ * only the last W tokens light, the rest stay masked grey (in training nothing is evicted; they are
+ * just outside this query's window). Interleaved stacks (localLayerFraction < 1) step through the
+ * local/global pattern: the arc widens to the whole track on global layers.
  */
 export function createVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildSwa(params, theme, ctx);

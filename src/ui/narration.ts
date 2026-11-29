@@ -113,8 +113,18 @@ function layerLine(phase: Phase, config: ArchConfig, sim: SimulationResult | nul
     }
     case 'backward': {
       const mode = sim?.context.recompute.mode ?? 'none';
-      const base = mode === 'full' ? 'Backward: recompute the layer forward, then grads' : mode === 'selective' ? 'Backward: recompute attention core, then grads' : 'Backward: grads from saved activations';
-      return dtype === 'fp8' ? `${base} · FP8 E5M2` : base;
+      const fused = sim?.context.kernel?.fusedAttention ?? config.slots.kernel?.moduleId !== 'eager-attention';
+      const base =
+        mode === 'full'
+          ? 'Backward: recompute the layer forward, then grads'
+          : mode === 'selective'
+            ? fused
+              ? 'Backward: recompute norms + activations, then grads'
+              : 'Backward: recompute attention core, then grads'
+            : 'Backward: grads from saved activations';
+      // Only the hybrid (per-tensor) FP8 recipe keeps gradients in E5M2; blockwise and MXFP8 stay E4M3.
+      const recipe = config.slots.precision?.params?.recipe ?? 'tensorwise';
+      return dtype === 'fp8' ? `${base} · FP8 ${recipe === 'tensorwise' ? 'E5M2' : 'E4M3'}` : base;
     }
     case 'sync': {
       switch (config.slots.optimizer.moduleId) {
@@ -156,20 +166,20 @@ function microText(slot: MicroSlot, id: string, config: ArchConfig): PhaseText {
         rope: 'rotates q, k (never v) by angle pos·θᵢ',
         yarn: 'slows low-freq RoPE dims to stay in the seen range',
         alibi: 'adds −m·(i−j) to the scores before the softmax',
-        nope: 'no position signal; the causal mask orders tokens',
+        nope: 'adds nothing; the causal mask alone orders tokens',
         'learned-absolute': 'adds a learned position row to each token',
       };
       const learned = id === 'learned-absolute';
       return {
         forward: forward[id] ?? 'injects token positions',
         loss: learned ? 'position rows wait while the head scores' : 'parameter-free: nothing waits on the loss',
-        backward: learned ? 'grads land only on rows below seqLen' : id === 'alibi' ? 'no parameters: the bias has nothing to learn' : 'grads pass straight through the fixed rule',
+        backward: learned ? 'grads land only on rows below seqLen' : id === 'alibi' ? 'no parameters: the bias has nothing to learn' : id === 'nope' ? 'no parameters: the mask has nothing to learn' : 'grads pass straight through the fixed rule',
         sync: learned ? 'position table steps with the optimizer' : 'no weights, so nothing to update',
       };
     }
     case 'norm':
       return {
-        forward: id === 'layernorm' ? 'minus μ, over σ: centred, unit σ at any input scale' : id === 'dyt' ? 'tanh(α·x), no stats: bars swell, then flatten at ±1' : 'x / RMS(x): unit-RMS output as the input swells',
+        forward: id === 'layernorm' ? 'minus μ, then over σ: slide to centre, then squeeze to unit σ' : id === 'dyt' ? 'tanh(α·x), no stats: bars swell, then flatten at ±1' : 'x / RMS(x): squeeze about 0 to unit RMS; the offset survives',
         loss: 'final norm feeds the LM head the loss reads',
         backward: id === 'layernorm' ? 'grads through 1/σ; γ gets ∂L/∂y · x̂, β gets ∂L/∂y' : id === 'dyt' ? 'grads through tanh′ into γ, β and the one scalar α' : 'grads through 1/RMS; γ collects ∂L/∂y · x̂',
         sync: id === 'layernorm' ? 'γ and β vectors step (tiny)' : id === 'dyt' ? 'α and γ step (tiny)' : 'γ vector steps (tiny)',

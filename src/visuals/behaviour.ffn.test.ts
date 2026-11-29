@@ -203,6 +203,110 @@ describe('FFN close-ups: the gate and the activation act per channel', () => {
   });
 });
 
+describe('Dense FFN sculptures: one activation plaque, ending in a narrow W_down slab', () => {
+  const sculpt = (id: string, p: Params = {}) => fn(`ffn/${id}.visual`, 'createVisual')(p, THEME, ctxFor('layer'));
+  const named = (h: VisualHandle, name: string) => h.object.getObjectByName(name) as Mesh;
+  /** Local geometry box, moved to the mesh's position (these parts hang straight off the root). */
+  const box = (m: Mesh, at = m.position) => {
+    m.geometry.computeBoundingBox();
+    return m.geometry.boundingBox!.clone().translate(at);
+  };
+  /** Box of instance 0 of a slab tower (every slab of a tower shares its x, z and size). */
+  const towerBox = (h: VisualHandle, name: string) => box(mesh(h, name), posAt(h, name, 0));
+  /** Top face of the top slab of a tower. */
+  const towerTop = (h: VisualHandle, name: string) => towerBox(h, name).max.y + posAt(h, name, mesh(h, name).count - 1).y - posAt(h, name, 0).y;
+  const inX = (inner: Box3, outer: Box3) => inner.min.x >= outer.min.x - 1e-6 && inner.max.x <= outer.max.x + 1e-6;
+  /** Mounted on a face: the board's back touches the tower's front face. */
+  const onFace = (board: Box3, tower: Box3) => board.min.z >= tower.max.z - 1e-3 && board.min.z <= tower.max.z + 0.05;
+
+  it('plain MLP: the activation sits on a plaque on the stack face with a riding token, no lever on top', () => {
+    for (const activation of ['relu', 'gelu']) {
+      const h = sculpt('relu-mlp', { activation });
+      for (const n of ['act-board', 'act-curve', 'act-axis', 'token']) expect(h.object.getObjectByName(n), `${activation} ${n}`).toBeDefined();
+      for (const n of ['relu-kink', 'gelu-curve']) expect(h.object.getObjectByName(n), `${activation} no ${n}`).toBeUndefined();
+      const stack = towerBox(h, 'ffn-width-slabs'), board = box(named(h, 'act-board'));
+      expect(onFace(board, stack), `${activation} plaque on the stack face`).toBe(true);
+      expect(inX(board, stack)).toBe(true);
+      expect(board.max.y, `${activation} plaque below the stack top`).toBeLessThan(towerTop(h, 'ffn-width-slabs'));
+      // The token rides the curve on the plaque.
+      const tok = named(h, 'token');
+      const xs: number[] = [];
+      run(h, 'forward', 90, 0, 1, 0, () => xs.push(tok.position.x));
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(0.3);
+      for (const x of xs) expect(x >= board.min.x && x <= board.max.x).toBe(true);
+      expect(tok.position.z).toBeGreaterThan(board.max.z);
+      check(h, `mlp ${activation} plaque`);
+    }
+  });
+
+  it('gated FFNs: the plaque hangs on the gate tower, not between the towers', () => {
+    for (const id of ['swiglu', 'geglu']) {
+      const h = sculpt(id);
+      const gate = towerBox(h, 'w-gate'), up = towerBox(h, 'w-up');
+      const board = box(named(h, 'act-board')), curve = box(named(h, 'act-curve'), new Vector3());
+      expect(onFace(board, gate), `${id} plaque on the gate face`).toBe(true);
+      expect(inX(board, gate), `${id} plaque inside the gate tower`).toBe(true);
+      expect(inX(curve, gate), `${id} curve inside the gate tower`).toBe(true);
+      expect(board.min.x).toBeGreaterThan(up.max.x);
+      expect(named(h, 'act-board').position.x).toBeCloseTo(posAt(h, 'w-gate', 0).x, 6);
+      check(h, `${id} plaque`);
+    }
+  });
+
+  it('SiLU and GELU plots differ on the negative side: SiLU dips deep and long, GELU returns to zero', () => {
+    /** Depth of the curve below its zero axis over the leftmost 40% of the plotted domain, and overall. */
+    const dips = (id: string) => {
+      const h = sculpt(id);
+      const pos = named(h, 'act-curve').geometry.getAttribute('position');
+      let x0 = Infinity, x1 = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        x0 = Math.min(x0, pos.getX(i));
+        x1 = Math.max(x1, pos.getX(i));
+      }
+      let far = Infinity, all = Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        all = Math.min(all, pos.getY(i));
+        if (pos.getX(i) < x0 + 0.4 * (x1 - x0)) far = Math.min(far, pos.getY(i));
+      }
+      const axis = named(h, 'act-axis').position.y;
+      h.dispose();
+      return { far: axis - far, all: axis - all };
+    };
+    const silu = dips('swiglu'), gelu = dips('geglu');
+    // Both share the tube radius; the gap is the curve itself (≈ 0.055 at x = −2.4 on the default plaque).
+    expect(silu.far - gelu.far).toBeGreaterThan(0.03);
+    expect(silu.all - gelu.all).toBeGreaterThan(0.02);
+    // The plotted functions themselves: still clearly negative far left for SiLU only.
+    expect(ACT.silu(-4)).toBeLessThan(-0.07);
+    expect(Math.abs(ACT.gelu(-4))).toBeLessThan(1e-3);
+  });
+
+  it('every dense FFN ends in a W_down slab narrower than the hidden towers, ∝ d_model / d_ff', () => {
+    for (const id of ['swiglu', 'geglu', 'relu-mlp']) {
+      const hidden = id === 'relu-mlp' ? 'ffn-width-slabs' : 'w-gate';
+      const widths: number[] = [];
+      for (const ffnDim of [8192, 16384, 32768]) {
+        const h = sculpt(id, { ffnDim });
+        const w = box(named(h, 'w-down'));
+        const t = towerBox(h, hidden);
+        widths.push(w.max.x - w.min.x);
+        expect(w.max.x - w.min.x, `${id} ${ffnDim} narrower than the hidden tower`).toBeLessThan(0.7 * (t.max.x - t.min.x));
+        expect(w.max.x - w.min.x, `${id} ${ffnDim} still visible`).toBeGreaterThanOrEqual(0.45 - 1e-6);
+        // It stays on top of the stack (and the ⊙ cap) as the waves lift them, inside the layer envelope.
+        run(h, 'forward', 120, 0, 1, 0, () => {
+          h.object.updateMatrixWorld(true);
+          const below = id === 'relu-mlp' ? towerTop(h, hidden) : new Box3().setFromObject(named(h, 'gate-product')).max.y;
+          expect(box(named(h, 'w-down')).min.y, `${id} down above`).toBeGreaterThan(below - 1e-3);
+        });
+        h.object.updateMatrixWorld(true);
+        expect(new Box3().setFromObject(h.object).max.y, `${id} ${ffnDim} envelope`).toBeLessThanOrEqual(2.6);
+        check(h, `${id} down ${ffnDim}`);
+      }
+      expect(widths[0]).toBeGreaterThan(widths[2]);
+    }
+  });
+});
+
 describe('MoE sculpture: load meters, gradient only to picked experts, all-to-all across EP islands', () => {
   const moe = () => fn('ffn/moe.visual', 'createVisual');
 

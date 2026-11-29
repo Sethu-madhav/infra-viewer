@@ -1,14 +1,17 @@
+import { Color } from 'three';
 import type { SimulationResult, Theme, TrainingPhase, VisualBuildContext } from '@/core/types';
 import { NODE_POWER_OVERHEAD, PUE } from '@/engine/constants';
 import type { ClusterLayout } from '@/core/layout';
 import { CLAY } from '../theme';
-import { formOf, hwVariant, nodeRecipe, type HwVariant, type NodeForm, type RecipeSpec } from './nodeRecipes';
+import { coolingOf, formOf, hwVariant, nodeRecipe, type Cooling, type HwVariant, type NodeForm, type RecipeSpec } from './nodeRecipes';
 
-export type { HwVariant, NodeForm } from './nodeRecipes';
+export type { Cooling, HwVariant, NodeForm } from './nodeRecipes';
 
 export interface FamilyStyle {
   variant: HwVariant;
   form: NodeForm;
+  /** Air (fin-stack towers) or liquid (cold plates on manifold rails). */
+  coolingClass: Cooling;
   /** Tray / rack-frame clay the GPUs sit in (dark, so the candy dies read against the bone stage). */
   chassis: string;
   /** Scale-up accent: NVSwitch chips, rack switch trays, Infinity Fabric links, ICI bridges and torus. */
@@ -22,6 +25,10 @@ export interface FamilyStyle {
   cap: string;
   /** Grace / Vera CPU tiles on rack compute trays. */
   cpu: string;
+  /** Pale fin-stack heatsink plates (air-cooled parts), faintly tinted with the die colour. */
+  fin: string;
+  /** Cold plates (liquid-cooled parts): pale metal tinted with the coolant colour. */
+  plate: string;
   cooling: boolean;
 }
 
@@ -29,9 +36,13 @@ export interface FamilyStyle {
 export const HBM_CLAY = '#c9cdd6';
 /** Dark recessed pad left where a device slot is unpopulated. */
 export const EMPTY_SOCKET = '#151a33';
-/** NVLink copper cable cartridges (GB300 rack spine) and the Rubin midplane PCB. */
+/** NVLink copper cable cartridges (the Oberon rack spine of GB300 and Vera Rubin NVL72). */
 export const COPPER = '#c98a5a';
-export const MIDPLANE = '#2f4d48';
+/** On-board ConnectX-8 SuperNIC cages (HGX B300). */
+export const NIC_CAGE = '#7d8597';
+const FIN_CLAY = '#e6e8ee';
+const PLATE_CLAY = '#b4bcc9';
+const tint = (base: string, toward: string, k: number) => '#' + new Color(base).lerp(new Color(toward), k).getHexString();
 
 const NVIDIA_TRAY = CLAY.navy;
 const NVIDIA_TRAY_DEEP = '#232a52';
@@ -40,10 +51,12 @@ const TPU_TRAY = '#1d4a3c';
 
 /**
  * Clay identity per accelerator. The node form (HGX tray, NVL72 rack, OAM tray, TPU tray) separates
- * vendors and scale-up domains; the die colour and the node recipe (see nodeRecipes) separate every
- * part: H100 emerald, H800 sage-lime with a throttled NVLink spine, H200 deep emerald with ice-capped
- * HBM3e, B200 cobalt twin reticles, B300 periwinkle twin reticles on liquid, GB300 / Rubin racks,
- * MI300X coral / MI325X crimson / MI355X amber chiplets, TPU v5p teal / v6e cyan / v7 ultraviolet.
+ * vendors and scale-up domains, the cooling class (pale fin-stack towers ∝ TDP vs flat cold plates on
+ * manifold rails) separates siblings, and the die colour and the node recipe (see nodeRecipes) separate
+ * every part: H100 emerald, H800 sage-lime with thinner NVLink traces, H200 deep emerald with taller
+ * HBM3e, B200 cobalt twin reticles, B300 periwinkle twin reticles on liquid with on-board NICs,
+ * GB300 / Rubin racks, MI300X coral / MI325X crimson / MI355X amber chiplets, TPU v5p teal / v6e cyan /
+ * v7 ultraviolet.
  */
 export function familyStyle(
   spec: Pick<RecipeSpec, 'family' | 'devicesPerNode'> & Partial<RecipeSpec>,
@@ -51,8 +64,20 @@ export function familyStyle(
 ): FamilyStyle {
   const variant = hwVariant(spec);
   const a = theme.accent;
-  const base = { variant, form: formOf(variant), chassis: NVIDIA_TRAY, trim: a.gold, blade: a.emerald, glow: a.ice, seam: a.ice, cap: a.ice, cpu: CLAY.cream, cooling: false };
+  const base = { variant, form: formOf(variant), coolingClass: coolingOf(variant), fin: FIN_CLAY, plate: PLATE_CLAY, chassis: NVIDIA_TRAY, trim: a.gold, blade: a.emerald, glow: a.ice, seam: a.ice, cap: a.ice, cpu: CLAY.cream, cooling: false };
   const blackwellRack = spec.family === 'blackwell';
+  const s = pick(variant, spec, theme, base, blackwellRack);
+  return { ...s, fin: tint(FIN_CLAY, s.blade, 0.16), plate: tint(PLATE_CLAY, s.glow, 0.3) };
+}
+
+function pick(
+  variant: HwVariant,
+  spec: Pick<RecipeSpec, 'family'>,
+  theme: Theme,
+  base: FamilyStyle,
+  blackwellRack: boolean,
+): FamilyStyle {
+  const a = theme.accent;
   switch (variant) {
     case 'h100':
       return base;

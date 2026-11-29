@@ -36,23 +36,29 @@ export interface Pipe {
   r: number;
 }
 
-/** Straight scale-up link between two device slots (MI full-mesh Infinity Fabric). */
+/**
+ * Scale-up link between two device slots (MI full-mesh Infinity Fabric), drawn as a raised arc:
+ * `h` is how far its midpoint stands above the higher end (0: straight).
+ */
 export interface Link {
   a: P3;
   b: P3;
   slots: [number, number];
+  h: number;
 }
+
+/** Air: fin-stack heatsink towers over each package. Liquid: flat cold plates on manifold rails. */
+export type Cooling = 'air' | 'liquid';
 
 export interface Recipe {
   variant: HwVariant;
   form: NodeForm;
+  cooling: Cooling;
   /** Physical device slots of the node (spec.devicesPerNode), populated or not. */
   slots: number;
   /** Instanced rounded boxes by part name (the name the cluster builder gives the mesh). */
   boxes: Record<string, Box[]>;
   rings: Ring[];
-  /** OCS mirror prisms at the tray corners (TPU v5p / v7). */
-  prisms: P3[];
   pipes: Pipe[];
   links: Link[];
   linkR: number;
@@ -121,29 +127,77 @@ export function formOf(v: HwVariant): NodeForm {
 /** HBM stack height per unit: ∝ capacity, unclamped, so 12-Hi 288 GB parts stand visibly tallest. */
 const stackH = (hbmGB: number) => 0.1 + Math.max(0, hbmGB) * 0.0019;
 
+/** Air-cooled parts: fin-plate height of the heatsink tower, ∝ TDP (350 W v6e 0.55 … 1000 W B200 / MI325X 1.1). */
+export const towerH = (tdpWatts: number) => 0.25 + 0.00085 * Math.max(0, tdpWatts);
+/** Fins per tower and the tower's base-plate thickness. */
+export const TOWER_FINS = 4;
+const TOWER_BASE = 0.08;
+/** Cold-plate thickness (liquid parts): low profile, on top of the die. */
+export const PLATE_H = 0.1;
+
+/** Air-cooled variants (HGX H100 / H800 / H200 / B200, MI300X / MI325X, TPU v6e); the rest run on liquid. */
+const AIR: HwVariant[] = ['h100', 'h800', 'h200', 'b200', 'mi300x', 'mi325x', 'v6e'];
+
+export function coolingOf(v: HwVariant): Cooling {
+  return AIR.includes(v) ? 'air' : 'liquid';
+}
+
 function blank(variant: HwVariant, slots: number): Recipe {
-  return { variant, form: formOf(variant), slots, boxes: {}, rings: [], prisms: [], pipes: [], links: [], linkR: 0.03, moving: [], axis: 'y', top: 0 };
+  return { variant, form: formOf(variant), cooling: coolingOf(variant), slots, boxes: {}, rings: [], pipes: [], links: [], linkR: 0.03, moving: [], axis: 'y', top: 0 };
 }
 
 function add(r: Recipe, name: string, b: Box): void {
   (r.boxes[name] ??= []).push(b);
 }
 
+/**
+ * Fin-stack heatsink over one package, standing on `y`: a base plate and TOWER_FINS upright fin
+ * plates running front to back (the airflow direction), `w` × `d` in plan. Returns its top.
+ */
+function finTower(r: Recipe, x: number, y: number, z: number, w: number, d: number, h: number, slot: number): number {
+  add(r, 'heatsink-bases', [x, y + TOWER_BASE / 2, z, w, TOWER_BASE, d, slot]);
+  const t = w * 0.13;
+  for (let k = 0; k < TOWER_FINS; k++) {
+    const fx = x - w / 2 + t / 2 + (k * (w - t)) / (TOWER_FINS - 1);
+    add(r, 'heatsink-towers', [fx, y + TOWER_BASE + h / 2, z, t, h, d * 0.96, slot]);
+  }
+  return y + TOWER_BASE + h;
+}
+
+/**
+ * Cold plate over one package on `y`, with a coolant stub running out to the manifold rail at
+ * `railZ` (the rail itself is a pipe, added once per row by `manifoldRail`). Returns the plate top.
+ */
+function coldPlate(r: Recipe, x: number, y: number, z: number, w: number, d: number, railZ: number, slot: number): number {
+  add(r, 'cold-plates', [x, y + PLATE_H / 2, z, w, PLATE_H, d, slot]);
+  const edge = z + Math.sign(railZ - z) * (d / 2);
+  const len = Math.abs(railZ - edge);
+  if (len > 0.02) add(r, 'coolant-stubs', [x, y + PLATE_H * 0.6, (edge + railZ) / 2, 0.14, 0.08, len, slot]);
+  return y + PLATE_H;
+}
+
+/** Low manifold rail along x at `z`, level with the plate stubs, diving into the board at both ends. */
+function manifoldRail(r: Recipe, x0: number, x1: number, y: number, z: number, board: number): void {
+  r.pipes.push({ tone: 'glow', r: 0.06, pts: [[x0 - 0.2, board, z], [x0, y, z], [x1, y, z], [x1 + 0.2, board, z]] });
+}
+
 /* ───────────────────────── HGX baseboards (H100 / H800 / H200 / B200 / B300) ───────────────────────── */
 
-function hgx(v: HwVariant, n: number, hbmGB: number): Recipe {
+function hgx(v: HwVariant, n: number, hbmGB: number, tdp: number): Recipe {
   const r = blank(v, n);
   add(r, 'node-trays', [0, 0.3, 0, 5.0, 0.6, 4.2]);
   const rows = n > 1 ? 2 : 1;
   const cols = Math.ceil(n / rows);
   const px = 4.4 / cols;
   const twin = v === 'b200' || v === 'b300';
+  const air = r.cooling === 'air';
   const hh = stackH(hbmGB);
   const perSide = twin ? 4 : 3;
   const dh = twin ? 0.34 : 0.36;
   const sd = twin ? 0.28 : 0.36;
   const step = twin ? 0.34 : 0.44;
   const pkgW = px * 0.86;
+  const th = towerH(tdp);
   for (let i = 0; i < n; i++) {
     const c = i % cols;
     const x = -2.2 + px * (c + 0.5);
@@ -155,62 +209,68 @@ function hgx(v: HwVariant, n: number, hbmGB: number): Recipe {
       for (const s of [-1, 1]) add(r, 'gpu-dies', [x + s * px * 0.12, 0.84 + dh / 2, z, px * 0.22, dh, 0.74, i]);
       add(r, 'nv-hbi-seams', [x, 0.84 + dh / 2 + 0.005, z, 0.05, dh + 0.01, 0.76, i]);
     } else add(r, 'gpu-dies', [x, 0.84 + dh / 2, z, px * 0.42, dh, 0.72, i]);
+    // HBM stays outside the heatsink footprint, so its fill gauge reads on every part.
     for (const s of [-1, 1])
-      for (let k = 0; k < perSide; k++) {
-        const zz = z + (k - (perSide - 1) / 2) * step;
-        add(r, 'hbm-stacks', [x + s * px * 0.355, 0.84 + hh / 2, zz, px * 0.1, hh, sd, i]);
-        if (v === 'h200') add(r, 'hbm-caps', [x + s * px * 0.355, 0.84 + hh + 0.025, zz, px * 0.11, 0.05, sd + 0.02, i]);
-      }
+      for (let k = 0; k < perSide; k++) add(r, 'hbm-stacks', [x + s * px * 0.355, 0.84 + hh / 2, z + (k - (perSide - 1) / 2) * step, px * 0.1, hh, sd, i]);
+    const top = 0.84 + dh;
+    if (air) finTower(r, x, top, z, px * 0.5, 0.9, th, i);
+    else coldPlate(r, x, top, z, px * 0.5, 1.0, z >= 0 ? 1.85 : -1.85, i);
+  }
+  if (!air) {
+    // B300 liquid: one low manifold rail along each GPU row's outer edge.
+    for (const zr of rows === 2 ? [1.85, -1.85] : [1.85]) manifoldRail(r, -2.2, 2.2, 0.84 + dh + PLATE_H * 0.6, zr, 0.62);
+    // HGX B300 puts eight ConnectX-8 SuperNICs on the baseboard (1:1 with the GPUs): cages along both side edges.
+    for (const sx of [-1, 1]) for (const cz of [-1.45, -0.55, 0.55, 1.45]) add(r, 'nic-cages', [sx * 2.36, 0.7, cz, 0.2, 0.2, 0.5]);
   }
   if (rows === 2) {
-    const ribW = v === 'h800' ? 0.035 : twin ? 0.09 : 0.07;
-    if (v === 'h800') {
-      // Export Hopper: NVLink throttled to 400 GB/s, two narrow switches on a thin bridge.
-      for (const s of [-1, 1]) add(r, 'scale-up-bus', [s * 0.85, 0.72, 0, 0.42, 0.22, 0.22]);
-      add(r, 'nvlink-traces', [0, 0.65, 0, 3.4, 0.06, 0.08]);
-    } else if (twin) {
+    if (twin) {
       // HGX B200 / B300: two wide NVSwitch-5 ASICs.
       for (const s of [-1, 1]) add(r, 'scale-up-bus', [s * 1.1, 0.75, 0, 1.5, 0.3, 0.36]);
     } else {
-      // HGX H100 / H200: four NVSwitch-4 chips along the spine.
+      // HGX H100 / H800 / H200: four NVSwitch-4 chips along the spine (the H800 keeps the same board).
       for (let s = 0; s < 4; s++) add(r, 'scale-up-bus', [-1.65 + s * 1.1, 0.74, 0, 0.6, 0.28, 0.34]);
     }
-    // NVLink trace ribs from the spine out to each GPU row, in the gaps between packages.
-    for (let c = 0; c < cols - 1; c++) for (const z of [0.85, -0.85]) add(r, 'nvlink-traces', [-2.2 + px * (c + 1), 0.63, z, ribW, 0.05, 1.4]);
-  }
-  if (v === 'b300') {
-    // Liquid cold plates: a perimeter loop and a manifold arch over every GPU column.
-    r.pipes.push({ tone: 'glow', r: 0.075, pts: [[-2.4, 0.72, 1.95], [2.4, 0.72, 1.95], [2.4, 0.72, -1.95], [-2.4, 0.72, -1.95], [-2.4, 0.72, 1.95]] });
-    for (let c = 0; c < cols; c++) {
-      const x = -2.2 + px * (c + 0.5);
-      r.pipes.push({ tone: 'glow', r: 0.075, pts: [[x, 0.72, 1.95], [x, 1.52, 1.3], [x, 1.52, -1.3], [x, 0.72, -1.95]] });
+    // NVLink trace ribs from the spine out to each GPU row, in the gaps between packages. The H800's
+    // NVLink is cut to 400 GB/s (8 links vs 18): fewer, thinner ribs (outer gaps only, half width).
+    const ribW = v === 'h800' ? 0.035 : twin ? 0.09 : 0.07;
+    for (let c = 0; c < cols - 1; c++) {
+      if (v === 'h800' && cols > 2 && c > 0 && c < cols - 2) continue;
+      for (const z of [0.85, -0.85]) add(r, 'nvlink-traces', [-2.2 + px * (c + 1), 0.63, z, ribW, 0.05, 1.4]);
     }
   }
-  r.moving = ['gpu-dies', 'nv-hbi-seams'];
+  r.moving = ['gpu-dies', 'nv-hbi-seams', 'heatsink-bases', 'heatsink-towers', 'cold-plates', 'coolant-stubs'];
   return r;
 }
 
 /* ───────────────────────── NVL72 racks (GB300 / Vera Rubin) ───────────────────────── */
 
-function rack(v: HwVariant, n: number, hbmGB: number): Recipe {
+/**
+ * Tray split of an NVL rack of n GPUs: NVL72 (Oberon) = 18 compute trays of 4 GPUs + 9 NVLink switch
+ * trays (27 slots), 8 compute trays below the switches and 10 above. Smaller racks keep the same 8 : 10 split.
+ */
+export function rackTrays(n: number): { trays: number; switches: number; lower: number; upper: number } {
+  const trays = Math.ceil(Math.max(1, Math.round(n)) / 4);
+  const switches = Math.max(1, Math.ceil(trays / 2));
+  const lower = Math.floor((trays * 8) / 18);
+  return { trays, switches, lower, upper: trays - lower };
+}
+
+function rack(v: HwVariant, n: number, hbmGB: number, scaleUpGBs: number): Recipe {
   const r = blank(v, n);
   const rubin = v === 'rubin';
   add(r, 'node-trays', [0, 0.15, 0, 3.4, 0.3, 2.4]);
   add(r, 'node-trays', [0, 6.85, 0, 3.4, 0.3, 2.4]);
   add(r, 'node-trays', [0, 3.5, -1.05, 3.2, 6.4, 0.2]);
   for (const x of [-1.55, 1.55]) add(r, 'node-trays', [x, 3.5, 0.95, 0.26, 6.4, 0.26]);
-  // NVL72 = 18 compute trays of 4 GPUs + 9 NVSwitch trays mid-rack (27 slots); smaller racks scale.
-  const trays = Math.ceil(n / 4);
-  const switches = Math.max(1, Math.ceil(trays / 2));
-  const lower = Math.ceil(trays / 2);
+  const { trays, switches, lower } = rackTrays(n);
   const slots = trays + switches;
   const h = 6.4 / slots;
   const mh = h * 0.36;
   const hbH = h * (0.16 + 0.1 * Math.min(1, hbmGB / 288));
+  const base4 = rubin ? 0.024 : 0;
   let tray = 0;
   for (let s = 0; s < slots; s++) {
     const y = 0.3 + h * (s + 0.5);
-    if (rubin) add(r, 'midplane-blades', [0, y, -0.66, 2.6, h * 0.2, 0.1]);
     if (s >= lower && s < lower + switches) {
       add(r, 'scale-up-bus', [0, y, 0.1, 2.7, h * 0.58, 1.6]);
       continue;
@@ -225,75 +285,77 @@ function rack(v: HwVariant, n: number, hbmGB: number): Recipe {
       if (gi >= n) break;
       const x = -1.05 + 0.7 * j;
       add(r, 'empty-sockets', [x, y0 + 0.012, -0.05, 0.5, 0.024, 0.8, gi]);
-      if (rubin) {
-        for (const s2 of [-1, 1]) add(r, 'gpu-dies', [x + s2 * 0.135, y0 + mh / 2, -0.05, 0.25, mh, 0.9, gi]);
-        add(r, 'nv-hbi-seams', [x, y0 + mh / 2 + 0.004, -0.05, 0.04, mh + 0.008, 0.92, gi]);
-      } else add(r, 'gpu-dies', [x, y0 + mh / 2, -0.05, 0.56, mh, 0.9, gi]);
-      // HBM on top of each module, inside the rack (never hidden behind the backplate).
+      // Blackwell Ultra and Rubin are both two reticle dies joined by NV-HBI.
+      for (const s2 of [-1, 1]) add(r, 'gpu-dies', [x + s2 * 0.135, y0 + mh / 2, -0.05, 0.25, mh, 0.9, gi]);
+      add(r, 'nv-hbi-seams', [x, y0 + mh / 2 + 0.004, -0.05, 0.04, mh + 0.008, 0.92, gi]);
+      // HBM on top of each module, inside the rack (never hidden behind the backplate). HBM4 (Rubin)
+      // stands on a logic-process base die: a bright tile under every stack.
       for (const sx of [-0.18, 0.18])
         for (const dz of [-0.22, 0.22]) {
-          add(r, 'hbm-stacks', [x + sx, y0 + mh + hbH / 2, -0.05 + dz, 0.12, hbH, 0.18, gi]);
-          if (rubin) add(r, 'hbm-caps', [x + sx, y0 + mh + hbH + 0.012, -0.05 + dz, 0.13, 0.024, 0.19, gi]);
+          if (rubin) add(r, 'hbm4-base-dies', [x + sx, y0 + mh + base4 / 2, -0.05 + dz, 0.15, base4, 0.21, gi]);
+          add(r, 'hbm-stacks', [x + sx, y0 + mh + base4 + hbH / 2, -0.05 + dz, 0.12, hbH, 0.18, gi]);
         }
     }
     if (rubin) add(r, 'tray-manifolds', [0, y - h * 0.1, 1.04, 3.6, 0.05, 0.07]);
     tray++;
   }
+  // Copper NVLink cable cartridges down the back (Oberon spine, on GB300 and Vera Rubin NVL72 alike),
+  // bridging compute and switch trays: denser with NVLink bandwidth (7 bars at 1.8 TB/s, 12 at 3.0 TB/s).
+  const bars = Math.max(4, Math.min(14, Math.round((7 * scaleUpGBs) / 1800)));
+  const pitch = 2.4 / Math.max(1, bars - 1);
+  const bw = Math.min(0.09, pitch * 0.4);
+  for (let k = 0; k < bars; k++) add(r, 'nvlink-cable-spine', [-1.2 + pitch * k, 3.5, -0.82, bw, 6.2, 0.1]);
   if (rubin) {
-    // Cable-less orthogonal midplane, plus heavy dual coolant headers (cool supply, warm return).
-    add(r, 'orthogonal-midplane', [0, 3.5, -0.78, 3.0, 6.2, 0.1]);
+    // Heavy dual coolant headers (cool supply, warm return).
     r.pipes.push({ tone: 'supply', r: 0.11, pts: [[-1.85, 0.4, 1.0], [-1.85, 3.5, 1.0], [-1.85, 6.6, 1.0]] });
     r.pipes.push({ tone: 'return', r: 0.11, pts: [[1.85, 0.4, 1.0], [1.85, 3.5, 1.0], [1.85, 6.6, 1.0]] });
   } else {
-    // GB300: copper NVLink cable cartridges down the back, bridging compute trays and switch trays.
-    for (let k = 0; k < 7; k++) add(r, 'nvlink-cable-spine', [-1.2 + 0.4 * k, 3.5, -0.82, 0.09, 6.2, 0.1]);
     for (const x of [-1.8, 1.8]) r.pipes.push({ tone: 'glow', r: 0.075, pts: [[x, 0.4, 1.0], [x, 6.6, 1.0], [x, 6.6, -0.9], [x, 0.4, -0.9]] });
   }
-  r.moving = ['gpu-dies', 'nv-hbi-seams', 'hbm-stacks', 'hbm-caps'];
+  r.moving = ['gpu-dies', 'nv-hbi-seams', 'hbm-stacks', 'hbm4-base-dies'];
   r.axis = 'z';
   return r;
 }
 
 /* ───────────────────────── AMD OAM trays (MI300X / MI325X / MI355X) ───────────────────────── */
 
-function oam(v: HwVariant, n: number, hbmGB: number): Recipe {
+function oam(v: HwVariant, n: number, hbmGB: number, tdp: number): Recipe {
   const r = blank(v, n);
   const cdna4 = v === 'mi355x';
+  const air = r.cooling === 'air';
   add(r, 'node-trays', [0, 0.25, 0, 5.0, 0.5, 4.2]);
   const rows = n > 1 ? 2 : 1;
   const cols = Math.ceil(n / rows);
   const sx = 4.4 / cols;
   const hh = stackH(hbmGB);
-  const centre: P3[] = [];
+  // Square OAM packages (unlike the long HGX SXM packages), sized to the column pitch.
+  const pk = Math.min(1.1, sx * 0.9);
+  const th = towerH(tdp);
+  const ends: P3[] = [];
   for (let i = 0; i < n; i++) {
     const x = -2.2 + sx * ((i % cols) + 0.5);
     const z = rows === 1 ? 0 : i < cols ? 0.95 : -0.95;
-    centre.push([x, 0.545, z]);
-    add(r, 'gpu-packages', [x, 0.62, z, sx * 0.84, 0.24, 1.6, i]);
-    add(r, 'empty-sockets', [x, 0.52, z, sx * 0.8, 0.04, 1.5, i]);
+    add(r, 'gpu-packages', [x, 0.62, z, pk, 0.24, pk, i]);
+    add(r, 'empty-sockets', [x, 0.52, z, pk * 0.94, 0.04, pk * 0.94, i]);
     // I/O dies under the compute chiplets: four on CDNA 3, two larger ones on CDNA 4.
-    if (cdna4) for (const dz of [-0.3, 0.3]) add(r, 'iod-dies', [x, 0.785, z + dz, 0.52, 0.09, 0.56, i]);
-    else for (const dx of [-0.135, 0.135]) for (const dz of [-0.3, 0.3]) add(r, 'iod-dies', [x + dx, 0.785, z + dz, 0.25, 0.09, 0.56, i]);
+    if (cdna4) for (const dz of [-0.2, 0.2]) add(r, 'iod-dies', [x, 0.785, z + dz, 0.52, 0.09, 0.38, i]);
+    else for (const dx of [-0.135, 0.135]) for (const dz of [-0.2, 0.2]) add(r, 'iod-dies', [x + dx, 0.785, z + dz, 0.25, 0.09, 0.38, i]);
     // Eight XCDs: two per IOD on CDNA 3, four per IOD on CDNA 4 (same grid, different grouping).
-    for (const dx of [-0.135, 0.135]) for (const dz of [-0.44, -0.15, 0.15, 0.44]) add(r, 'gpu-dies', [x + dx, 0.87, z + dz, 0.21, 0.08, 0.24, i]);
-    for (const s of [-1, 1])
-      for (let k = 0; k < 4; k++) {
-        const zz = z - 0.555 + 0.37 * k;
-        add(r, 'hbm-stacks', [x + s * sx * 0.34, 0.74 + hh / 2, zz, 0.11, hh, 0.26, i]);
-        if (v === 'mi325x') add(r, 'hbm-caps', [x + s * sx * 0.34, 0.74 + hh + 0.025, zz, 0.12, 0.05, 0.28, i]);
-      }
-    if (v === 'mi325x') for (const s of [-1, 1]) for (const f of [0, 1]) add(r, 'heatsink-fins', [x, 0.8, z + s * (0.71 + 0.06 * f), sx * 0.7, 0.12, 0.04, i]);
-    if (cdna4) {
-      const zEdge = z >= 0 ? 1.95 : -1.95;
-      const sg = Math.sign(zEdge);
-      r.pipes.push({ tone: 'glow', r: 0.07, pts: [[x, 0.6, zEdge], [x, 1.45, z + sg * 0.55], [x, 1.45, z - sg * 0.3]] });
-    }
+    for (const dx of [-0.135, 0.135]) for (const dz of [-0.3, -0.1, 0.1, 0.3]) add(r, 'gpu-dies', [x + dx, 0.87, z + dz, 0.21, 0.08, 0.17, i]);
+    for (const s of [-1, 1]) for (let k = 0; k < 4; k++) add(r, 'hbm-stacks', [x + s * pk * 0.38, 0.74 + hh / 2, z - 0.36 + 0.24 * k, 0.11, hh, 0.2, i]);
+    const top = air ? finTower(r, x, 0.91, z, 0.5, 0.84, th, i) : coldPlate(r, x, 0.91, z, 0.5, 0.84, z >= 0 ? 1.85 : -1.85, i);
+    ends.push([x, top, z]);
   }
-  // Switchless: every OAM links straight to every other one (Infinity Fabric full mesh).
-  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) r.links.push({ a: centre[a], b: centre[b], slots: [a, b] });
-  r.linkR = cdna4 ? 0.045 : 0.03;
-  if (cdna4) r.pipes.push({ tone: 'glow', r: 0.075, pts: [[-2.4, 0.6, 1.95], [2.4, 0.6, 1.95], [2.4, 0.6, -1.95], [-2.4, 0.6, -1.95], [-2.4, 0.6, 1.95]] });
-  r.moving = ['gpu-packages', 'iod-dies', 'gpu-dies', 'hbm-stacks', 'hbm-caps', 'heatsink-fins'];
+  if (!air) for (const zr of rows === 2 ? [1.85, -1.85] : [1.85]) manifoldRail(r, -2.2, 2.2, 0.91 + PLATE_H * 0.6, zr, 0.52);
+  // Switchless: every OAM links straight to every other one (Infinity Fabric full mesh), drawn as
+  // raised arcs from heatsink / plate top to top that clear the towers in between and always show.
+  for (let a = 0; a < n; a++)
+    for (let b = a + 1; b < n; b++) {
+      const d = Math.hypot(ends[b][0] - ends[a][0], ends[b][2] - ends[a][2]);
+      r.links.push({ a: ends[a], b: ends[b], slots: [a, b], h: 0.3 + 0.12 * d });
+    }
+  r.linkR = cdna4 ? 0.065 : 0.055;
+  r.moving = ['gpu-packages', 'iod-dies', 'gpu-dies', 'hbm-stacks', 'heatsink-bases', 'heatsink-towers', 'cold-plates', 'coolant-stubs'];
   return r;
 }
 
@@ -309,19 +371,25 @@ function tpuGrid(n: number): { cols: number; rows: number } {
   return { cols, rows: Math.ceil(n / cols) };
 }
 
-function tpu(v: HwVariant, n: number, hbmGB: number): Recipe {
+/**
+ * TPU hosts: smaller, squarer trays than the 5 × 4.2 HGX / OAM boards (v5p / v7 3.7 × 3.7 for 4
+ * chips, v6e 4.0 × 3.1 for 8), so the family reads apart before the chips do.
+ */
+function tpu(v: HwVariant, n: number, hbmGB: number, tdp: number): Recipe {
   const r = blank(v, n);
   const { cols, rows } = tpuGrid(n);
   const v6 = v === 'v6e';
   const v7 = v === 'v7';
-  const stepX = v6 ? 1.2 : 1.9;
-  const stepZ = v6 ? 1.5 : 1.9;
+  const stepX = v6 ? 0.85 : 1.55;
+  const stepZ = v6 ? 1.25 : 1.55;
   const w = cols * stepX + 0.6;
   const d = rows * stepZ + 0.6;
   add(r, 'node-trays', [0, 0.2, 0, w, 0.4, d]);
-  const pw = v6 ? 1.0 : v7 ? 1.55 : 1.5;
-  const pd = v6 ? 1.2 : pw;
+  const pw = v6 ? 0.72 : 1.25;
+  const pd = v6 ? 0.95 : pw;
   const hh = stackH(hbmGB);
+  const th = towerH(tdp);
+  const railZ = (z: number) => (z >= 0 ? 1 : -1) * (d / 2 - 0.22);
   const pos: [number, number][] = [];
   for (let i = 0; i < n; i++) {
     const x = ((i % cols) - (cols - 1) / 2) * stepX;
@@ -331,16 +399,17 @@ function tpu(v: HwVariant, n: number, hbmGB: number): Recipe {
     add(r, 'empty-sockets', [x, 0.42, z, pw * 0.9, 0.04, pd * 0.9, i]);
     if (v7) {
       // Ironwood: two compute chiplets per package, eight HBM3e stacks.
-      for (const s of [-1, 1]) add(r, 'gpu-dies', [x + s * 0.2, 0.92, z, 0.36, 0.64, 0.8, i]);
-      for (const s of [-1, 1]) for (let k = 0; k < 4; k++) add(r, 'hbm-stacks', [x + s * 0.62, 0.6 + hh / 2, z - 0.48 + 0.32 * k, 0.14, hh, 0.26, i]);
+      for (const s of [-1, 1]) add(r, 'gpu-dies', [x + s * 0.17, 0.78, z, 0.3, 0.36, 0.66, i]);
+      for (const s of [-1, 1]) for (let k = 0; k < 4; k++) add(r, 'hbm-stacks', [x + s * 0.5, 0.6 + hh / 2, z - 0.405 + 0.27 * k, 0.13, hh, 0.22, i]);
+      coldPlate(r, x, 0.96, z, 0.7, 0.72, railZ(z), i);
     } else if (v6) {
-      add(r, 'gpu-dies', [x, 0.8, z, 0.6, 0.4, 0.6, i]);
-      for (const s of [-1, 1]) add(r, 'hbm-stacks', [x + s * 0.4, 0.6 + hh / 2, z, 0.12, hh, 0.45, i]);
-      // Air cooled: fin ridges across the chip top.
-      for (const dz of [-0.2, 0, 0.2]) add(r, 'heatsink-fins', [x, 1.06, z + dz, 0.56, 0.12, 0.06, i]);
+      add(r, 'gpu-dies', [x, 0.72, z, 0.42, 0.24, 0.5, i]);
+      for (const s of [-1, 1]) add(r, 'hbm-stacks', [x + s * 0.28, 0.6 + hh / 2, z, 0.1, hh, 0.4, i]);
+      finTower(r, x, 0.84, z, 0.42, 0.62, th, i);
     } else {
-      add(r, 'gpu-dies', [x, 0.9, z, 0.8, 0.6, 0.8, i]);
-      for (const s of [-1, 1]) for (const dz of [-0.3, 0.3]) add(r, 'hbm-stacks', [x + s * 0.6, 0.6 + hh / 2, z + dz, 0.16, hh, 0.4, i]);
+      add(r, 'gpu-dies', [x, 0.78, z, 0.66, 0.36, 0.66, i]);
+      for (const s of [-1, 1]) for (const dz of [-0.26, 0.26]) add(r, 'hbm-stacks', [x + s * 0.5, 0.6 + hh / 2, z + dz, 0.14, hh, 0.36, i]);
+      coldPlate(r, x, 0.96, z, 0.7, 0.72, railZ(z), i);
     }
   }
   // In-plane ICI bridges between neighbouring chips (thick on Ironwood).
@@ -354,21 +423,15 @@ function tpu(v: HwVariant, n: number, hbmGB: number): Recipe {
       else if (Math.abs(dx) < 1e-6 && Math.abs(Math.abs(dz) - stepZ) < 1e-6) add(r, 'scale-up-bus', [mx, 0.62, mz, bd, bh, stepZ - pd + 0.3]);
     }
   if (!v6) {
-    // 3D torus: an upright ring over the tray (two crossed on Ironwood) and OCS mirror prisms.
+    // 3D torus: an upright ring over the tray (two crossed on Ironwood). The optical circuit switches
+    // that wire the cubes together are data-centre switches, not tray parts (see the ICI fabric).
     if (v7) for (const ry of [Math.PI / 4, -Math.PI / 4]) r.rings.push({ at: [0, 1.35, 0], s: 0.55, ry, upright: true });
     else r.rings.push({ at: [0, 1.35, 0], s: 0.55, ry: 0, upright: true });
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) r.prisms.push([sx * (w / 2 - 0.3), 0.58, sz * (d / 2 - 0.3)]);
-    const ex = w / 2 - 0.2, ez = d / 2 - 0.2;
-    r.pipes.push({ tone: 'glow', r: 0.075, pts: [[-ex, 0.45, ez], [ex, 0.45, ez], [ex, 0.45, -ez], [-ex, 0.45, -ez], [-ex, 0.45, ez]] });
-    if (v7) {
-      // Cold-plate manifolds bridging the packages of each row.
-      for (let row = 0; row < rows; row++) {
-        const z = (row - (rows - 1) / 2) * stepZ;
-        r.pipes.push({ tone: 'glow', r: 0.075, pts: [[-ex, 0.5, z], [-ex + 0.6, 1.36, z], [ex - 0.6, 1.36, z], [ex, 0.5, z]] });
-      }
-    }
+    // Liquid: a low manifold rail along each row's outer edge, fed by every plate's stub.
+    const ex = w / 2 - 0.25;
+    for (const zr of rows > 1 ? [railZ(1), railZ(-1)] : [railZ(1)]) manifoldRail(r, -ex, ex, 0.96 + PLATE_H * 0.6, zr, 0.42);
   }
-  r.moving = ['gpu-dies', 'heatsink-fins'];
+  r.moving = ['gpu-dies', 'heatsink-bases', 'heatsink-towers', 'cold-plates', 'coolant-stubs'];
   return r;
 }
 
@@ -377,20 +440,28 @@ function measureTop(r: Recipe): number {
   for (const list of Object.values(r.boxes)) for (const b of list) top = Math.max(top, b[1] + b[4] / 2);
   for (const p of r.pipes) for (const q of p.pts) top = Math.max(top, q[1] + p.r);
   for (const g of r.rings) top = Math.max(top, g.at[1] + (g.upright ? g.s * 1.07 : g.s * 0.07));
-  for (const p of r.prisms) top = Math.max(top, p[1] + PRISM_H / 2);
+  for (const l of r.links) top = Math.max(top, Math.max(l.a[1], l.b[1]) + l.h + r.linkR);
   return top;
 }
 
-/** Height of an OCS prism (a three-sided cone) in node-local units. */
-export const PRISM_H = 0.36;
+/** Default TDP per variant when a spec leaves it out (registry values). */
+const TDP: Record<HwVariant, number> = { h100: 700, h800: 700, h200: 700, b200: 1000, b300: 1100, gb300: 1400, rubin: 2300, mi300x: 750, mi325x: 1000, mi355x: 1400, v5p: 450, v6e: 350, v7: 600 };
 
 /** The node recipe for an accelerator, built on its physical slot count (spec.devicesPerNode). */
 export function nodeRecipe(spec: RecipeSpec): Recipe {
   const v = hwVariant(spec);
   const n = Math.max(1, Math.round(spec.devicesPerNode));
   const hbm = spec.hbmGB ?? 80;
+  const tdp = spec.tdpWatts ?? TDP[v];
   const form = formOf(v);
-  const r = form === 'rack' ? rack(v, n, hbm) : form === 'oam' ? oam(v, n, hbm) : form === 'tpu' ? tpu(v, n, hbm) : hgx(v, n, hbm);
+  const r =
+    form === 'rack'
+      ? rack(v, n, hbm, spec.scaleUpBandwidthGBs ?? (v === 'rubin' ? 3000 : 1800))
+      : form === 'oam'
+        ? oam(v, n, hbm, tdp)
+        : form === 'tpu'
+          ? tpu(v, n, hbm, tdp)
+          : hgx(v, n, hbm, tdp);
   r.top = measureTop(r);
   return r;
 }

@@ -109,8 +109,8 @@ describe('module library sandbox', () => {
   it('falls back to the sculpture when a module has no close-up', () => {
     const noMicro = MODS.find((m) => !hasMicro(m))!;
     expect(effectiveView(noMicro, 'micro')).toBe('sculpture');
-    expect(defaultView(registry.require('rmsnorm'))).toBe('micro');
-    expect(defaultView(registry.require('gqa'))).toBe('sculpture');
+    // Norms open in their sculpture like every other module (the close-up stays one click away).
+    for (const id of ['rmsnorm', 'layernorm', 'dyt', 'gqa']) expect(defaultView(registry.require(id)), id).toBe('sculpture');
   });
 
   it('searches names, tags and slots', () => {
@@ -164,7 +164,8 @@ describe('module library sandbox', () => {
   it('reports the view on screen: explicit choice, else what every member opens in', () => {
     const rms = registry.require('rmsnorm');
     const gqa = registry.require('gqa');
-    expect(displayedView([rms], 'auto')).toBe('micro');
+    expect(displayedView([rms], 'auto')).toBe('sculpture');
+    expect(displayedView([rms], 'micro')).toBe('micro');
     expect(displayedView([gqa], 'auto')).toBe('sculpture');
     expect(displayedView([rms, gqa], 'auto')).toBe('sculpture');
     expect(displayedView([gqa], 'micro')).toBe('micro');
