@@ -3,10 +3,6 @@ import { InstancedMesh, Material, Mesh, Object3D } from 'three';
 import type { ArchConfig, FrameState, Params, SlotId, Theme, TrainingPhase, VisualBuildContext, VisualHandle, ZoomLevel } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from './theme';
-import * as embedding from '@/modules/embedding/embedding.visual';
-import * as alibi from '@/modules/posenc/alibi.visual';
-import * as flash from '@/modules/kernel/flash-attention.visual';
-import * as eager from '@/modules/kernel/eager-attention.visual';
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock('@/ui/motion', () => ({ reducedMotion: () => motion.reduced, useReducedMotion: () => motion.reduced }));
@@ -53,21 +49,23 @@ function hold(h: VisualHandle, phase: TrainingPhase, frames: number, f: FrameSta
   }
 }
 
-const CASES: [string, Factory, SlotId, ZoomLevel][] = [
-  ['embedding sculpture', embedding.createVisual, 'embedding', 'layer'],
-  ['embedding close-up', embedding.createMicroVisual, 'embedding', 'micro'],
-  ['ALiBi close-up', alibi.createMicroVisual, 'posenc', 'micro'],
-  ['Flash sculpture', flash.createVisual, 'kernel', 'layer'],
-  ['Flash close-up', flash.createMicroVisual, 'kernel', 'micro'],
-  ['Eager sculpture', eager.createVisual, 'kernel', 'layer'],
-  ['Eager close-up', eager.createMicroVisual, 'kernel', 'micro'],
-];
+/** Every module visual with the plain (params, theme, ctx) signature, both views; the slot is its folder. */
+const MODULES = import.meta.glob('@/modules/*/*.visual.ts', { eager: true }) as Record<string, Partial<Record<'createVisual' | 'createMicroVisual', Factory>>>;
+const CASES: [string, Factory, SlotId, ZoomLevel][] = [];
+for (const [file, m] of Object.entries(MODULES)) {
+  const [slot, name] = file.split('/').slice(-2) as [SlotId, string];
+  for (const [fn, view, tag] of [['createVisual', 'layer', 'sculpture'], ['createMicroVisual', 'micro', 'close-up']] as const) {
+    const f = m[fn];
+    if (typeof f === 'function' && f.length <= 3) CASES.push([`${name.replace('.visual.ts', '')} ${tag}`, f, slot, view]);
+  }
+}
 
 afterEach(() => {
   motion.reduced = false;
 });
 
 describe('reduced motion holds a still pose within each phase', () => {
+  it('covers every module visual', () => expect(CASES.length).toBeGreaterThan(50));
   for (const [label, factory, slot, view] of CASES)
     it(label, () => {
       motion.reduced = true;
