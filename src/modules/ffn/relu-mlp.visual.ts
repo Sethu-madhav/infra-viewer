@@ -8,7 +8,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildReluMlp(params, theme, ctx);
 }
 
-/** Micro: Up → ReLU (negatives clipped) or GELU → Down, with gold bias bars when `bias`. */
+/** Micro: Up → ReLU (negatives exactly zero, no gradient back) or GELU (Φ(u) passes; small gradient on negatives) → Down, with gold bias bars when `bias`. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const act = str(params, 'activation', 'relu') === 'gelu' ? 'gelu' : 'relu';
   return buildFfnMicro(params, theme, ctx, act, false);

@@ -1,5 +1,6 @@
 import { type BufferGeometry, Color, type InstancedMesh, Mesh, TorusGeometry, TubeGeometry, Vector3 } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import { reducedMotion } from '@/ui/motion';
 import { CLAY } from '../theme';
 import { createKit, finishKit, type Anim, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
@@ -274,11 +275,13 @@ export function buildMqa(params: Params, theme: Theme, ctx: VisualBuildContext):
 
 /**
  * MLA: an hourglass of stacked clay slabs. Wide cyan slabs narrow (down-projection W_DKV) to a
- * small ultraviolet latent puck on a gold cache tray (radius ∝ log kvLoraRank: the only thing
- * cached), then a violet slab and two half discs widen back out: W_UK (magenta, radius ∝ √nope
- * head dim) and W_UV (violet, ∝ √v head dim). With a query latent (`qLoraRank` > 0) a teal c_Q
- * waist and a pale W_UQ platter carry the query heads; a pink pipe (thickness ∝ √ropeHeadDim)
- * spirals past the latent with a gold rider: the decoupled RoPE key (absent when ropeHeadDim = 0).
+ * small ultraviolet latent puck on a gold cache tray (radius ∝ log kvLoraRank), then a violet slab
+ * and two half discs widen back out: W_UK (magenta, radius ∝ √nope head dim) and W_UV (violet, ∝ √v
+ * head dim). With a query latent (`qLoraRank` > 0) a teal c_Q waist and a pale W_UQ platter carry
+ * the query heads; a pink pipe (thickness ∝ √ropeHeadDim) spirals past the latent with a gold
+ * rider: the decoupled RoPE key (absent when ropeHeadDim = 0). The cache tray holds exactly what
+ * DeepSeek-V2 caches per token: the latent c_KV and, as a small rose stub beside it (height ∝
+ * √(d_R/d_c)), the shared RoPE key k_R; the up-projections above it are recomputed every step.
  */
 export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'mla');
@@ -305,8 +308,23 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
     y += h;
   };
   for (const r of [2.45, 1.85, 1.25]) tier(0.26, [[puckGeo(kit, r, 0.26, 0.08), theme.accent.cyan]]);
-  tier(0.12, [[puckGeo(kit, rc + 0.24, 0.12, 0.05), theme.accent.gold, 'kv-cache']]);
+  // With a decoupled RoPE key the tray widens to seat the cached k_R stub beside the latent.
+  const stubR = 0.12;
+  tier(0.12, [[puckGeo(kit, rc + 0.24 + (ropeDim > 0 ? 2 * stubR : 0), 0.12, 0.05), theme.accent.gold, 'kv-cache']]);
   tier(0.5, [[puckGeo(kit, rc, 0.5, Math.min(0.12, rc * 0.3)), theme.accent.ultraviolet, 'latent']]);
+  if (ropeDim > 0) {
+    // k_R: one d_R-wide RoPE key per token, shared by every head and cached next to c_KV.
+    const hR = Math.min(0.5, Math.max(0.12, 0.5 * Math.sqrt(ropeDim / rank)));
+    const geo = puckGeo(kit, stubR, hR, 0.04);
+    geo.translate(0, -(0.5 - hR) / 2, 0); // bottom flush with the latent's, on the tray
+    const stub = mesh(kit, geo, clayMat(kit, theme.accent.rose, { roughness: 0.7 }), 'k-rope-cache');
+    const lt = tiers[tiers.length - 1];
+    // Toward the layer camera (front right), on the tray rim beside the latent.
+    const sr = rc + 0.08 + stubR;
+    stub.position.set(sr * 0.5, lt.y, sr * 0.866);
+    kit.root.add(stub);
+    lt.parts.push(stub);
+  }
   tier(0.26, [[puckGeo(kit, 1.15, 0.26, 0.08), theme.accent.violet]]);
   // The two up-projections share a tier as half discs, each sized by the head dim it produces.
   tier(0.3, [
@@ -369,18 +387,42 @@ export function buildMla(params: Params, theme: Theme, ctx: VisualBuildContext):
 }
 
 /**
+ * Interleaved local/global stacks: whether layer ℓ (0-based) is a global (full-causal) layer when a
+ * fraction `localFraction` of the layers use the sliding window. Global layers are spread evenly
+ * (ℓ is global when ⌊(ℓ+1)·g⌋ > ⌊ℓ·g⌋, g = 1 − f), so f = 5/6 gives Gemma-3's 5 local : 1 global
+ * and f = 1/2 Gemma-2's alternation; f = 1 is plain SWA (never global).
+ */
+export function swaLayerIsGlobal(layer: number, localFraction: number): boolean {
+  const g = 1 - Math.min(1, Math.max(0, localFraction));
+  if (g <= 1e-6) return false;
+  return Math.floor((layer + 1) * g + 1e-9) > Math.floor(layer * g + 1e-9);
+}
+
+/** Layer-pattern pips the SWA diorama shows (one block of consecutive layers). */
+const SWA_PIPS = 8;
+
+/**
  * SWA: token balls riding a clay track around the tray. A gold cradle spans window / seqLen of the
  * track and slides along it with the phase flow; tokens inside it sit higher and turn cyan (they are
  * in the KV window), the newest token at its leading edge carries the phase colour (the query), and
  * tokens just behind the trailing edge dip into the track and grey out: evicted from the rolling KV
- * cache. The `numKvHeads` two-tone KV drums stand in the middle carrying their query heads.
+ * cache. The `numKvHeads` two-tone KV drums stand in the middle carrying their query heads. With
+ * interleaved local/global layers (`localLayerFraction` < 1) each training step shows the next
+ * layer of the pattern: on a global layer the cradle (built from arc segments) widens to the whole
+ * track and nothing is evicted; on a local one it narrows back to the window. A row of pips at the
+ * front of the tray spells out the pattern of the current block of layers (gold = global, teal =
+ * local), the layer on show raised and phase-tinted.
  */
 export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'swa');
   const seqLen = Math.max(1, ctx.config.training.seqLen || 8192);
   const window = num(params, 'window', 4096, 1, 1e8);
   const frac = Math.min(1, Math.max(0.04, window / seqLen));
-  const span = frac * Math.PI * 2;
+  const TAU = Math.PI * 2;
+  const localSpan = frac * TAU;
+  const f = num(params, 'localLayerFraction', 1, 0, 1);
+  const interleaved = f < 1 && frac < 1;
+  const nLayers = Math.max(1, ctx.config.model.nLayers || 32);
   const base = diorama(kit, theme.accent.teal);
   const R = 2.3;
   const trackY = base + 0.09;
@@ -388,12 +430,13 @@ export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext):
   track.position.y = trackY;
   kit.root.add(track);
   // TorusGeometry arcs start on +x and run toward −z once laid flat, so a token at angle φ sits at
-  // (cos φ, −sin φ) and the cradle rotated by ψ covers φ ∈ [ψ, ψ + span].
-  const cradleGeo = kit.bag.add(new TorusGeometry(R, 0.17, kit.seg(12, 6), kit.seg(96, 32), span));
+  // (cos φ, −sin φ) and a piece rotated by ψ covers φ ∈ [ψ, ψ + piece]. The cradle is NP equal arc
+  // pieces fanned (overlapping where needed) across the current span, so it can widen smoothly.
+  const NP = kit.low ? 24 : 48;
+  const piece = TAU / NP;
+  const cradleGeo = kit.bag.add(new TorusGeometry(R, 0.17, kit.seg(12, 6), Math.max(2, Math.ceil(kit.seg(96, 32) / NP) + 1), piece));
   cradleGeo.rotateX(-Math.PI / 2);
-  const cradle = new Mesh(cradleGeo, clayMat(kit, theme.accent.gold, { roughness: 0.7 }));
-  cradle.name = 'window-cradle';
-  cradle.position.y = trackY + 0.02;
+  const cradle = instanced(kit, cradleGeo, clayMat(kit, theme.accent.gold, { roughness: 0.7 }), NP, 'window-cradle');
   kit.root.add(cradle);
   const T = kit.low ? 24 : 36;
   const ballR = Math.min(0.15, (0.42 * 2 * Math.PI * R) / T);
@@ -403,28 +446,66 @@ export function buildSwa(params: Params, theme: Theme, ctx: VisualBuildContext):
   const H = headCount(kit);
   const G = Math.max(1, Math.min(num(params, 'numKvHeads', 8, 1, 1024), H, 16));
   const set = kvDrums(kit, base, H, G, kvLayout(H, G, 0.62, ctx, 1.3), false);
+  // Layer pattern pips on an arc at the front of the tray, between the drums and the track.
+  let pips: InstancedMesh | null = null;
+  const PIP_R = 1.92, PIP_ARC = 1.0;
+  const pipAng = (k: number) => -Math.PI / 2 - PIP_ARC / 2 + (PIP_ARC * (k + 0.5)) / SWA_PIPS;
+  if (interleaved) {
+    pips = instanced(kit, puckGeo(kit, 0.075, 1, 0.03), instanceClay(kit, { roughness: 0.65 }), SWA_PIPS, 'layer-pattern');
+    kit.root.add(pips);
+  }
   const cream = new Color(CREAM), inWin = new Color(theme.accent.cyan), gone = new Color(CLAY.slate), paint = new Color(), tmp = new Color();
-  // Arc behind the trailing edge over which an evicted token sinks and recovers (none at full window).
-  const evictW = frac < 1 ? Math.min(0.55, (Math.PI * 2 - span) * 0.5) : 0;
+  const pipLocal = new Color(theme.accent.teal), pipGlobal = new Color(theme.accent.gold);
+  let span = localSpan;
   const update = (a: Anim) => {
+    const still = reducedMotion();
+    // Interleaved stacks: one layer of the pattern per training step (reduced motion holds layer 0, local).
+    const layer = interleaved && !still ? ((a.stepIndex % nLayers) + nLayers) % nLayers : 0;
+    const global = interleaved && swaLayerIsGlobal(layer, f);
+    const goal = global ? TAU : localSpan;
+    const ease = still || a.dt <= 0 ? 1 : Math.min(1, a.dt * 5);
+    span += (goal - span) * ease;
+    if (Math.abs(goal - span) < 1e-3) span = goal;
     const head = a.flow * 0.5;
-    cradle.rotation.y = head;
+    // Cradle pieces fanned over [head, head + span].
+    const n = Math.min(NP, Math.max(1, Math.ceil(span / piece - 1e-6)));
+    for (let k = 0; k < NP; k++) {
+      if (k < n) {
+        const start = n === 1 ? head + Math.max(0, (span - piece) / 2) : head + ((span - piece) * k) / (n - 1);
+        setTRS(cradle, k, 0, trackY + 0.02, 0, 0, start, 0);
+      } else setTRS(cradle, k, 0, trackY + 0.02, 0, 0, 0, 0, 0);
+    }
+    commit(cradle);
     phasePaint(paint, a);
-    const step = (Math.PI * 2) / T;
+    // Arc behind the trailing edge over which an evicted token sinks and recovers (none at full span).
+    const evictW = span < TAU - 1e-3 ? Math.min(0.55, (TAU - span) * 0.5) : 0;
+    const step = TAU / T;
     for (let t = 0; t < T; t++) {
       const phi = t * step;
-      let d = (phi - head) % (Math.PI * 2);
-      if (d < 0) d += Math.PI * 2;
-      // Soft edges so tokens roll up onto the cradle instead of popping.
-      const w = d > span ? 0 : Math.min(1, d / 0.12, (span - d) / 0.12);
-      const lead = span - d < step && d <= span;
+      let d = (phi - head) % TAU;
+      if (d < 0) d += TAU;
+      // Soft edges so tokens roll up onto the cradle instead of popping (none on a full ring).
+      const w = d > span ? 0 : evictW > 0 ? Math.min(1, d / 0.12, (span - d) / 0.12) : 1;
+      const lead = evictW > 0 ? span - d < step && d <= span : d > TAU - step;
       // Just behind the trailing edge (d slightly below 2π) the evicted token dips into the track.
-      const behind = Math.PI * 2 - d;
+      const behind = TAU - d;
       const ev = evictW > 0 && d > span && behind < evictW ? Math.min(1, behind / 0.12) * (1 - behind / evictW) : 0;
       setTRS(tokens, t, Math.cos(phi) * R, trackY + 0.08 + ballR * 0.9 + 0.11 * w - 0.2 * ev, -Math.sin(phi) * R, 0, 0, 0, ballR * (1 - 0.15 * ev));
       setColor(tokens, t, lead ? paint : tmp.copy(cream).lerp(inWin, w).lerp(gone, 0.55 * ev));
     }
     commit(tokens, true);
+    if (pips) {
+      const l0 = layer - (layer % SWA_PIPS);
+      for (let k = 0; k < SWA_PIPS; k++) {
+        const g = swaLayerIsGlobal(l0 + k, f);
+        const cur = l0 + k === layer;
+        const ph = (g ? 0.2 : 0.11) + (cur ? 0.08 : 0);
+        const ang = pipAng(k);
+        setTRS(pips, k, Math.cos(ang) * PIP_R, base + ph / 2 + (cur ? 0.04 : 0), -Math.sin(ang) * PIP_R, 0, 0, 0, 1, ph, 1);
+        setColor(pips, k, cur ? tmp.copy(g ? pipGlobal : pipLocal).lerp(paint, 0.45 * a.activity) : g ? pipGlobal : pipLocal);
+      }
+      commit(pips, true);
+    }
     set.update(a);
   };
   update(kit.anim);

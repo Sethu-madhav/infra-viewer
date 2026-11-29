@@ -66,12 +66,15 @@ function clusterLine(phase: Phase, config: ArchConfig, sim: SimulationResult | n
     case 'backward':
       if (m.zero >= 2) return `Backward: ZeRO-${m.zero} reduce-scatters grads as each layer finishes`;
       if (m.pp > 1) return `Backward: gradients run the ${m.pp} PP stages in reverse`;
-      return 'Backward: gradients computed in reverse, buckets queue for sync';
+      return m.dp > 1 ? 'Backward: grads in reverse; DP buckets all-reduce, overlapped' : 'Backward: gradients computed in reverse, layer by layer';
     case 'sync': {
       // Drop the product suffix: "InfiniBand NDR 400G (Quantum-2)" → "InfiniBand NDR 400G".
       const fabric = (sim?.context.fabric.fabric.name ?? 'Fabric').replace(/\s*\(.*\)\s*$/, '');
       if (m.dp <= 1) return `Sync: ${fabric} quiet, dp = 1 so no gradient sync`;
-      return `Sync: ${fabric} surge, ${m.dp}-way DP ${m.zero >= 1 ? 'reduce-scatter' : 'all-reduce'}`;
+      if (m.zero === 3) return `Sync: ${m.dp} DP ranks each step their own shard, no gather`;
+      if (m.zero === 2) return `Sync: ${m.dp} ranks step their shard, then all-gather params`;
+      if (m.zero === 1) return `Sync: ${m.dp}-way grad reduce-scatter, shard step, all-gather`;
+      return `Sync: ${fabric} surge, ${m.dp}-way DP all-reduce`;
     }
   }
 }
@@ -143,16 +146,16 @@ function microText(slot: MicroSlot, id: string, config: ArchConfig): PhaseText {
       const V = fmtCount(numParam(config, 'embedding', 'vocabSize', 0));
       return {
         forward: `token ids gather rows of the ${V}-row table`,
-        loss: tied ? 'tied head reuses the table to score logits' : 'separate LM head scores d → V logits',
-        backward: 'sparse grads scatter back into the looked-up rows',
+        loss: tied ? 'tied head scores logits; softmax picks the target' : 'LM head scores d → V logits, softmax vs the target',
+        backward: tied ? 'dense head grad hits every row; lookups add more' : 'dense grads on the head, sparse on looked-up rows',
         sync: tied ? 'one shared table steps for input and head' : 'table and head step as two matrices',
       };
     }
     case 'posenc': {
       const forward: Record<string, string> = {
-        rope: 'rotates q, k pairs by angle pos·θᵢ',
-        yarn: 'stretches low-frequency RoPE dims for long context',
-        alibi: 'adds a −m·|i−j| distance bias to the scores',
+        rope: 'rotates q, k (never v) by angle pos·θᵢ',
+        yarn: 'slows low-freq RoPE dims to stay in the seen range',
+        alibi: 'adds −m·(i−j) to the scores before the softmax',
         nope: 'no position signal; the causal mask orders tokens',
         'learned-absolute': 'adds a learned position row to each token',
       };
@@ -160,41 +163,47 @@ function microText(slot: MicroSlot, id: string, config: ArchConfig): PhaseText {
       return {
         forward: forward[id] ?? 'injects token positions',
         loss: learned ? 'position rows wait while the head scores' : 'parameter-free: nothing waits on the loss',
-        backward: learned ? 'grads land on the position rows used' : 'grads pass straight through the fixed rule',
+        backward: learned ? 'grads land only on rows below seqLen' : id === 'alibi' ? 'no parameters: the bias has nothing to learn' : 'grads pass straight through the fixed rule',
         sync: learned ? 'position table steps with the optimizer' : 'no weights, so nothing to update',
       };
     }
     case 'norm':
       return {
-        forward: id === 'layernorm' ? 'centre, scale to unit variance, γ·x̂ + β' : id === 'dyt' ? 'tanh(α·x)·γ squashes outliers, no stats' : 'divide each token by its RMS, scale by γ',
+        forward: id === 'layernorm' ? 'minus μ, over σ: centred, unit σ at any input scale' : id === 'dyt' ? 'tanh(α·x), no stats: bars swell, then flatten at ±1' : 'x / RMS(x): unit-RMS output as the input swells',
         loss: 'final norm feeds the LM head the loss reads',
-        backward: id === 'dyt' ? 'grads through tanh′ and α, no reductions' : 'grads flow back through the 1/σ factor',
+        backward: id === 'layernorm' ? 'grads through 1/σ; γ gets ∂L/∂y · x̂, β gets ∂L/∂y' : id === 'dyt' ? 'grads through tanh′ into γ, β and the one scalar α' : 'grads through 1/RMS; γ collects ∂L/∂y · x̂',
         sync: id === 'layernorm' ? 'γ and β vectors step (tiny)' : id === 'dyt' ? 'α and γ step (tiny)' : 'γ vector steps (tiny)',
       };
     case 'attention': {
       const kv = numParam(config, 'attention', 'numKvHeads', 0);
       const h = config.model.nHeads;
+      const W = numParam(config, 'attention', 'window', 4096);
+      const f = numParam(config, 'attention', 'localLayerFraction', 1);
+      const every = f < 1 ? Math.max(2, Math.round(1 / Math.max(1e-3, 1 - f))) : 0;
       const fwd =
         id === 'mla'
-          ? 'compresses K, V into a latent, scores q against it'
+          ? 'caches only c_KV + k_R; per-head K, V re-expand each step'
           : id === 'swa'
-            ? `each query attends a ${numParam(config, 'attention', 'window', 4096)}-token window`
+            ? every
+              ? `${W}-token window; 1 in ${every} layers attends all`
+              : `each query attends a ${W}-token window`
             : h && kv && kv < h
-              ? `${h} query heads share ${kv} KV heads`
-              : 'QKᵀ scores, softmax, weighted sum of V';
+              ? `${h} query heads share ${kv} KV heads, causal reads only`
+              : 'each head softmaxes over earlier tokens only';
+      const shared = id === 'mqa' || id === 'swa' || (id === 'gqa' && !!h && !!kv && kv < h);
       return {
         forward: fwd,
         loss: 'cached K, V held until backward starts',
-        backward: 'dQ, dK, dV flow back through the softmax',
+        backward: id === 'mla' ? 'grads reach W_UK, W_UV, then the cached latent c_KV' : shared ? 'shared K, V sum the grads of every head in the group' : 'dQ, dK, dV return along the same causal weights',
         sync: 'W_Q, W_K, W_V, W_O take an optimizer step',
       };
     }
     case 'kernel': {
       const flash = id === 'flash-attention';
       return {
-        forward: flash ? 'Q tiles stream K, V through SRAM, online softmax' : 'S = QKᵀ materialised in HBM, then softmax',
+        forward: flash ? 'Q tiles stream K, V; m, ℓ, O rescale on a new max' : 'S = QKᵀ materialised in HBM, then softmax',
         loss: flash ? 'only softmax stats saved, no s×s matrix' : 'full s×s score matrix sits in HBM',
-        backward: flash ? 'recomputes S tile by tile from saved stats' : 'reads the saved scores back from HBM',
+        backward: flash ? 'per K/V block: recompute S from saved stats, write dK, dV' : 'reads saved P from HBM, writes the L×L dS back',
         sync: 'no weights: the kernel only changes speed and memory',
       };
     }
@@ -202,19 +211,29 @@ function microText(slot: MicroSlot, id: string, config: ArchConfig): PhaseText {
       if (id === 'moe') {
         const k = numParam(config, 'ffn', 'topK', 2);
         const n = numParam(config, 'ffn', 'numExperts', 8);
+        const c = numParam(config, 'ffn', 'capacityFactor', 1.25);
         return {
-          forward: `router sends each token to top-${k} of ${n} experts`,
+          forward: `top-${k} of ${n} experts per token; load vs capacity ${+c.toFixed(2)}`,
           loss: 'load-balance aux loss joins the LM loss',
-          backward: 'grads ride the all-to-all back to picked experts',
+          backward: 'grads reach kept picks only; dropped tokens skip the expert',
           sync: 'only experts that saw tokens get a gradient step',
         };
       }
-      const act = id === 'geglu' ? 'GELU(gate) ⊙ up' : id === 'relu-mlp' ? 'ReLU(up)' : 'SiLU(gate) ⊙ up';
+      if (id === 'relu-mlp') {
+        const gelu = config.slots.ffn.params?.activation === 'gelu';
+        return {
+          forward: gelu ? 'GELU(up) = u·Φ(u): negatives pass a little, then W_down' : 'ReLU(up): channels with u ≤ 0 output exactly 0, then W_down',
+          loss: 'activations saved for backward',
+          backward: gelu ? 'GELU′ lets a small gradient through negative channels' : 'dead ReLU channels pass no gradient back to W_up',
+          sync: 'W_up and W_down take an optimizer step',
+        };
+      }
+      const act = id === 'geglu' ? 'GELU' : 'SiLU';
       return {
-        forward: `${act}, then the down projection`,
+        forward: `${act}(gate) ⊙ up; a gate with g < 0 shuts its channel`,
         loss: 'activations saved for backward',
-        backward: 'grads through W_down, the activation, then W_up',
-        sync: id === 'relu-mlp' ? 'W_up and W_down take an optimizer step' : 'W_up, W_gate and W_down take an optimizer step',
+        backward: `grad to up ×${act}(g), to gate ×up·${act}′(g); shut gates ≈ 0`,
+        sync: 'W_up, W_gate and W_down take an optimizer step',
       };
     }
   }

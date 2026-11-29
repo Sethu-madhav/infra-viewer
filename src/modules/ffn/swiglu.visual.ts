@@ -7,7 +7,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildGatedFfn(params, theme, ctx, 'swiglu');
 }
 
-/** Micro: Up ⊙ SiLU(Gate) elementwise product → Down. */
+/** Micro: Up ⊙ SiLU(Gate) elementwise product → Down; channels with a negative gate pre-activation are shut (≈ 0). */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildFfnMicro(params, theme, ctx, 'silu', true);
 }

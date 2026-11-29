@@ -20,7 +20,8 @@ import { THEME } from '@/visuals/theme';
 import { FnCurve } from '@/visuals/lib/geo';
 import { ClockIntegrator } from '@/visuals/lib/kit';
 import { makeClayMaterial } from '@/visuals/lib/materials';
-import { clusterStages, nodeTopFor } from '@/visuals/lib/hardware';
+import { clusterStages, dpLaneActivity, laneBalls, nodeTopFor, trafficRates, type TrafficRates } from '@/visuals/lib/hardware';
+import { reducedMotion } from '@/ui/motion';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
 import { clusterInfo } from './views';
@@ -44,7 +45,9 @@ function lanePoint(l: Lane, u: number, out: Vector3): Vector3 {
  * TP / CP / PP / DP / EP traffic as clay balls riding pink pipes between (and over) the visible
  * nodes, plus the real-count overlay (cluster view). The pipes stay put; a lane's balls only roll
  * while its collective runs (see trafficLanes: laneActivity follows the pipeline schedule and the
- * ZeRO stage, and EP only appears on MoE models).
+ * ZeRO stage, and EP only appears on MoE models; DP follows sim.comm.dp: overlapped in backward,
+ * exposed in sync, ZeRO-3 gathers in forward too). With a simulation, the ball count on a lane is
+ * the share of the phase its collective is on the wire and the roll speed ∝ its achieved GB/s.
  */
 /**
  * Cluster caption in the hardware's own units: NVL72 racks, HGX / OAM nodes or TPU trays and pods,
@@ -78,6 +81,8 @@ export function ClusterTraffic() {
   const sim = simulateSafe(config);
   const holder = useRef<Group>(null);
   const updater = useRef<((f: FrameState) => void) | null>(null);
+  // sim.comm-driven rates, refreshed every render without rebuilding the pipes (null: fixed rates).
+  const rates = useRef<TrafficRates | null>(null);
 
   const { gpuCount, devicesPerNode } = clusterInfo(config, sim);
   // Same visible-node cap as the cluster builder, so the pipes land on drawn nodes at low quality too.
@@ -99,6 +104,7 @@ export function ClusterTraffic() {
   const ports = layout.nodePositions.map((p, i): Vec3 => [p[0], p[1] + stages.nodeLift[i]! + top, p[2]]);
   const input: LaneInput = { positions: ports, cols: layout.cols, stageOf: stages.nodeStage, devicesPerNode, tp, cp, pp, dp, ep, virtualStages, schedule, zeroStage, hasEpTraffic };
   const key = JSON.stringify(input);
+  rates.current = trafficRates(sim);
   const legend = laneLegend(buildLanes(input), input, sim?.comm, sim?.context.cluster.accelerator, sim?.context.fabric.fabric);
 
   useLayoutEffect(() => {
@@ -150,24 +156,38 @@ export function ClusterTraffic() {
     const p = new Vector3();
     // Paused-aware clock: traffic stops when playback pauses and scales with speed × stepRate.
     const clk = new ClockIntegrator();
+    // Per-kind travel phase, so each collective rolls at its own link's speed without jumps.
+    const kindT = new Float64Array(KINDS.length);
+    const kindIdx = Object.fromEntries(KINDS.map((k, i) => [k, i])) as Record<LaneKind, number>;
+    let lastT = 0;
     updater.current = (f) => {
       const t = clk.step(f).t;
+      const dt = t - lastT;
+      lastT = t;
+      const r = rates.current;
+      const still = reducedMotion();
+      for (let i = 0; i < KINDS.length; i++) kindT[i] += dt * 0.35 * (r ? r.speed[KINDS[i]!] : 1);
       for (let li = 0; li < lanes.length; li++) {
         const l = lanes[li]!;
-        const act = laneActivity(l, f.phase, lane.zeroStage);
-        const r = BALL_R[l.kind];
+        // DP follows sim.comm.dp (backward overlap + exposed sync, ZeRO-3 in forward too).
+        const act = l.kind === 'dp' ? dpLaneActivity(f.phase, lane.zeroStage, r) : laneActivity(l, f.phase, lane.zeroStage);
+        // Busier collectives put more balls on the pipe (sim.comm wire time ÷ phase length).
+        const shown = act === 0 ? 0 : r ? laneBalls(r.busy[l.kind][f.phase], PER_LANE) : PER_LANE;
+        const br = BALL_R[l.kind];
+        const kt = kindT[kindIdx[l.kind]]!;
         for (let k = 0; k < PER_LANE; k++) {
           const idx = li * PER_LANE + k;
-          if (act === 0) {
+          if (k >= shown) {
             dummy.scale.setScalar(0);
             dummy.position.set(0, -100, 0);
           } else {
-            let u = (k / PER_LANE + t * 0.35 + li * 0.137) % 1;
+            // Reduced motion: balls held evenly spaced along the pipe while the collective runs.
+            let u = still ? (k + 0.5) / shown : (k / shown + kt + li * 0.137) % 1;
             if (act < 0 || (l.both && k % 2)) u = 1 - u;
             lanePoint(l, u, p);
             // Ride on the pipe, and roll on / off at the ends rather than popping.
-            dummy.position.set(p.x, p.y + PIPE_R[l.kind] + r * 0.85, p.z);
-            dummy.scale.setScalar(r * Math.min(1, u / 0.08, (1 - u) / 0.08));
+            dummy.position.set(p.x, p.y + PIPE_R[l.kind] + br * 0.85, p.z);
+            dummy.scale.setScalar(br * Math.min(1, u / 0.08, (1 - u) / 0.08));
           }
           dummy.updateMatrix();
           balls.setMatrixAt(idx, dummy.matrix);

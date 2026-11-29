@@ -103,6 +103,7 @@ export default defineModule({
       notes: [
         'Switch Transformer (arXiv:2101.03961) introduced top-1 routing and capacity factors; DeepSeekMoE splits experts finely and isolates shared experts.',
         'All-to-all volume per token per MoE layer = K·d (dispatch) + K·d (combine), ×2 for backward. With FP8 activations, dispatch is FP8 and combine BF16 (1.5 B average).',
+        'Backward: a token’s gradient reaches only the experts it was routed to and kept by (not dropped past capacity); shared experts take every token’s gradient.',
         'MFU counts 2·(K + S)·3·d·f_e + 2·d·E useful FLOPs; the (C − 1)·K expert slots of padding are hardware FLOPs only.',
         `Grouped-GEMM efficiency ≈ f_e/(f_e + 320)·(1 − 0.06·min(1, log₂E/8)) = ${fmtPct((p.expertDim / (p.expertDim + 320)) * (1 - 0.06 * Math.min(1, Math.log2(Math.max(2, p.numExperts)) / 8)))} of a dense GEMM (permutation + narrow expert tiles).`,
       ],

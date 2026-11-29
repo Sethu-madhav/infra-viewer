@@ -1,4 +1,4 @@
-import { Color, TorusGeometry, Vector3, type Curve, type Mesh, type ShaderMaterial } from 'three';
+import { Color, SphereGeometry, TorusGeometry, Vector3, type Curve, type InstancedMesh, type Mesh, type ShaderMaterial } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { FabricSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { clusterLayout } from '@/core/layout';
@@ -9,7 +9,9 @@ import { plinth, puckGeo, roundedBoxGeo } from '../lib/clay';
 import { commit, instanced, setTRS } from '../lib/instancing';
 import { arcCurve, lineCurve } from '../lib/geo';
 import { beamBundle } from '../lib/beams';
-import { clusterPP, clusterStages, nodeTopFor } from '../lib/hardware';
+import { clusterPP, clusterStages, commDrive, linkPhaseLoad, nodeTopFor, type CommLink, type PhaseLoad } from '../lib/hardware';
+import { reducedMotion } from '@/ui/motion';
+import type { TrainingPhase } from '@/core/types';
 import { num } from '../lib/params';
 
 /** Per-fabric look: cable colour, band boldness and behaviour. */
@@ -59,6 +61,52 @@ export function railCount(nicsPerGpu: number, low = false): number {
 export function spineCount(nodes: number, oversubscription: number, low = false): number {
   const full = Math.max(nodes > 1 ? 2 : 1, Math.min(Math.ceil(nodes / 2), low ? 4 : 8));
   return Math.max(1, Math.round(full / Math.max(1, oversubscription)));
+}
+
+/** Beads per spine queue (high quality) and their radius. */
+const QUEUE_MAX = 6;
+const QUEUE_R = 0.11;
+
+/** Library / first-frame fallback: quiet links in forward / backward, the gradient-sync surge. */
+const FALLBACK_LOAD: PhaseLoad = { forward: 0.3, loss: 0.1, backward: 0.45, sync: 1 };
+
+/** Band boldness multiplier for a link busy `load` (0..1) of the phase: faint when idle, ~2× when saturated. */
+export const loadGain = (load: number) => 0.25 + 1.75 * Math.min(1, Math.max(0, load));
+
+/**
+ * Busy share of a link class per phase from the simulation (sim.comm: exposed DP in sync, overlapped
+ * DP in backward, TP / EP / CP / PP in forward and backward), or the fallback without a full sim.
+ */
+export function fabricLoad(ctx: Pick<VisualBuildContext, 'sim'>, link: CommLink): PhaseLoad {
+  const d = commDrive(ctx.sim);
+  return d ? linkPhaseLoad(d, link) : FALLBACK_LOAD;
+}
+
+/**
+ * Share of offered uplink traffic above what a tapered spine can carry: load × (1 − 1/oversubscription).
+ * Zero on a non-blocking (1:1) tree.
+ */
+export const congestion = (load: number, over: number) => Math.min(1, Math.max(0, load)) * (1 - 1 / Math.max(1, over));
+
+/**
+ * Wire clock of one fabric (drives its bands). InfiniBand is credit-based and lossless: under a
+ * tapered spine senders slow smoothly, never stop. Spectrum-X RoCE (adaptive routing + congestion
+ * control) behaves the same way. RoCE 400 without adaptive routing relies on PFC: congested queues
+ * send PAUSE frames and the band halts, then resumes (stop-and-go).
+ */
+export interface WireState {
+  t: number;
+  paused: boolean;
+}
+export function stepWire(w: WireState, dt: number, load: number, over: number, pfc: boolean, cycleT: number): void {
+  const cg = congestion(load, over);
+  const rate = 1 - 0.75 * cg;
+  if (pfc) {
+    // ECMP collisions pause a 400G RoCE fabric even at 1:1 under heavy collectives; taper adds to it.
+    const pausedFrac = Math.min(0.7, 0.3 * Math.max(0, load) + 0.6 * cg);
+    w.paused = (cycleT % 0.45) / 0.45 < pausedFrac;
+  } else w.paused = false;
+  if (!w.paused) w.t += dt * rate;
 }
 
 function switches(kit: Kit, at: Vector3[], color: string, name: string, w = 1.9): void {
@@ -112,9 +160,15 @@ function standaloneBase(kit: Kit, nodes: Vector3[], floor: number, spineHalf: nu
  * along each; one cable per rail (`nicsPerGpu`), thickness and band speed from the effective
  * bandwidth. NDR = cobalt, XDR = ice-cyan dual-core with twin port strips, RoCE 400 = amber with
  * a stuttering PFC band, RoCE 800 = lime-gold sprayed to every spine.
+ * Behaviour (from sim.comm): band boldness per phase = how busy the link is (cross-node TP / EP /
+ * CP / PP in forward and backward, overlapped DP in backward, exposed DP in sync), so a job whose
+ * traffic all stays on NVLink leaves the cables faint. A tapered spine (oversubscription > 1)
+ * piles coral packet beads on each spine switch while the uplinks are over capacity; InfiniBand
+ * (credit-based) and Spectrum-X slow smoothly, RoCE 400 halts and restarts under PFC pauses.
  * TPU ICI: a teal torus at the chip's real ICI axis bandwidth (grid links and wrap-around arcs,
- * plus a loop over each node for the third axis on 3D-torus chips only). Past one pod, the torus
- * stays inside each pod slice and thinner, slower DCN bridges join the pods through gateways.
+ * plus a loop over each node for the third axis on 3D-torus chips only), busy with the in-pod
+ * (scale-up) traffic. Past one pod, the torus stays inside each pod slice and thinner, slower DCN
+ * bridges join the pods through gateways, busy with the cross-pod (scale-out) traffic.
  * Standalone (`ctx.standalone`, the module library: no node grid underneath) the fabric stands on a
  * thin bone plinth sized to its footprint, with a small socket under every ICI node and a post under
  * any node a pipeline stage lifts above the lowest one. Inside the cluster view nothing changes.
@@ -145,6 +199,8 @@ export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContex
   let intensity = look.intensity * Math.min(1.25, Math.max(0.7, 0.85 + (0.15 * effBw) / specBw));
   /** Half-width of the spine-switch row (for the standalone plinth). */
   let spineHalf = 0;
+  /** Spine queue beads (oversubscribed spine-leaf only). */
+  let queue: { mesh: InstancedMesh; per: number } | null = null;
   if (!isIci) {
     const S = spineCount(nodes.length, over, kit.low);
     const width = Math.max((L.cols - 1) * L.spacing * 0.8, (S - 1) * 2.4);
@@ -160,6 +216,16 @@ export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContex
     for (const p of spines) for (const dz of strips) setTRS(ports, pi++, p.x, p.y - 0.34, p.z + dz);
     commit(ports);
     kit.root.add(ports);
+    if (over > 1) {
+      // Tapered spine: packets queue on top of each spine switch while the uplinks are oversubscribed.
+      const per = kit.low ? 3 : QUEUE_MAX;
+      const qm = instanced(kit, kit.bag.add(new SphereGeometry(1, kit.seg(12, 8), kit.seg(8, 6))), clayMat(kit, theme.accent.coral, { roughness: 0.6 }), S * per, 'spine-queue');
+      let qi = 0;
+      for (const p of spines) for (let k = 0; k < per; k++) setTRS(qm, qi++, p.x - 0.7 + (1.4 * k) / Math.max(1, per - 1), p.y + 0.3 + QUEUE_R, p.z, 0, 0, 0, 0);
+      commit(qm);
+      kit.root.add(qm);
+      queue = { mesh: qm, per };
+    }
     const leaf = instanced(kit, kit.bag.add(new RoundedBoxGeometry(1.1, 0.26, 0.7, 1, 0.1)), clayMat(kit, look.color, { roughness: 0.75 }), nodes.length, 'leaf-switches');
     nodes.forEach((p, i) => setTRS(leaf, i, p.x, p.y, p.z));
     commit(leaf);
@@ -246,24 +312,61 @@ export function buildFabric(params: Params, theme: Theme, ctx: VisualBuildContex
     }
   }
   if (ctx.standalone && nodes.length) standaloneBase(kit, nodes, top + Math.min(...stages.nodeLift), spineHalf, isIci);
-  const beams: { mat: ShaderMaterial; base: number }[] = [];
-  const addBeams = (list: Curve<Vector3>[], name: string, r: number, color: string, sp: number, base: number, jitter: boolean, dash: number) => {
+  // Link loads per phase from sim.comm: cables carry the scale-out fabric (spine-leaf) or the
+  // in-pod ICI torus (TPU), DCN bridges the scale-out traffic between pods.
+  const cableLoad = fabricLoad(ctx, isIci ? 'scale-up' : 'scale-out');
+  const dcnLoad = fabricLoad(ctx, 'scale-out');
+  const pfc = spec.kind === 'ethernet' && !look.spray;
+  const beams: { mat: ShaderMaterial; base: number; load: PhaseLoad; level: number; wire: WireState; dcn: boolean }[] = [];
+  const addBeams = (list: Curve<Vector3>[], name: string, r: number, color: string, sp: number, base: number, jitter: boolean, dash: number, load: PhaseLoad, isDcn: boolean) => {
     if (!list.length) return;
     const mesh: Mesh = beamBundle(kit, list, { radius: r, tubular: isIci ? 24 : 32, radial: 6 }, { color, intensity: base, base: 0.3, dash, speed: sp, jitter, phaseMix: 0.2 });
     mesh.name = name;
     kit.root.add(mesh);
     const mat = mesh.material as ShaderMaterial;
-    beams.push({ mat, base: mat.uniforms.uIntensity.value as number });
+    const wire: WireState = { t: 0, paused: false };
+    // Own clock per bundle: the wire clock below (credit throttling, PFC pauses, reduced motion).
+    mat.uniforms.uTime = { value: 0 };
+    beams.push({ mat, base: mat.uniforms.uIntensity.value as number, load, level: load.forward, wire, dcn: isDcn });
   };
-  addBeams(curves, 'fabric-cables', radius, look.color, speed, intensity, look.jitter, isIci ? 2 : 4);
-  addBeams(dcn, 'dcn-bridges', cableR(specBw) * 0.7, theme.accent.cobalt, bandSpeed(specBw), 0.85, false, 3);
+  addBeams(curves, 'fabric-cables', radius, look.color, speed, intensity, look.jitter, isIci ? 2 : 4, cableLoad, false);
+  addBeams(dcn, 'dcn-bridges', cableR(specBw) * 0.7, theme.accent.cobalt, bandSpeed(specBw), 0.85, false, 3, dcnLoad, true);
+  let queueLevel = 0;
+  let lastT = 0;
   return finishKit(kit, {
     radius: Math.max(4, Math.hypot(L.cols, L.rows) * L.spacing * 0.5 + 3, spineY),
     halo: false,
     update(a) {
-      // Gradient sync is the fabric's busy phase: the painted bands get bolder.
-      const boost = a.phase === 'sync' ? 1.8 + 0.35 * Math.sin(a.t * 9) : 1;
-      for (const b of beams) b.mat.uniforms.uIntensity.value = b.base * boost * (0.6 + 0.4 * a.activity);
+      const still = reducedMotion();
+      const dt = Math.max(0, a.t - lastT);
+      lastT = a.t;
+      const k = Math.min(1, Math.max(0, a.dt) * 6);
+      const phase: TrainingPhase = a.phase;
+      for (const b of beams) {
+        // Band boldness follows how busy the link is in this phase (exposed DP in sync, overlapped
+        // DP in backward, cross-node TP / EP / PP in forward and backward).
+        const target = b.load[phase];
+        b.level += (target - b.level) * k;
+        const shimmer = phase === 'sync' && !still ? 0.3 * Math.sin(a.t * 9) * b.level : 0;
+        b.mat.uniforms.uIntensity.value = b.base * (loadGain(b.level) + shimmer) * (0.6 + 0.4 * a.activity);
+        if (!still) stepWire(b.wire, dt, b.level, b.dcn || isIci ? 1 : over, pfc && !b.dcn, a.t);
+        (b.mat.uniforms.uTime as { value: number }).value = b.wire.t;
+      }
+      if (queue) {
+        // Queue depth ∝ traffic above the tapered uplinks; fills fast, drains as the phase quietens.
+        const target = Math.min(1, 1.6 * congestion(cableLoad[phase], over));
+        queueLevel = still ? Math.min(1, 1.6 * congestion(cableLoad.sync, over)) : queueLevel + (target - queueLevel) * Math.min(1, Math.max(0, a.dt) * (target > queueLevel ? 5 : 2));
+        const { mesh, per } = queue;
+        const arr = mesh.instanceMatrix.array as Float32Array;
+        const shown = queueLevel * per;
+        for (let i = 0; i < mesh.count; i++) {
+          const s = QUEUE_R * Math.min(1, Math.max(0, shown - (i % per)));
+          arr[i * 16] = s;
+          arr[i * 16 + 5] = s;
+          arr[i * 16 + 10] = s;
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+      }
     },
   });
 }

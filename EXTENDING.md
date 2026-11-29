@@ -62,7 +62,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildDyt(params, theme, ctx); // rose donuts at every normSites() collar, squashing along tanh(α·…)
 }
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return buildNormMicro(params, theme, ctx, 'dyt'); // raw channels → ±1 tanh plates → γ·tanh(α·x) + β
+  return buildNormMicro(params, theme, ctx, 'dyt'); // breathing raw channels → tanh(α·x) saturating at ±1 plates → γ·… + β
 }
 ```
 

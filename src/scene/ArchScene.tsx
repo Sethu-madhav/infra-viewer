@@ -13,6 +13,7 @@ import { slotDepsKey, VIEW_ORIGIN } from './views';
 import { StackTower } from './StackTower';
 import { LayerExtras } from './LayerExtras';
 import { ClusterTraffic } from './ClusterTraffic';
+import { clusterSimKey } from '@/visuals/lib/hardware';
 import { HoverTooltip } from './SceneLabels';
 
 const IDLE: SlotBottleneck = { kind: 'idle', score: 0 };
@@ -96,9 +97,11 @@ export function ArchScene({ quality }: Props) {
   runtime.sim.current = sim;
   runtime.config.current = config;
 
+  // The cluster bakes HBM fill, busy share, power and link loads at build time: rebuild when their quantised digest moves.
+  const simKey = clusterSimKey(sim);
   const clusterKey = useMemo(
-    () => JSON.stringify([config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId]),
-    [config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId],
+    () => JSON.stringify([config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId, simKey]),
+    [config.slots.hardware, config.slots.fabric, config.slots.parallelism, config.slots.ffn?.moduleId, simKey],
   );
 
   let content: React.ReactNode = null;

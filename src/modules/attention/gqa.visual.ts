@@ -8,7 +8,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildGqa(params, theme, ctx);
 }
 
-/** Micro: query heads → shared KV groups on a pegboard, the active group sweeping with the phase flow, W_O rail on top. */
+/** Micro: query heads → shared KV groups on a pegboard (active group sweeping), W_O rail, causal read of two groups × two heads. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildHeadMapping(theme, ctx, num(params, 'numKvHeads', 8, 1, 1024), kvAccent(theme, 'gqa'));
 }

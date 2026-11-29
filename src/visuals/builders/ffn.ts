@@ -5,7 +5,8 @@ import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { clayMat } from '../lib/materials';
 import { FnCurve } from '../lib/geo';
 import { bool, clamp, clamp01, num, str } from '../lib/params';
-import { pickK } from '../lib/rng';
+import { hash01, pickK } from '../lib/rng';
+import { reducedMotion } from '@/ui/motion';
 import { CLAY } from '../theme';
 import {
   CLAY_IDLE,
@@ -244,13 +245,22 @@ function bezier(out: Vector3, a: Vector3, c: Vector3, b: Vector3, t: number): Ve
 /**
  * MoE: a terraced bone tray of experts as beans (bean size ∝ √expert width). Routed experts are idle
  * bone beans; the top-k picked for the current micro-batch lift, stretch and turn gold, re-picked
- * each forward third. In each third, K cream dispatch beads arc from the navy router to the picked
- * experts, then from those experts into the gold combine puck (reversed on backward). Each bean
- * stands for E / beans experts when E is larger than the tray (64 beans, 32 at low quality), and
- * top-k scales with it. With expert parallelism or node-limited routing the tray splits into islands
- * (ranks / nodes) and a token only reaches `nodeLimit` of them. Shared experts are coral beans in one
- * or two rows on the front ledge that pulse on every forward; a small coral stack front-left counts
- * the leading dense layers.
+ * each forward third. The router is skewed (expert popularity ∝ 1 / rank^0.6, a weighted top-k
+ * without replacement) as a router is before load balancing. In each third, K cream dispatch beads
+ * arc from the navy router to the picked experts, then from those experts into the gold combine
+ * puck (reversed on backward). Backward and sync light only the experts this step's tokens picked,
+ * in the phase colour: unpicked experts take no gradient. Each bean stands for E / beans experts
+ * when E is larger than the tray (64 beans, 32 at low quality), and top-k scales with it.
+ * With expert parallelism the tray splits into EP islands (ranks): each token starts from a home
+ * rank (a navy chip on the ledge in front of its island), and the beads that leave for another
+ * island turn cobalt, the all-to-all dispatch and combine across ranks. With node-limited routing
+ * the islands are nodes and a token's picks stay inside `nodeLimit` of them (DeepSeek-V3).
+ * At high quality a thin load meter stands in front of every bean: picks per micro-batch accumulated
+ * over the recent steps (an EMA), relative to the balanced share K / E, with a navy tick at the
+ * capacity factor; meters past the tick turn coral (that expert would drop tokens).
+ * Shared experts are coral beans in one or two rows on the front ledge that pulse on every forward
+ * and backward (they see, and take the gradient of, every token); a small coral stack front-left
+ * counts the leading dense layers.
  */
 export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'moe');
@@ -263,6 +273,7 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
   const denseLayers = Math.max(0, Math.round(num(params, 'denseLayers', 1, 0, 64)));
   const nodeLimit = Math.max(0, Math.round(num(params, 'nodeLimit', 0, 0, 64)));
   const ep = Math.max(1, Math.round(ctx.sim?.context.parallel?.ep ?? num(ctx.config.slots.parallelism?.params, 'ep', 1, 1, 4096)));
+  const capFactor = num(params, 'capacityFactor', 1.25, 0.1, 8);
 
   const PW = 5.8, PD = 3.8;
   kit.root.add(plinth(kit, PW, 0.5, PD, FLOOR_Y, CLAY.bone, 0.2, 'moe-plinth'));
@@ -303,6 +314,7 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
   }
   commit(pods);
   kit.root.add(pods);
+  const islandX = new Float32Array(G);
   if (G > 1) {
     // A darker bone tile under each island strip on every terrace.
     const tiles = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.1), clayMat(kit, CLAY.bone, { roughness: 0.85 }), G * rows, 'expert-islands');
@@ -310,6 +322,7 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
     for (let g = 0; g < G; g++) {
       const c0 = Math.ceil(g * per - 1e-9), c1 = Math.ceil((g + 1) * per - 1e-9) - 1;
       const x0 = (c0 - (cols - 1) / 2) * pitch + (g - (G - 1) / 2) * GAP, x1 = (c1 - (cols - 1) / 2) * pitch + (g - (G - 1) / 2) * GAP;
+      islandX[g] = (x0 + x1) / 2;
       for (let r = 0; r < rows; r++)
         setTRS(tiles, g * rows + r, (x0 + x1) / 2, y0 + terraceH(r) + 0.012, zFront - (r + 0.5) * rowD, 0, 0, 0, Math.max(pitch * 0.8, x1 - x0 + pitch * 0.9), 0.03, rowD * 0.86);
     }
@@ -348,21 +361,35 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
     kit.root.add(badge);
   }
 
-  // Dispatch beads: one per routed slot.
-  const beads = instanced(kit, ballGeo(kit, 0.075), clayMat(kit, CLAY.cream, { roughness: 0.55 }), K, 'dispatch-beads');
+  // Dispatch beads: one per routed slot (cream inside the token's rank, cobalt across ranks).
+  const beads = instanced(kit, ballGeo(kit, 0.075), instanceClay(kit, { roughness: 0.55 }), K, 'dispatch-beads');
   kit.root.add(beads);
   const R0 = new Vector3(router.position.x, y0 + 0.3, ZL), C0 = new Vector3(combine.position.x, y0 + 0.3, ZL);
+  const H0 = new Vector3(0, y0 + 0.3, 0.6);
   const ctl = new Vector3(), pod = new Vector3(), p = new Vector3();
+  // EP: the token's home rank, a navy chip on the ledge in front of its island.
+  const epIslands = ep > 1 && G > 1;
+  const home = epIslands ? clayMesh(kit, roundedBoxGeo(kit, 0.36, 0.06, 0.2, 0.03), CLAY.navy, { roughness: 0.7 }, 'token-home') : null;
+  if (home) kit.root.add(home);
 
   const idle = new Color(CLAY_IDLE), on = new Color(theme.accent.gold), tmp = new Color();
+  const cream = new Color(CLAY.cream), cross = new Color(theme.accent.cobalt);
   const target = new Float32Array(E);
   const level = new Float32Array(E);
-  const scratch = new Int32Array(E);
+  /** Experts any token picked this step: the only ones backward reaches. */
+  const seen = new Uint8Array(E);
   const picked = new Int32Array(Math.max(K, E));
   const gScratch = new Int32Array(G), gPicked = new Int32Array(G);
   const allowed = new Uint8Array(G);
-  const cand = new Int32Array(E);
+  // Skewed popularity: the expert of rank r has weight 1 / (r + 1)^0.6; ranks are a fixed shuffle.
+  const logW = new Float32Array(E), key = new Float32Array(E);
+  {
+    const rs = new Int32Array(E), rank = new Int32Array(E);
+    pickK(E, E, 0x51f, rs, rank);
+    for (let r = 0; r < E; r++) logW[rank[r]] = -0.6 * Math.log(r + 1);
+  }
   let nPicked = 0;
+  let homeIsland = 0;
   let tick = -1;
   const L = nodeLimit > 0 ? Math.min(nodeLimit, G) : G;
   const repick = (seed: number) => {
@@ -372,25 +399,75 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
       const ng = pickK(G, L, seed ^ 0x9e37, gScratch, gPicked);
       for (let i = 0; i < ng; i++) allowed[gPicked[i]] = 1;
     }
+    // Weighted top-k without replacement (Gumbel race) over the experts on allowed islands.
     let nc = 0;
-    for (let e = 0; e < E; e++) if (allowed[island[e]]) cand[nc++] = e;
-    nPicked = pickK(nc, K, seed, scratch, picked);
-    for (let i = 0; i < nPicked; i++) {
-      picked[i] = cand[picked[i]];
-      target[picked[i]] = 1;
+    for (let e = 0; e < E; e++) {
+      if (allowed[island[e]]) {
+        nc++;
+        key[e] = logW[e] - Math.log(-Math.log(clamp(hash01(seed, e), 1e-6, 0.999999)));
+      } else key[e] = -Infinity;
     }
+    nPicked = Math.min(K, nc);
+    for (let i = 0; i < nPicked; i++) {
+      let best = -1;
+      for (let e = 0; e < E; e++) if (key[e] > -Infinity && (best < 0 || key[e] > key[best])) best = e;
+      picked[i] = best;
+      target[best] = 1;
+      key[best] = -Infinity;
+    }
+    homeIsland = epIslands ? Math.min(G - 1, Math.floor(hash01(seed, 0x51) * G)) : 0;
+    for (let i = 0; i < K; i++) setColor(beads, i, epIslands && i < nPicked && island[picked[i]] !== homeIsland ? cross : cream);
+    commit(beads, true);
   };
-  const paint = () => {
+
+  // Load meters (high quality): EMA of picks per micro-batch over the recent steps, ÷ the balanced K / E.
+  const MU = 0.13, MAXR = 3, EMA = 1 / 16;
+  const meters = kit.low ? null : instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.3), instanceClay(kit, { roughness: 0.72 }), E, 'expert-load-meters');
+  const ticks = kit.low ? null : instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.3), clayMat(kit, CLAY.navy, { roughness: 0.7 }), E, 'capacity-ticks');
+  const load = new Float32Array(E);
+  const loadC = new Color(theme.accent.teal), overC = new Color(theme.accent.coral);
+  // Each meter stands just in front of its bean, on the same terrace.
+  const mz = (i: number) => pz[i] + br + 0.06;
+  const accumulate = () => {
+    for (let e = 0; e < E; e++) load[e] *= 1 - EMA;
+    for (let i = 0; i < nPicked; i++) load[picked[i]] += EMA;
+  };
+  const paintMeters = () => {
+    if (!meters) return;
+    const fair = K / E;
+    for (let e = 0; e < E; e++) {
+      const ratio = load[e] / fair;
+      const h = Math.max(0.02, Math.min(ratio, MAXR) * MU);
+      setTRS(meters, e, px[e], py[e] + h / 2, mz(e), 0, 0, 0, 0.05, h, 0.05);
+      setColor(meters, e, ratio > capFactor ? overC : loadC);
+    }
+    commit(meters, true);
+  };
+  if (meters && ticks) {
+    for (let e = 0; e < E; e++) setTRS(ticks, e, px[e], py[e] + Math.min(capFactor, MAXR) * MU, mz(e), 0, 0, 0, 0.11, 0.025, 0.08);
+    commit(ticks);
+    kit.root.add(meters, ticks);
+    // Warm the meters up on earlier micro-batches so they open on a settled load, not on one pick.
+    for (let i = 0; i < 48; i++) {
+      repick(0x7f4a7c15 ^ (i * 2654435761));
+      accumulate();
+    }
+  }
+  const paint = (onC: Color) => {
     for (let i = 0; i < E; i++) {
       const l = level[i];
       setTRS(pods, i, px[i], py[i] + l * 0.3, pz[i], 0, 0, 0, 1, 1 + l * 0.45, 1);
-      setColor(pods, i, tmp.copy(idle).lerp(on, l));
+      setColor(pods, i, tmp.copy(idle).lerp(onC, l));
     }
     commit(pods, true);
   };
   repick(1);
+  accumulate();
+  paintMeters();
+  for (let i = 0; i < nPicked; i++) seen[picked[i]] = 1;
   level.set(target);
-  paint();
+  paint(on);
+  if (home) home.position.set(islandX[homeIsland], y0 + 0.03, H0.z);
   return finishKit(kit, {
     radius: 3.2,
     halo: { radius: 3.4, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
@@ -398,13 +475,26 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
       const fwd = a.phase === 'forward', bwd = a.phase === 'backward';
       const sub = fwd ? Math.min(2, Math.floor(a.phaseT * 3)) : -1;
       const nt = a.stepIndex * 4 + (sub < 0 ? 3 : sub);
+      const rm = reducedMotion();
+      if (a.stepChanged) seen.fill(0);
       if ((fwd && nt !== tick) || a.stepChanged) {
         tick = nt;
-        if (fwd || tick < 0) repick(nt * 2654435761);
+        if (fwd || tick < 0) {
+          repick(nt * 2654435761);
+          // Reduced motion holds the warmed-up meters still.
+          if (!rm) {
+            accumulate();
+            paintMeters();
+          }
+        }
       }
-      const k = Math.min(1, a.dt * 6);
-      for (let i = 0; i < E; i++) level[i] += (target[i] - level[i]) * k;
-      paint();
+      for (let i = 0; i < nPicked; i++) seen[picked[i]] = 1;
+      // Backward and sync reach only the experts this step's tokens were routed to.
+      const grad = bwd || a.phase === 'sync';
+      const k = rm ? 1 : Math.min(1, a.dt * 6);
+      for (let i = 0; i < E; i++) level[i] += ((grad ? seen[i] : target[i]) - level[i]) * k;
+      paint(grad ? a.phaseColor : on);
+      if (home) home.position.set(islandX[homeIsland], y0 + 0.03, H0.z);
       // Beads: within each third of forward, router → experts in the first half, experts → combine in
       // the second; backward runs the same path in reverse (combine → experts → router).
       const u = fwd || bwd ? (a.phaseT * 3) % 1 : 0;
@@ -419,20 +509,24 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
         const e = picked[i];
         pod.set(px[e], py[e] + bh * 1.45 + 0.35, pz[e]);
         const t = clamp01(hu * 1.2 - (i / Math.max(1, K)) * 0.2);
-        // Forward: R0 → pod, then pod → C0. Backward: C0 → pod, then pod → R0.
-        const from = fwd ? (first ? R0 : pod) : first ? C0 : pod;
-        const to = fwd ? (first ? pod : C0) : first ? pod : R0;
+        // Forward: R0 → pod, then pod → C0. Backward: C0 → pod, then pod → R0. With EP both legs
+        // start and end at the token's home rank (dispatch all-to-all out, combine all-to-all back).
+        if (epIslands) H0.x = islandX[homeIsland];
+        const src = epIslands ? H0 : R0, dst = epIslands ? H0 : C0;
+        const from = fwd ? (first ? src : pod) : first ? dst : pod;
+        const to = fwd ? (first ? pod : dst) : first ? pod : src;
         ctl.copy(from).add(to).multiplyScalar(0.5);
         ctl.y += 0.8 + from.distanceTo(to) * 0.25;
         bezier(p, from, ctl, to, t);
         setTRS(beads, i, p.x, p.y, p.z);
       }
       commit(beads);
-      // The combine puck swells as the beads land in it; shared experts pulse on every forward.
+      // The combine puck swells as the beads land in it.
       const land = fwd && !first ? gaussBump(1 - hu, 20) : 0;
       combine.scale.set(1 + 0.12 * land, 1 + 0.3 * land, 1 + 0.12 * land);
       if (shared) {
-        const pulse = fwd ? Math.sin(Math.PI * ((a.phaseT * 3) % 1)) * (0.3 + 0.7 * a.activity) : 0;
+        // Shared experts process every token forward and take every token's gradient backward.
+        const pulse = (fwd || bwd) && !rm ? Math.sin(Math.PI * ((a.phaseT * 3) % 1)) * (0.3 + 0.7 * a.activity) : 0;
         for (let s = 0; s < S; s++) setTRS(shared, s, sx[s], y0, sz[s], 0, 0, 0, 1 + 0.06 * pulse, 1 + 0.22 * pulse, 1 + 0.06 * pulse);
         commit(shared);
       }

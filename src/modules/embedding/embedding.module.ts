@@ -59,6 +59,7 @@ export default defineModule({
       notes: [
         'Logits are upcast to FP32 for the loss — V·4 bytes per token on the last pipeline stage (vocab-parallel over TP).',
         p.tied ? 'Tied: one V×d table serves both ends (common for small models).' : 'Untied: separate input table and output head (Llama 3, DeepSeek-V3).',
+        'Backward is sparse on the input table (only looked-up rows) and dense on the head (every row).',
       ],
       stats: [
         { label: 'Embedding params', value: fmtCount(r.params.embedding) },

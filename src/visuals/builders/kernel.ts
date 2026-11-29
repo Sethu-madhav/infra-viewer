@@ -25,7 +25,7 @@ function boardSide(seqLen: number, tileSize: number, micro: boolean, low: boolea
   return clamp(raw, micro ? 6 : 4, low ? 8 : micro ? 14 : 10);
 }
 
-interface Cursor {
+export interface Cursor {
   row: number;
   col: number;
   /** 0..1 progress through the current tile. */
@@ -53,6 +53,63 @@ function cursorAt(n: number, progress: number, out: Cursor): Cursor {
   out.row = row;
   out.col = idx;
   return out;
+}
+
+/**
+ * FlashAttention-2 backward walk: progress → (row, col), column-major over the causal tiles (outer
+ * loop over K/V blocks j, inner over the query blocks i ≥ j that see them).
+ */
+export function cursorAtCol(n: number, progress: number, out: Cursor): Cursor {
+  const total = (n * (n + 1)) / 2;
+  const cycle = Math.floor(progress);
+  const f = fract(progress) * total;
+  let idx = Math.min(total - 1, Math.floor(f));
+  out.idx = idx;
+  out.u = f - idx;
+  out.cycle = cycle;
+  let col = 0;
+  while (idx >= n - col) {
+    idx -= n - col;
+    col++;
+  }
+  out.col = col;
+  out.row = col + idx;
+  return out;
+}
+
+/** Deterministic 0..1 hash of a tile (stand-in data for the online-softmax gauges). */
+const tileHash = (r: number, c: number, k: number) => fract(Math.sin(r * 12.9898 + c * 78.233 + k * 37.719) * 43758.5453);
+
+export interface SoftmaxState {
+  m: number;
+  l: number;
+  o: number;
+}
+
+/**
+ * Online softmax over the key blocks of query block `row` (FlashAttention, Dao et al. 2022 §3.1):
+ * m_c = max(m_{c−1}, m̃_c), ℓ_c = e^{m_{c−1}−m_c}·ℓ_{c−1} + e^{m̃_c−m_c}·ℓ̃_c and the same rescale
+ * for O. Each tile's row-max m̃, mass ℓ̃ and value v are hashed from (row, col). Writes the state
+ * after block `col` into `out` and returns whether block `col` raised the running max (a rescale).
+ */
+export function onlineSoftmax(row: number, col: number, out: SoftmaxState): boolean {
+  let m = -Infinity, l = 0, o = 0, rescaled = false;
+  for (let c = 0; c <= col; c++) {
+    const mt = 0.3 + 2.7 * Math.pow(tileHash(row, c, 0), 1.6);
+    const lt = 0.6 + tileHash(row, c, 1);
+    const v = 0.3 + 0.7 * tileHash(row, c, 2);
+    const mNew = Math.max(m, mt);
+    const alpha = Number.isFinite(m) ? Math.exp(m - mNew) : 0;
+    const beta = Math.exp(mt - mNew);
+    rescaled = c > 0 && mt > m;
+    l = alpha * l + beta * lt;
+    o = alpha * o + beta * lt * v;
+    m = mNew;
+  }
+  out.m = m;
+  out.l = l;
+  out.o = o;
+  return rescaled;
 }
 
 interface TileBoard {
@@ -204,7 +261,13 @@ export function flashInputs(params: Params, ctx: VisualBuildContext): { gen: Gen
  * FP8 halves the tile lift and the K/V packets (twice as many), with gold trim on the SRAM chip.
  * A generation the device cannot run is shown dimmed. Micro: a bigger board between a navy HBM
  * tower and the SRAM chip; K/V ride the load pipes one step per tile, the output tile rides the
- * store pipe only when a query row completes, and three gauges (m, ℓ, O) ratchet along the row.
+ * store pipe only when a query row completes, and three gauges show the online softmax of the
+ * current query row (running max m, running sum ℓ, unnormalised output O): when a tile brings a new
+ * row maximum the gauges flash and ℓ and O first shrink by e^{m_old − m_new}, then take the tile's
+ * contribution. Backward (FA2 order): the walk turns column-major (one K/V block at a time, every
+ * query block below it) and each tile is recomputed from Q and K with the saved per-row statistics,
+ * since no score matrix was stored: the gauges hold the row's final m and ℓ (all that forward kept)
+ * and the store pipe writes dK, dV once per finished column.
  */
 export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext, micro = false): VisualHandle {
   const kit = createKit(theme, ctx, micro ? 'flash-micro' : 'flash-attention');
@@ -248,7 +311,7 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
     kit.root.add(prefetch);
   }
 
-  let traffic: ((cur: Cursor) => void) | null = null;
+  let traffic: ((cur: Cursor, bwd: boolean) => void) | null = null;
   let gauges: InstancedMesh | null = null;
   const G_BASE = -0.9, G_MAX = 1.9, G_X = [3.85, 4.2, 4.55];
   if (micro) {
@@ -265,11 +328,16 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
     const perLoad = fp8 ? 6 : 3;
     const ride = riders(kit, [...load, store], [perLoad, perLoad, 3], [new Color(CREAM), new Color(CREAM), new Color(theme.accent.coral)], [kvR, kvR, 0.13], 'hbm-sram-balls');
     const total = (n * (n + 1)) / 2;
-    traffic = (cur) => {
+    traffic = (cur, bwd) => {
       const tileClock = cur.cycle * total + cur.idx + stepEase(cur.u, 0.5);
-      // The output tile only leaves once its query row has seen every key block.
-      const storeClock = cur.cycle * n + cur.row + (cur.col === cur.row ? stepEase(cur.u, 0.5) : 0);
-      ride((c) => (c < 2 ? tileClock * (fp8 ? 2 : 1) : storeClock));
+      // Forward: the output tile only leaves once its query row has seen every key block.
+      // Backward (progress runs down): dK, dV leave once their column's last tile (row = col) is done.
+      // Both clocks are negated in backward so loads still flow HBM → SRAM and stores SRAM → HBM.
+      const storeClock = bwd
+        ? -(cur.cycle * n + cur.col + (cur.row === cur.col ? stepEase(cur.u, 0.5) : 1))
+        : cur.cycle * n + cur.row + (cur.col === cur.row ? stepEase(cur.u, 0.5) : 0);
+      const loadClock = (bwd ? -tileClock : tileClock) * (fp8 ? 2 : 1);
+      ride((c) => (c < 2 ? loadClock : storeClock));
     };
     gauges = instanced(kit, roundBoxGeo(kit, 1, 1, 1, 0.2), instanceClay(kit, { roughness: 0.65 }), 3, 'softmax-gauges');
     [theme.accent.gold, theme.accent.teal, theme.accent.cyan].forEach((c, i) => setColor(gauges!, i, dim(c)));
@@ -284,31 +352,46 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
   const total = b.cells.length;
   const lift = fp8 ? 0.5 : 1;
   const depth = new Float32Array(total).fill(0.1);
+  // Walk position of every tile in the forward (row-major) and backward (column-major) orders.
+  const rowIdx = new Int32Array(total), colIdx = new Int32Array(total);
+  for (let k = 0; k < total; k++) {
+    const [r, c] = b.cells[k];
+    rowIdx[k] = (r * (r + 1)) / 2 + c;
+    colIdx[k] = c * n - (c * (c - 1)) / 2 + (r - c);
+  }
+  const sPrev: SoftmaxState = { m: 0, l: 0, o: 0 }, sNow: SoftmaxState = { m: 0, l: 0, o: 0 }, sEnd: SoftmaxState = { m: 0, l: 0, o: 0 };
+  const gaugeBase = [theme.accent.gold, theme.accent.teal, theme.accent.cyan].map((c) => dim(c));
+  const flashTint = new Color(CREAM), rescaleTint = new Color(theme.accent.coral);
   const ice = new Color(theme.accent.ice), hot = cyan, seen = new Color(theme.accent.ice).lerp(hot, 0.45), paint = new Color(), tmp = new Color();
   const cur: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const nxt: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const pv = new Vector3();
   const update = (a: Anim) => {
     const prog = a.flow * 0.25 * rate;
-    cursorAt(n, prog, cur);
+    const bwd = a.phase === 'backward';
+    if (bwd) cursorAtCol(n, prog, cur);
+    else cursorAt(n, prog, cur);
     const { row, col } = cur;
-    // FA4 keeps two query tiles in flight (ping-pong softmax warpgroups).
-    const row2 = gen === 'fa4' && row + 1 < n ? row + 1 : -1;
+    // FA4 keeps two query tiles in flight (ping-pong softmax warpgroups) in the forward pass.
+    const row2 = !bwd && gen === 'fa4' && row + 1 < n ? row + 1 : -1;
     phasePaint(paint, a);
     const ease = a.dt > 0 ? Math.min(1, a.dt * 10) : 1;
     for (let k = 0; k < total; k++) {
       const [r, c] = b.cells[k];
       const active = c === col && (r === row || r === row2);
-      const visited = r < row || (r === row && c < col) || (r === row2 && c < col);
+      // Already walked this pass: earlier in row-major order forward, later in column-major order
+      // backward (the backward progress runs down).
+      const visited = bwd ? colIdx[k] > cur.idx : rowIdx[k] < cur.idx || (r === row2 && c < col);
       const target = 0.1 + (active ? 0.45 : visited ? 0.1 : 0) * lift;
       depth[k] += (target - depth[k]) * ease;
       b.place(k, depth[k]);
       if (active) setColor(b.tiles, k, tmp.copy(hot).lerp(paint, 0.25 * a.activity));
-      else setColor(b.tiles, k, r === row ? tmp.copy(visited ? seen : ice).lerp(hot, 0.2) : visited ? seen : ice);
+      else setColor(b.tiles, k, (bwd ? c === col : r === row) ? tmp.copy(visited ? seen : ice).lerp(hot, 0.2) : visited ? seen : ice);
     }
     commit(b.tiles, true);
     if (prefetch) {
-      cursorAt(n, prog + 1 / ((n * (n + 1)) / 2), nxt);
+      if (bwd) cursorAtCol(n, prog - 1 / ((n * (n + 1)) / 2), nxt);
+      else cursorAt(n, prog + 1 / ((n * (n + 1)) / 2), nxt);
       b.centre(nxt.row, nxt.col, pv);
       const d = 0.32 * lift;
       prefetch.position.set(pv.x, pv.y, pv.z + d / 2 + 0.02);
@@ -318,17 +401,39 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
     const hotBank = gen === 'fa2' ? col % 4 : (cur.idx % 2) * 2 + (col % 2);
     for (let i = 0; i < 4; i++) sram.place(i, i === hotBank ? 0.12 : 0);
     commit(sram.cubes);
-    if (traffic) traffic(cur);
+    if (traffic) traffic(cur, bwd);
     if (gauges) {
-      // Online softmax state for the current query row: m ratchets per tile, ℓ and O accumulate.
-      const done = (col + stepEase(cur.u, 0.5)) / (row + 1);
-      const hm = G_MAX * (0.3 + 0.7 * Math.sqrt((col + 1) / (row + 1)));
-      const hl = G_MAX * (0.12 + 0.88 * done);
-      const ho = G_MAX * (0.08 + 0.92 * Math.pow(done, 0.8));
-      [hm, hl, ho].forEach((h, i) => setTRS(gauges!, i, G_X[i], G_BASE + h / 2, cz, 0, 0, 0, 0.2, h, 0.2));
-      commit(gauges);
+      // ℓ and O are shown against the row's final values; m on a fixed 0..3 score scale.
+      onlineSoftmax(row, row, sEnd);
+      let m = sEnd.m, l = sEnd.l, o = sEnd.o, flash = 0;
+      if (!bwd) {
+        // Forward: the tile's first half rescales the running state to the new max, the second adds it.
+        const rescaled = onlineSoftmax(row, col, sNow);
+        if (col > 0) onlineSoftmax(row, col - 1, sPrev);
+        else {
+          sPrev.m = sNow.m;
+          sPrev.l = 0;
+          sPrev.o = 0;
+        }
+        const e = stepEase(cur.u, 0.5);
+        const k1 = Math.min(1, e * 2), k2 = Math.max(0, e * 2 - 1);
+        const alpha = Math.exp(sPrev.m - sNow.m);
+        m = sPrev.m + (sNow.m - sPrev.m) * k1;
+        const sc = 1 + (alpha - 1) * k1;
+        l = sPrev.l * sc + (sNow.l - sPrev.l * alpha) * k2;
+        o = sPrev.o * sc + (sNow.o - sPrev.o * alpha) * k2;
+        flash = rescaled ? Math.sin(Math.PI * k1) * a.activity : 0;
+      }
+      setGauge(gauges, 0, G_MAX * (0.1 + 0.9 * Math.min(1, m / 3)), tmp.copy(gaugeBase[0]).lerp(flashTint, 0.6 * flash));
+      setGauge(gauges, 1, G_MAX * (0.06 + 0.94 * Math.min(1.2, l / sEnd.l)), tmp.copy(gaugeBase[1]).lerp(rescaleTint, 0.6 * flash));
+      setGauge(gauges, 2, G_MAX * (0.06 + 0.94 * Math.min(1.2, o / sEnd.o)), tmp.copy(gaugeBase[2]).lerp(rescaleTint, 0.6 * flash));
+      commit(gauges, true);
     }
   };
+  function setGauge(g: InstancedMesh, i: number, h: number, c: Color) {
+    setTRS(g, i, G_X[i], G_BASE + h / 2, cz, 0, 0, 0, 0.2, h, 0.2);
+    setColor(g, i, c);
+  }
   update(kit.anim);
   return finishKit(kit, {
     radius: micro ? 6 : 4.9,
@@ -344,7 +449,10 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
  * fully coral). The row being softmaxed lifts and turns gold as the phase flow walks the board.
  * Micro: S = QKᵀ (amber) and P = softmax(S) (coral) boards over an HBM bar, with the three-pass
  * round trip per query row: S row down to HBM, back up for the softmax into P, P down to HBM,
- * and P read back up for P·V.
+ * and P read back up for P·V. Both boards stay fully raised through loss and backward: P is kept
+ * in HBM for the backward pass. Backward, row by row: the saved P row rides back up out of HBM
+ * (coral) and the gradient dS = P ∘ (dP − rowsum(dO ∘ O)) is written down as a second L×L matrix
+ * (phase-coloured, its row lit on the amber board), from which dQ = dS·K and dK = dSᵀ·Q.
  */
 export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContext, micro = false): VisualHandle {
   const kit = createKit(theme, ctx, micro ? 'eager-micro' : 'eager-attention');
@@ -357,7 +465,7 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
   const boards: { b: TileBoard; color: Color; y: number }[] = [];
   const add = (x: number, y: number, z: number, color: string, name: string) => boards.push({ b: tileBoard(kit, n, S, x, y, z, true, name, !micro), color: new Color(color), y });
   const amber = new Color(theme.accent.amber), coral = new Color(theme.accent.coral);
-  let traffic: (a: Anim, rowY: (bi: number) => number, legOut: { leg: number }) => void;
+  let traffic: (a: Anim, rowY: (bi: number) => number, legOut: { leg: number }, bwd: boolean) => void;
   if (micro) {
     add(0, 0.6, 0, theme.accent.amber, 's');
     add(0.5, 1.1, -0.9, theme.accent.coral, 'p');
@@ -373,7 +481,25 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), lanes, 'hbm-balls');
     kit.root.add(balls);
     const r = 0.14 * Math.min(1.2, girth);
-    traffic = (a, rowY, out) => {
+    const paint = new Color();
+    traffic = (a, rowY, out, bwd) => {
+      if (bwd) {
+        // Two legs per row while the progress runs down: P read up (leg 0), then dS written down (leg 1).
+        const sub = fract(a.flow * 0.2) * n * 2;
+        const leg = 1 - (Math.floor(sub) % 2);
+        const u = stepEase(1 - fract(sub), 0.35);
+        out.leg = leg;
+        const yTop = rowY(leg === 0 ? 1 : 0);
+        const y = leg === 0 ? -4.05 + (yTop - -4.05) * u : yTop + (-4.05 - yTop) * u;
+        phasePaint(paint, a);
+        for (let i = 0; i < lanes; i++) {
+          const mine = leg === 0 ? i % 2 === 1 : i % 2 === 0;
+          setTRS(balls, i, laneX(i), y, zL + 0.05, 0, 0, 0, mine ? r : 0);
+          setColor(balls, i, leg === 0 ? coral : paint);
+        }
+        commit(balls, true);
+        return;
+      }
       const sub = fract(a.flow * 0.2) * n * 4;
       const leg = Math.floor(sub) % 4;
       const u = stepEase(fract(sub), 0.35);
@@ -416,13 +542,15 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     return bd.y + S / 2 - (row + 0.5) * bd.b.t;
   };
   const update = (a: Anim) => {
+    const bwd = micro && a.phase === 'backward';
     row = Math.min(n - 1, Math.floor(fract(a.flow * 0.2) * n));
-    traffic(a, rowY, legOut);
+    traffic(a, rowY, legOut, bwd);
     const ease = a.dt > 0 ? Math.min(1, a.dt * 8) : 1;
     boards.forEach(({ b, color }, bi) => {
       const L = lift[bi];
       // Micro: S is hot while its row is written/read (legs 0–1), P from the softmax on (legs 1–3).
-      const live = !micro || (bi === 0 ? legOut.leg <= 1 : legOut.leg >= 1);
+      // Backward: the P row is live throughout (read back), the amber board's row holds dS (leg 1).
+      const live = !micro || (bwd ? bi === 1 || legOut.leg === 1 : bi === 0 ? legOut.leg <= 1 : legOut.leg >= 1);
       for (let k = 0; k < b.cells.length; k++) {
         const [r, c] = b.cells[k];
         const causal = c <= r;

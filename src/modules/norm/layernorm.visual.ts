@@ -6,7 +6,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildNorm(params, theme, ctx, 'layer');
 }
 
-/** Micro: raw channels → ice mean bar and teal variance caliper → (x − μ) / σ · γ + β. */
+/** Micro: breathing raw channels → ice mean bar, teal variance caliper → (x − μ) / σ centred on 0, · γ + β. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildNormMicro(params, theme, ctx, 'layer');
 }

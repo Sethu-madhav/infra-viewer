@@ -1,4 +1,4 @@
-import { CatmullRomCurve3, Color, ConeGeometry, Mesh, TorusGeometry, Vector3, type Curve, type InstancedMesh, type Material } from 'three';
+import { BufferAttribute, CatmullRomCurve3, Color, ConeGeometry, Mesh, TorusGeometry, Vector3, type BufferGeometry, type Curve, type InstancedMesh, type Material, type MeshPhysicalMaterial, type ShaderMaterial } from 'three';
 import { RoundedBoxGeometry } from '@/visuals/lib/roundedBox';
 import type { AcceleratorSpec, Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { clusterLayout, type ClusterLayout } from '@/core/layout';
@@ -6,9 +6,10 @@ import { CLAY } from '../theme';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setTRS } from '../lib/instancing';
-import { tubeBundle } from '../lib/beams';
+import { beamBundle, tubeBundle } from '../lib/beams';
 import { lineCurve } from '../lib/geo';
-import { clusterPP, clusterStages, COPPER, EMPTY_SOCKET, familyStyle, HBM_CLAY, MIDPLANE, stagePalette, type FamilyStyle } from '../lib/hardware';
+import { clusterPP, clusterStages, COPPER, deviceDrive, EMPTY_SOCKET, familyStyle, HBM_CLAY, hbmFillAt, MIDPLANE, stagePalette, type FamilyStyle } from '../lib/hardware';
+import { reducedMotion } from '@/ui/motion';
 import { nodeRecipe, PRISM_H, type Box, type Pipe } from '../lib/nodeRecipes';
 import { num } from '../lib/params';
 
@@ -103,6 +104,61 @@ function partLook(st: FamilyStyle): Record<string, { color: string; round: numbe
 
 const PIPE_NAME: Record<Pipe['tone'], string> = { glow: 'cooling-loops', supply: 'coolant-supply', return: 'coolant-return' };
 
+/** Uniforms of the HBM fill shader (shared by every HBM stack mesh of one cluster). */
+export interface HbmFillUniforms {
+  uLbFill: { value: number };
+  uLbOver: { value: number };
+  uLbFillColor: { value: Color };
+  uLbOverColor: { value: Color };
+}
+
+/** `aLevel` = 0 at the bottom of a stack, 1 at its top (per vertex, in the instance's own frame). */
+function addLevelAttribute(geo: BufferGeometry): void {
+  if (geo.getAttribute('aLevel')) return;
+  const pos = geo.getAttribute('position');
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < lo) lo = y;
+    if (y > hi) hi = y;
+  }
+  const span = Math.max(1e-6, hi - lo);
+  const lv = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) lv[i] = (pos.getY(i) - lo) / span;
+  geo.setAttribute('aLevel', new BufferAttribute(lv, 1));
+}
+
+/**
+ * HBM stacks as fill gauges: clay below `uLbFill` (0..1 of the stack height) is painted in the
+ * memory colour, the rest stays unpainted grey; `uLbOver` (0..1) turns the paint coral once the
+ * level passes capacity (OOM). One uniform write per frame drives every stack in the cluster.
+ */
+function hbmFillMaterial(mat: MeshPhysicalMaterial, u: HbmFillUniforms): void {
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, u);
+    shader.vertexShader = 'attribute float aLevel;\nvarying float vLbLevel;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLbLevel = aLevel;');
+    shader.fragmentShader =
+      'uniform float uLbFill;\nuniform float uLbOver;\nuniform vec3 uLbFillColor;\nuniform vec3 uLbOverColor;\nvarying float vLbLevel;\n' +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\n  float lbFilled = 1.0 - smoothstep(uLbFill - 0.015, uLbFill + 0.015, vLbLevel);\n  diffuseColor.rgb = mix(diffuseColor.rgb, mix(uLbFillColor, uLbOverColor, uLbOver), lbFilled);',
+      );
+  };
+  mat.customProgramCacheKey = () => 'lb-hbm-fill';
+  mat.userData.hbmFill = u;
+}
+
+/** Cooling-loop band speed ∝ heat carried: liquid flow rises with the device's electrical draw. */
+export function coolantSpeed(watts: number): number {
+  return 0.12 + 0.45 * Math.min(2.2, Math.max(0, watts) / 1000);
+}
+
+/** Lift wave with a duty cycle: high for `duty` of each period (sin above cos(π·duty)), 0 otherwise. */
+function dutyWave(x: number, c: number): number {
+  const w = (Math.sin(x) - c) / Math.max(1e-3, 1 - c);
+  return w > 0 ? (w < 1 ? w : 1) : 0;
+}
+
 /**
  * Cluster view as a Soft 3D diorama. A bone ground plinth carries one stepped platform per
  * pipeline stage (pale clay tinted with the stage colour, each a step higher than the last), and on
@@ -110,8 +166,13 @@ const PIPE_NAME: Record<Pipe['tone'], string> = { glow: 'cooling-loops', supply:
  * nodeRecipes): HGX trays, NVL72 racks, OAM trays and TPU trays, each with its own dies, HBM,
  * scale-up fabric and cooling. Unpopulated device slots stay as dark sockets. Busy dies lift (racks
  * slide out like drawers) in a wave that follows the training phase, staggered device by device
- * inside a tensor-parallel group; the scale-up switches pulse at a rate set by NVLink / IF / ICI
- * bandwidth. Everything repeated is instanced, so even a 72-GPU rack × 32 nodes is a few draw calls.
+ * inside a tensor-parallel group, up for the share of the phase the tensor cores are busy (HFU over
+ * the compute phases; in sync they mostly wait on DP comm). HBM stacks are fill gauges: used ÷
+ * capacity, activations filling through forward and draining through backward, coral past capacity
+ * (OOM). The scale-up switches pulse at a rate set by NVLink / IF / ICI bandwidth and as strongly as
+ * the phase's scale-up traffic; liquid loops carry bands at a speed ∝ the device's power draw.
+ * All of it is driven by shader uniforms and the existing instance matrices (no per-device objects),
+ * so even a 72-GPU rack × 32 nodes is a few draw calls.
  */
 export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildContext, spec: AcceleratorSpec): VisualHandle {
   const kit = createKit(theme, ctx, `cluster-${spec.id}`);
@@ -145,13 +206,25 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
     kit.root.add(plat);
   }
 
+  // Simulation drive (fallback when ctx.sim is null or partial: the module library).
+  const tp = ctx.sim?.context.parallel?.tp ?? num(ctx.config?.slots?.parallelism?.params, 'tp', 1);
+  const drive = deviceDrive(ctx.sim, spec.tdpWatts, tp);
+  const hbmU: HbmFillUniforms = {
+    uLbFill: { value: hbmFillAt(drive, 'loss', 1) },
+    uLbOver: { value: 0 },
+    uLbFillColor: { value: new Color(theme.bottleneck.memory) },
+    uLbOverColor: { value: new Color(theme.bottleneck.oom) },
+  };
+
   const looks = partLook(st);
   const placed = new Map<string, Placed[]>();
   for (const [name, list] of Object.entries(recipe.boxes)) {
     const look = looks[name] ?? { color: st.trim, round: 0.3 };
     const mat = clayMat(kit, look.color, { roughness: look.rough ?? 0.7, ...(look.coat ? { clearcoat: look.coat } : {}) });
+    if (name === 'hbm-stacks') hbmFillMaterial(mat, hbmU);
     placed.set(name, rboxes(kit, list, nodes, active, mat, name, look.round, name === 'empty-sockets'));
   }
+  for (const p of placed.get('hbm-stacks') ?? []) addLevelAttribute(p.mesh.geometry);
 
   if (recipe.rings.length) {
     const tg = kit.bag.add(new TorusGeometry(1, 0.07, kit.seg(10, 6), kit.seg(40, 20)));
@@ -171,6 +244,7 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
     commit(prisms);
     kit.root.add(prisms);
   }
+  const coolClock = { value: 0 };
   for (const tone of ['glow', 'supply', 'return'] as const) {
     const list = recipe.pipes.filter((p) => p.tone === tone);
     if (!list.length) continue;
@@ -182,9 +256,14 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
         radii.push(pipe.r);
       }
     const color = tone === 'supply' ? theme.accent.cyan : tone === 'return' ? theme.accent.coral : st.glow;
-    const mesh = new Mesh(tubeBundle(kit, curves, { radius: (i) => radii[i], tubular: 40, radial: 8 }), clayMat(kit, color, { roughness: 0.6 }));
+    // Liquid loops as clay pipes with painted bands: the band speed is the coolant flow (∝ heat
+    // load); the warm return header flows back down. Own clock, so reduced motion can hold it.
+    const flow = coolantSpeed(drive.watts) * (tone === 'return' ? -1 : 1);
+    const mesh = beamBundle(kit, curves, { radius: (i) => radii[i], tubular: 40, radial: 8 }, { color, intensity: 0.9, dash: tone === 'glow' ? 4 : 3, speed: flow, phaseMix: 0 });
     mesh.name = PIPE_NAME[tone];
-    mesh.frustumCulled = false;
+    const mat = mesh.material as ShaderMaterial;
+    mat.uniforms.uTime = coolClock;
+    mesh.userData.flowSpeed = flow;
     kit.root.add(mesh);
   }
   if (recipe.links.length) {
@@ -212,17 +291,35 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
   const half = ((L.cols - 1) / 2) * L.spacing || 1;
   const nodeX = nodes.map((p) => p[0] / half);
   // Tensor-parallel shimmer: devices of a TP group fire slightly out of step instead of as one block.
-  const tp = ctx.sim?.context.parallel?.tp ?? num(ctx.config?.slots?.parallelism?.params, 'tp', 1);
   const stagger = tp > 1 ? 0.22 : 0;
-  // Scale-up switches / bridges breathe at a rate ∝ NVLink / IF / ICI bandwidth (H800 0.44× H100, Rubin 2× Blackwell).
+  // Duty cycle of the lift = how much of the phase the tensor cores are busy (HFU over the compute
+  // phases); in sync the dies mostly wait on gradient comm, with a short memory-bound optimizer step.
+  const cCompute = Math.cos(Math.PI * drive.dutyCompute);
+  const cSync = Math.cos(Math.PI * Math.max(0.02, drive.dutySync));
+  // Scale-up switches / bridges breathe at a rate ∝ NVLink / IF / ICI bandwidth (H800 0.44× H100, Rubin 2× Blackwell),
+  // as strongly as TP / EP / CP (and in-domain DP / PP) traffic keeps the scale-up link busy in the phase.
   const bus = [...(placed.get('scale-up-bus') ?? []), ...(placed.get('nvlink-traces') ?? [])];
   const pulseRate = Math.min(12.8, Math.max(0.6, (3.2 * spec.scaleUpBandwidthGBs) / 900));
   for (const b of bus) b.mesh.userData.pulseRate = pulseRate;
+  let busLevel = drive.scaleUp.forward;
+  let coolT = 0;
+  let lastT = 0;
   return finishKit(kit, {
     radius: Math.max(4, Math.hypot(L.cols, L.rows) * L.spacing * 0.5 + 3),
     halo: false,
     update(a) {
+      const still = reducedMotion();
+      const dt = a.t - lastT;
+      lastT = a.t;
+      // HBM gauge: activations fill it through forward and drain through backward; coral past capacity.
+      const fill = still ? hbmFillAt(drive, 'loss', 1) : hbmFillAt(drive, a.phase, a.phaseT);
+      hbmU.uLbFill.value = Math.min(1, fill);
+      hbmU.uLbOver.value = fill > 1 ? (still ? 1 : 0.75 + 0.25 * Math.sin(a.t * 7)) : 0;
+      if (!still) coolT += dt;
+      coolClock.value = coolT;
       const sync = a.phase === 'sync';
+      const c = sync ? cSync : cCompute;
+      const syncAmp = sync ? 0.45 : 1;
       for (let d = 0; d < moving.length; d++) {
         const { mesh, node, slot } = moving[d];
         const arr = mesh.instanceMatrix.array as Float32Array;
@@ -230,14 +327,18 @@ export function buildCluster(params: Params, theme: Theme, ctx: VisualBuildConte
         for (let i = 0; i < mesh.count; i++) {
           const ph = slot[i] * stagger;
           const n = node[i];
-          const wave = sync ? 0.5 + 0.5 * Math.sin(a.t * 6 - ph) : Math.max(0, Math.sin(a.t * 3 - nodeX[n] * 2 * a.dir - ph));
+          // Reduced motion: a frozen lift ∝ utilisation.
+          const wave = still ? drive.dutyCompute : dutyWave(sync ? a.t * 6 - ph : a.t * 3 - nodeX[n] * 2 * a.dir - ph, c) * syncAmp;
           arr[i * 16 + axis] = base[i] + amp * wave * a.activity;
         }
         mesh.instanceMatrix.needsUpdate = true;
       }
+      const target = drive.scaleUp[a.phase];
+      busLevel += (target - busLevel) * Math.min(1, Math.max(0, a.dt) * 6);
+      const busAmp = 0.1 * a.activity * (0.12 + 0.88 * Math.sqrt(busLevel));
       for (const { mesh, node } of bus) {
         const arr = mesh.instanceMatrix.array as Float32Array;
-        for (let i = 0; i < mesh.count; i++) arr[i * 16 + 5] = 1 + 0.1 * a.activity * (0.5 + 0.5 * Math.sin(a.t * pulseRate - nodeX[node[i]] * 1.5));
+        for (let i = 0; i < mesh.count; i++) arr[i * 16 + 5] = 1 + busAmp * (still ? 0.5 : 0.5 + 0.5 * Math.sin(a.t * pulseRate - nodeX[node[i]] * 1.5));
         mesh.instanceMatrix.needsUpdate = true;
       }
     },

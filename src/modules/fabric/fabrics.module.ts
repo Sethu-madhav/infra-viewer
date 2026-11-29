@@ -53,6 +53,9 @@ function makeFabric(spec: FabricSpec, i: number): AtomicModule {
         ctx.cluster.accelerator.iciTorusDims
           ? `In-pod collectives ride ICI (${ctx.cluster.accelerator.scaleUpBandwidthGBs / 2 / ctx.cluster.accelerator.iciTorusDims} GB/s per torus axis per direction); this fabric carries traffic between pods.`
           : `Scale-up (${ctx.cluster.accelerator.scaleUpBandwidthGBs} GB/s) is used for groups that fit in ${ctx.cluster.accelerator.scaleUpDomain} devices.`,
+        spec.kind === 'ici'
+          ? 'In the 3D view: band boldness follows the ICI load per phase; DCN bridges between pods run slower.'
+          : `In the 3D view: band boldness follows the scale-out load per phase (DP sync surge); ${spec.kind === 'ethernet' && spec.id === 'roce-400' ? 'PFC pauses halt and restart the bands' : 'lossless, so tapered links slow but never stall'}; beads queue on tapered spines.`,
         ...spec.sources.map((s) => `Source: ${s.label}`),
       ],
       stats: [

@@ -6,7 +6,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildDyt(params, theme, ctx);
 }
 
-/** Micro: raw channels → twin ±1 tanh plates and a tanh(α·x) plot → γ·tanh(α·x) + β. */
+/** Micro: breathing raw channels → tanh(α·x) plot with channel beads → tanh(α·x) saturating at the ±1 plates, · γ + β. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildNormMicro(params, theme, ctx, 'dyt');
 }
