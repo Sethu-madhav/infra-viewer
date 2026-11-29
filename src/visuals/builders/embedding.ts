@@ -274,7 +274,7 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
       for (let i = 0; i < L; i++) {
         const y = i === target ? 1 : 0;
         let h = 0.06;
-        if (ph === 'forward') h = 0.06 + 0.1 * z[i] * smoothstep(0.55, 1, t);
+        if (ph === 'forward') h = 0.06 + 0.1 * z[i] * (reduced ? 1 : smoothstep(0.55, 1, t));
         else if (ph === 'loss') h = 0.03 + LOGIT_TOTAL * prob[i];
         else if (ph === 'backward') h = 0.03 + LOGIT_TOTAL * Math.abs(prob[i] - y);
         lh[i] += (h - lh[i]) * kk;

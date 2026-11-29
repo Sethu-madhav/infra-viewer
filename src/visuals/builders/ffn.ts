@@ -473,9 +473,10 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
     halo: { radius: 3.4, y: FLOOR_Y + 0.02, color: theme.slot.ffn },
     update(a) {
       const fwd = a.phase === 'forward', bwd = a.phase === 'backward';
-      const sub = fwd ? Math.min(2, Math.floor(a.phaseT * 3)) : -1;
-      const nt = a.stepIndex * 4 + (sub < 0 ? 3 : sub);
       const rm = reducedMotion();
+      // Reduced motion routes once per step instead of once per third of forward.
+      const sub = fwd ? (rm ? 0 : Math.min(2, Math.floor(a.phaseT * 3))) : -1;
+      const nt = a.stepIndex * 4 + (sub < 0 ? 3 : sub);
       if (a.stepChanged) seen.fill(0);
       if ((fwd && nt !== tick) || a.stepChanged) {
         tick = nt;
@@ -497,7 +498,8 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
       if (home) home.position.set(islandX[homeIsland], y0 + 0.03, H0.z);
       // Beads: within each third of forward, router → experts in the first half, experts → combine in
       // the second; backward runs the same path in reverse (combine → experts → router).
-      const u = fwd || bwd ? (a.phaseT * 3) % 1 : 0;
+      // Reduced motion holds them mid-leg: forward on the way to combine, backward on the way back to the experts.
+      const u = fwd || bwd ? (rm ? (fwd ? 0.75 : 0.25) : (a.phaseT * 3) % 1) : 0;
       const live = fwd || bwd;
       const first = u < 0.5;
       const hu = first ? u * 2 : (u - 0.5) * 2;
@@ -531,7 +533,7 @@ export function buildMoe(params: Params, theme: Theme, ctx: VisualBuildContext):
         commit(shared);
       }
       // The routed token bobs on the router; it hops on each re-pick.
-      const hop = fwd ? Math.abs(Math.sin(a.phaseT * Math.PI * 3)) : 0.15 * Math.abs(Math.sin(a.t * 2));
+      const hop = fwd ? (rm ? 0.5 : Math.abs(Math.sin(a.phaseT * Math.PI * 3))) : 0.15 * Math.abs(Math.sin(a.t * 2));
       token.position.set(router.position.x, y0 + 0.22 + 0.15 + hop * 0.35 * (0.3 + 0.7 * a.activity), ZL);
     },
   });

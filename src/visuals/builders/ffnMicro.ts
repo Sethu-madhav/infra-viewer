@@ -368,7 +368,8 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
     radius: 6,
     update(a) {
       // Forward re-routes each third (three micro-batches); loss / backward / sync keep the last one.
-      const s = a.stepIndex < 0 ? Math.floor(a.t / 2) : a.stepIndex * 3 + (a.phase === 'forward' ? Math.min(2, Math.floor(a.phaseT * 3)) : 2);
+      // Reduced motion routes once per step (the last micro-batch) rather than flicking three times.
+      const s = a.stepIndex < 0 ? Math.floor(a.t / 2) : a.stepIndex * 3 + (a.phase === 'forward' && !reducedMotion() ? Math.min(2, Math.floor(a.phaseT * 3)) : 2);
       const bwd = a.phase === 'backward';
       if (s !== last) {
         last = s;

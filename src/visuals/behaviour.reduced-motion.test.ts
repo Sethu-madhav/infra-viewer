@@ -18,33 +18,33 @@ function ctxFor(slot: SlotId, view: ZoomLevel): VisualBuildContext {
 }
 
 /** Everything a viewer could see move: transforms, visibility, instance matrices/colours, material colour and opacity. */
-function snapshot(root: Object3D): number[] {
+function snapshot(root: Object3D, colours = true): number[] {
   const out: number[] = [];
   root.updateMatrixWorld(true);
   root.traverse((o) => {
     out.push(o.visible ? 1 : 0, ...o.matrixWorld.elements);
     if (o instanceof InstancedMesh) {
       out.push(o.count, ...o.instanceMatrix.array.slice(0, o.count * 16));
-      if (o.instanceColor) out.push(...o.instanceColor.array.slice(0, o.count * 3));
+      if (colours && o.instanceColor) out.push(...o.instanceColor.array.slice(0, o.count * 3));
     }
     if (o instanceof Mesh) {
       const mats = (Array.isArray(o.material) ? o.material : [o.material]) as (Material & { color?: { r: number; g: number; b: number }; emissive?: { r: number; g: number; b: number } })[];
       for (const m of mats) {
         out.push(m.opacity);
-        if (m.color) out.push(m.color.r, m.color.g, m.color.b);
-        if (m.emissive) out.push(m.emissive.r, m.emissive.g, m.emissive.b);
+        if (colours && m.color) out.push(m.color.r, m.color.g, m.color.b);
+        if (colours && m.emissive) out.push(m.emissive.r, m.emissive.g, m.emissive.b);
       }
     }
   });
   return out;
 }
 
-/** Advances only the clock (time / flow) with the phase and phaseT held, as a long-running phase would. */
-function hold(h: VisualHandle, phase: TrainingPhase, frames: number, f: FrameState): void {
+/** Advances the clock (time / flow) with the phase and phaseT held, as a long-running phase would. */
+function hold(h: VisualHandle, phase: TrainingPhase, frames: number, f: FrameState, phaseT = 0.5): void {
   for (let i = 0; i < frames; i++) {
     f.time += f.dt;
     f.phase = phase;
-    f.phaseT = 0.5;
+    f.phaseT = phaseT;
     h.update?.(f);
   }
 }
@@ -80,6 +80,14 @@ describe('reduced motion holds a still pose within each phase', () => {
         let worst = 0;
         for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
         expect(worst, `${label} ${phase}: max drift`).toBeLessThan(1e-4);
+        // Nothing slides along with the phase's progress either (colour ramps over a phase are fine).
+        hold(h, phase, 40, f, 0.3);
+        const c = snapshot(h.object, false);
+        hold(h, phase, 40, f, 0.62);
+        const d = snapshot(h.object, false);
+        let slide = 0;
+        for (let i = 0; i < c.length; i++) slide = Math.max(slide, Math.abs(c[i] - d[i]));
+        expect(slide, `${label} ${phase}: moves with phaseT`).toBeLessThan(1e-3);
       }
       h.dispose();
     });
