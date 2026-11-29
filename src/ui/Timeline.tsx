@@ -154,13 +154,34 @@ function Scrubber() {
         </div>
         <div className="lb-scrub-phase">
           <span ref={phaseDotRef} className="lb-dot" />
-          <span ref={phaseRef} className="lb-phase-name">
-            Forward
+          {/* Invisible copies of every phase name hold the box at the widest one, so the
+              scrubber beside it keeps one length as the phase text swaps. */}
+          <span className="lb-stack">
+            {PHASES.map((p) => (
+              <span key={p} className="lb-phase-name lb-stack-sizer" aria-hidden="true">
+                {PHASE_LABEL[p]}
+              </span>
+            ))}
+            <span ref={phaseRef} className="lb-phase-name">
+              Forward
+            </span>
           </span>
           <span className="lb-muted lb-mono lb-hide-sm">{sim ? `${fmtSeconds(sim.timing.stepTimeS)} / step` : 'sim pending'}</span>
         </div>
-        {/* The narration describes the architecture, so it stays out of the module library. */}
-        <span ref={narrationRef} className="lb-phase-narration lb-hide-md" aria-live="off" hidden={library} />
+        {/* The narration describes the architecture, so it stays out of the module library.
+            Like the phase name, it is sized to the longest of the four phase lines. */}
+        {!library && (
+          <span className="lb-phase-narration lb-hide-md">
+            <span className="lb-stack">
+              {PHASES.map((p) => (
+                <span key={p} className="lb-stack-sizer" aria-hidden="true">
+                  {narration[p]}
+                </span>
+              ))}
+              <span ref={narrationRef} aria-live="off" />
+            </span>
+          </span>
+        )}
       </div>
     </>
   );

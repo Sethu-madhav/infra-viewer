@@ -1362,13 +1362,24 @@ button:disabled {
 }
 .lb-phase-narration {
   max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-3);
 }
-.lb-phase-narration:empty {
-  display: none;
+/* Overlays its children in one cell, so it is as wide as the widest. Hidden sizer copies of
+   every phase's text keep the meta column (and so the scrubber) one width across phases. */
+.lb-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.lb-stack > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lb-stack-sizer {
+  visibility: hidden;
 }
 .lb-timeline-right {
   display: flex;
