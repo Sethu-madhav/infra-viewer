@@ -7,7 +7,8 @@ import { registry } from '@/core/registry';
 import { CLAY, THEME } from '@/visuals/theme';
 import { stagePalette } from '@/visuals/lib/hardware';
 import { enableShadows } from '@/visuals/lib/shadows';
-import { ClockIntegrator } from '@/visuals/lib/kit';
+import { ClockIntegrator, phaseProgress } from '@/visuals/lib/kit';
+import { reducedMotion } from '@/ui/motion';
 import { makeClayMaterial } from '@/visuals/lib/materials';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
@@ -182,13 +183,15 @@ function buildTower(spec: TowerSpec): BuiltTower {
       const t = clk.step(f).t;
       const H = m.height;
       let py = 0;
-      if (f.phase === 'forward') py = f.phaseT * H;
-      else if (f.phase === 'backward') py = (1 - f.phaseT) * H;
+      // Reduced motion: the ball and its lit band jump a quarter of the tower at a time.
+      const prog = phaseProgress(f.phaseT);
+      if (f.phase === 'forward') py = prog * H;
+      else if (f.phase === 'backward') py = (1 - prog) * H;
       else py = H;
       const pc = phaseColors[f.phase];
       ball.position.y = Math.max(BALL_R, py);
       ball.visible = f.phase !== 'sync';
-      ball.scale.setScalar(f.phase === 'loss' ? 1 + 0.18 * Math.sin(f.phaseT * Math.PI) : 1);
+      ball.scale.setScalar(f.phase === 'loss' && !reducedMotion() ? 1 + 0.18 * Math.sin(f.phaseT * Math.PI) : 1);
       ballMat.color.copy(pc);
       ballMat.emissive.copy(pc);
       const heat = f.heatmap && sim ? THEME.bottleneck[sim.bottleneck.dominant] : null;

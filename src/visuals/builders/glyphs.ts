@@ -6,17 +6,22 @@ import {
   CylinderGeometry,
   DoubleSide,
   EdgesGeometry,
+  Euler,
   Float32BufferAttribute,
   Group,
   LatheGeometry,
   LineSegments,
+  Matrix4,
   Mesh,
+  type MeshPhysicalMaterial,
   Shape,
   TorusGeometry,
   Vector2,
+  Vector3,
   type InstancedMesh,
 } from 'three';
-import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import { reducedMotion } from '@/ui/motion';
+import type { Params, Theme, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Anim, type Kit } from '../lib/kit';
 import { clayMat, glassMat, lineMat } from '../lib/materials';
 import { commit, instanced, setAlong, setColor, setTRS } from '../lib/instancing';
@@ -57,6 +62,19 @@ function onHoop(r: number, tilt: number, cy: number, ang: number): [number, numb
   const x = Math.cos(ang) * r;
   const z = Math.sin(ang) * r;
   return [x, cy - z * Math.sin(tilt), z * Math.cos(tilt)];
+}
+
+/** Allocation-free `onHoop`: writes the hoop point into `out`. */
+function hoopInto(out: Vector3, r: number, tilt: number, cy: number, ang: number): Vector3 {
+  const x = Math.cos(ang) * r;
+  const z = Math.sin(ang) * r;
+  return out.set(x, cy - z * Math.sin(tilt), z * Math.cos(tilt));
+}
+
+/** Deterministic hash in [0, 1) (per training step / per cell), allocation-free. */
+export function h01(k: number): number {
+  const s = Math.sin(k * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
 }
 
 /** Gold FP32 master-weight ring lying on the plinth (or at height `y`). */
@@ -136,6 +154,66 @@ function bitLayout(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', tf32: boolean): Cell[
 }
 
 /**
+ * A low-bit float format in "top-binade" code units: values are scaled so the largest binade is
+ * [4, 8), so every format shares one rail and only the mantissa width (`m`, ticks per binade 2^m),
+ * the smallest normal exponent (`emin`) and the largest finite code (`cmax`) differ.
+ * E4M3 max 448 = 7·2⁶, E5M2 max 57344 = 7·2¹³, E2M1 max 6 (OCP FP8 / MX spec).
+ */
+export interface RailFormat {
+  m: number;
+  emin: number;
+  cmax: number;
+}
+export const E4M3: RailFormat = { m: 3, emin: -12, cmax: 7 };
+export const E5M2: RailFormat = { m: 2, emin: -27, cmax: 7 };
+export const E2M1: RailFormat = { m: 1, emin: 0, cmax: 6 };
+
+/** Round-to-nearest onto the format's representable codes (saturating at cmax). Allocation-free. */
+export function quantizeCode(c: number, f: RailFormat): number {
+  if (!(c > 0)) return 0;
+  if (c >= f.cmax) return f.cmax;
+  const e = Math.max(f.emin, Math.floor(Math.log2(c)));
+  const step = Math.pow(2, e - f.m);
+  return Math.min(f.cmax, Math.round(c / step) * step);
+}
+
+/**
+ * Representable codes drawn as ticks (largest first, down to where neighbours would sit closer than
+ * `minStep` code units) and the code below which the ticks merge into a dense comb.
+ */
+export function railCodes(f: RailFormat, minStep: number): { codes: number[]; combTo: number } {
+  const codes: number[] = [];
+  const per = Math.pow(2, f.m);
+  for (let e = 2; e >= f.emin; e--) {
+    const step = Math.pow(2, e - f.m);
+    if (step < minStep) return { codes, combTo: Math.pow(2, e + 1) };
+    for (let j = per - 1; j >= 0; j--) {
+      const v = (per + j) * step;
+      if (v <= f.cmax + 1e-9) codes.push(v);
+    }
+  }
+  // Reached the subnormals: uniform spacing 2^(emin−m) down to zero.
+  const sub = Math.pow(2, f.emin - f.m);
+  if (sub < minStep) return { codes, combTo: Math.pow(2, f.emin) };
+  for (let j = per - 1; j >= 0; j--) codes.push(j * sub);
+  return { codes, combTo: 0 };
+}
+
+/** Rail geometry (glyph-local): the quantiser stands on a stem above the bit lattice. */
+const RAIL_Y = 1.62;
+const RAIL_X0 = -0.9;
+const RAIL_X1 = 0.9;
+const RAIL_H = 0.045;
+/** Ticks closer than this (world units, at full scale) merge into the comb. */
+const TICK_MIN = 0.03;
+/** BF16 rail: one tick per BF16 ULP around the weight, this many ULPs across. */
+const ULP_SPAN = 6;
+/** BF16 rail: an optimizer update of this many ULPs per step (below half an ULP → lost in BF16). */
+const ULP_UPDATE = 0.3;
+/** Per-step block amax (rail fraction, 0.3..0.92) of the tensor the quantiser bead belongs to. */
+export const railAmax = (k: number): number => 0.3 + 0.62 * h01(k * 0.731 + 5.1);
+
+/**
  * Precision: a lattice of clay bit-cubes laid out as the format's real bit fields (sign magenta /
  * exponent gold / mantissa cyan), two words per format. A dial on the plinth paints the active bits
  * of 32; mixed-precision formats add the gold FP32 master-weight ring.
@@ -148,6 +226,14 @@ function bitLayout(fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4', tf32: boolean): Cell[
  * - NVFP4: eight E2M1 shards, E4M3 micro-block scales under an FP32 tensor-scale apex, a BF16 cap
  *   for the high-precision layers, an optional Hadamard frame that twists 45° in backward, and
  *   stochastic-rounding pips that dither the shards in backward.
+ * - Quantiser rail (above the lattice): FP8 / NVFP4 draw the format's representable codes (finer
+ *   E4M3 in forward, coarser E5M2 in backward, eight E2M1 codes); a cream true value snaps to the
+ *   nearest code (coral rounding error) against an amber scale stop at the tensor / block amax.
+ *   Tensorwise delayed scaling sets the stop from the amax history, so a new spike clips at it
+ *   until the next step rescales; MXFP8 rounds the stop up to a power of two. BF16 instead shows
+ *   the master-weight story: one tick per BF16 ULP, a gold FP32 master accumulating 0.3-ULP
+ *   updates and a BF16 bead that only moves when the master crosses half an ULP, while a grey
+ *   "no master" cube keeps rounding each update away. FP32 shows a continuous comb.
  */
 export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildContext, fmt: 'fp32' | 'bf16' | 'fp8' | 'nvfp4'): VisualHandle {
   const kit = createKit(theme, ctx, `precision-${fmt}`);
@@ -167,10 +253,11 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
   const idle = new Color(CLAY_IDLE);
   let e5m2 = false;
   const paintCells = () => {
-    layout.forEach((c, k) => {
+    for (let k = 0; k < n; k++) {
+      const c = layout[k];
       const f = fmt === 'fp8' && e5m2 && c.bit === 5 ? 1 : c.field;
       setColor(cells, k, c.truncated ? idle : paint[f]);
-    });
+    }
     commit(cells, true);
   };
   paintCells();
@@ -215,8 +302,10 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
     kit.root.add(gradRing);
   }
 
+  const recipe = fmt === 'fp8' ? str(params, 'recipe', 'tensorwise') : fmt === 'nvfp4' ? 'nvfp4' : 'none';
+  /** Top of whatever crowns the lattice on its axis (local to the lattice). */
+  let crown = e;
   if (fmt === 'fp8') {
-    const recipe = str(params, 'recipe', 'tensorwise');
     const amber = clayMat(kit, theme.accent.amber, { roughness: 0.6 });
     let marks: InstancedMesh;
     if (recipe === 'blockwise') {
@@ -231,6 +320,7 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
       // Per-tensor delayed scaling: one amax-history orb crowning the cage.
       marks = instanced(kit, ballGeo(kit, 0.1), amber, 1, 'scale-markers');
       setTRS(marks, 0, 0, e + 0.14, 0);
+      crown = e + 0.24;
     }
     commit(marks);
     lattice.add(marks);
@@ -262,6 +352,7 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
     }
     const apex = clayMesh(kit, ballGeo(kit, 0.1), theme.accent.gold, { roughness: 0.55 }, 'tensor-scale');
     apex.position.y = top + 0.14;
+    crown = top + 0.24;
     const stem = clayMesh(kit, kit.bag.add(new CylinderGeometry(0.02, 0.02, 0.06, 8)), CLAY.navy, { roughness: 0.7 });
     stem.position.y = top + 0.03;
     lattice.add(apex, stem);
@@ -291,6 +382,148 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
     }
   }
 
+  /* Quantiser rail: a ruler on a stem above the lattice showing how values round in this format.
+   * - FP32: one continuous comb (every value representable at this scale); the bead never snaps.
+   * - BF16: a ULP-scale view. Gold FP32 master bead takes a 0.3-ULP update every step; the BF16
+   *   weight cube only ticks when the master crosses half an ULP, while the grey "no master" cube
+   *   below the rail rounds every update away and never moves (Micikevicius et al. 2018).
+   * - FP8 / NVFP4: ticks at the representable codes (2^m per binade: E4M3 forward, E5M2 backward,
+   *   E2M1), the bead snaps to the nearest one (coral bar = rounding error) and the amber stop is the
+   *   scaled max. Delayed per-tensor scaling clips a value past the stop until the next step's amax
+   *   history rescales; current block / MX / NVFP4 scaling re-fits the grid to each step's amax. */
+  const rail = new Group();
+  rail.name = 'quant-rail';
+  kit.root.add(rail);
+  const railTop = RAIL_Y + RAIL_H / 2;
+  const W = RAIL_X1 - RAIL_X0;
+  const stemBottom = lattice.position.y + crown;
+  const stemH = RAIL_Y - RAIL_H / 2 - stemBottom + 0.01;
+  const stem = clayMesh(kit, kit.bag.add(new CylinderGeometry(0.018, 0.022, stemH, kit.seg(10, 6))), CLAY.navy, { roughness: 0.7 }, 'rail-stem');
+  stem.position.y = stemBottom + stemH / 2;
+  rail.add(stem);
+  const bar = clayMesh(kit, roundedBoxGeo(kit, 2.0, RAIL_H, 0.1, 0.02), CLAY.boneLight, { roughness: 0.85 }, 'rail-bar');
+  bar.position.y = RAIL_Y;
+  rail.add(bar);
+  const ulpMode = fmt === 'bf16';
+  const lowBit = fmt === 'fp8' || fmt === 'nvfp4';
+  const fmtFwd = fmt === 'nvfp4' ? E2M1 : E4M3;
+  const fmtBwd = fmt === 'nvfp4' ? E2M1 : E5M2;
+  const codesOf = (f: RailFormat) => {
+    const r = railCodes(f, (TICK_MIN / W) * f.cmax);
+    return { codes: Float32Array.from(r.codes), combTo: r.combTo };
+  };
+  const setFwd = codesOf(fmtFwd);
+  const setBwd = fmt === 'fp8' ? codesOf(fmtBwd) : setFwd;
+  const tickCount = ulpMode ? ULP_SPAN + 1 : lowBit ? Math.max(setFwd.codes.length, setBwd.codes.length) : 0;
+  let ticks: InstancedMesh | null = null;
+  if (tickCount) {
+    ticks = instanced(kit, roundedBoxGeo(kit, 0.012, 0.07, 0.06, 0.005), clayMat(kit, CLAY.navy, { roughness: 0.7 }), tickCount, 'quant-ticks');
+    rail.add(ticks);
+  }
+  // Comb: where representable values sit too close to draw one by one (the whole rail for FP32).
+  const comb = clayMesh(kit, roundedBoxGeo(kit, 1, 0.02, 0.07, 0.008), theme.accent.cyan, { roughness: 0.7 }, 'quant-comb');
+  comb.position.y = railTop + 0.01;
+  comb.visible = !ulpMode;
+  if (fmt === 'fp32') {
+    comb.scale.x = W;
+    comb.position.x = RAIL_X0 + W / 2;
+  }
+  rail.add(comb);
+  const bead = clayMesh(kit, roundedBoxGeo(kit, 0.075, 0.075, 0.075, 0.02), theme.slot.precision, { roughness: 0.6 }, ulpMode ? 'bf16-weight' : 'quant-bead');
+  bead.position.y = railTop + 0.0375;
+  rail.add(bead);
+  let trueBall: Mesh | null = null, errBar: Mesh | null = null, stop: Mesh | null = null, ghost: Mesh | null = null;
+  if (lowBit || ulpMode) {
+    trueBall = clayMesh(kit, ballGeo(kit, ulpMode ? 0.045 : 0.034), ulpMode ? theme.accent.gold : CLAY.cream, { roughness: 0.55 }, ulpMode ? 'master-bead' : 'true-value');
+    trueBall.position.y = railTop + 0.13;
+    rail.add(trueBall);
+  }
+  if (lowBit) {
+    errBar = clayMesh(kit, kit.bag.add(new BoxGeometry(1, 0.018, 0.018)), theme.accent.coral, { roughness: 0.6 }, 'round-error');
+    errBar.position.y = railTop + 0.13;
+    rail.add(errBar);
+    stop = clayMesh(kit, roundedBoxGeo(kit, 0.035, 0.17, 0.11, 0.012), theme.accent.amber, { roughness: 0.6 }, 'scale-stop');
+    stop.position.y = railTop + 0.085;
+    rail.add(stop);
+  }
+  if (ulpMode) {
+    // The same update applied straight to a BF16 weight (no master): hung under the rail.
+    ghost = clayMesh(kit, roundedBoxGeo(kit, 0.065, 0.065, 0.065, 0.018), CLAY_IDLE, { roughness: 0.8 }, 'no-master');
+    ghost.position.y = RAIL_Y - RAIL_H / 2 - 0.06;
+    rail.add(ghost);
+    const hook = clayMesh(kit, kit.bag.add(new CylinderGeometry(0.008, 0.008, 0.03, 6)), CLAY.navy, { roughness: 0.7 });
+    hook.position.y = 0.045;
+    ghost.add(hook);
+    for (let i = 0; i <= ULP_SPAN; i++) setTRS(ticks!, i, RAIL_X0 + (W * i) / ULP_SPAN, railTop + 0.035, 0);
+    commit(ticks!);
+  }
+  const stopMat = stop ? (stop.material as MeshPhysicalMaterial) : null;
+  const amberC = new Color(theme.accent.amber), coralC = new Color(theme.accent.coral);
+  /** Scaled max (rail fraction) for step k: delayed amax history, E8M0 power of two, or current amax. */
+  const stopFor = (k: number): number => {
+    if (recipe === 'tensorwise') return Math.max(railAmax(k - 1), railAmax(k - 2), railAmax(k - 3));
+    if (recipe === 'mxfp8') return Math.pow(2, Math.ceil(Math.log2(railAmax(k))));
+    return railAmax(k);
+  };
+  let stopDisp = 1;
+  let railInit = false;
+  let cubeU = 1;
+  rail.userData.format = fmt;
+  const railX = (frac: number) => RAIL_X0 + W * frac;
+  const updateRail = (a: Anim) => {
+    const rm = reducedMotion();
+    const k = a.stepIndex;
+    if (lowBit) {
+      const bwdSet = fmt === 'fp8' && e5m2;
+      const set = bwdSet ? setBwd : setFwd;
+      const f = bwdSet ? fmtBwd : fmtFwd;
+      const target = stopFor(k);
+      stopDisp = rm || !railInit ? target : stopDisp + (target - stopDisp) * Math.min(1, a.dt * 8);
+      railInit = true;
+      const nT = set.codes.length;
+      for (let i = 0; i < nT; i++) setTRS(ticks!, i, railX((stopDisp * set.codes[i]) / f.cmax), railTop + 0.035, 0);
+      ticks!.count = nT;
+      commit(ticks!);
+      const cw = Math.max(1e-3, (W * stopDisp * set.combTo) / f.cmax);
+      comb.visible = set.combTo > 0;
+      comb.scale.x = cw;
+      comb.position.x = RAIL_X0 + cw / 2;
+      const amax = railAmax(k);
+      const wob = rm ? 0.6 : 0.55 + 0.45 * Math.sin(a.t * 1.1 + 0.4 * Math.sin(a.t * 2.3));
+      const x = amax * wob; // the true value, as a fraction of the rail
+      const clipped = recipe === 'tensorwise' && x > target;
+      const q = (quantizeCode((Math.min(x, stopDisp) / stopDisp) * f.cmax, f) / f.cmax) * stopDisp;
+      bead.position.x = railX(q);
+      trueBall!.position.x = railX(x);
+      const err = Math.abs(x - q) * W;
+      errBar!.visible = err > 0.004;
+      errBar!.scale.x = Math.max(1e-3, err);
+      errBar!.position.x = railX((x + q) / 2);
+      stop!.position.x = railX(stopDisp);
+      stopMat!.color.copy(clipped ? coralC : amberC);
+      rail.userData.stop = stopDisp;
+      rail.userData.clipped = clipped;
+      rail.userData.value = x;
+      rail.userData.snapped = q;
+    } else if (ulpMode) {
+      // Updates land in sync; the master accumulates them, the BF16 weight is its rounding.
+      const P = rm ? 3.4 : (Math.max(0, k) % 16) + (a.phase === 'sync' ? smoothstep(0.1, 0.8, a.phaseT) : 0);
+      const um = 0.6 + ULP_UPDATE * P;
+      const target = Math.round(um);
+      cubeU = rm || Math.abs(target - cubeU) > 1.5 ? target : cubeU + (target - cubeU) * Math.min(1, a.dt * 10);
+      const ghostU = 1 + (!rm && a.phase === 'sync' ? ULP_UPDATE * Math.sin(Math.PI * Math.min(1, Math.max(0, a.phaseT))) : 0);
+      trueBall!.position.x = railX(um / ULP_SPAN);
+      bead.position.x = railX(cubeU / ULP_SPAN);
+      ghost!.position.x = railX(ghostU / ULP_SPAN);
+      rail.userData.master = um;
+      rail.userData.weight = target;
+      rail.userData.noMaster = Math.round(ghostU);
+    } else {
+      // FP32: 2^23 values per binade, so the value is its own representation.
+      bead.position.x = railX(rm ? 0.55 : 0.5 + 0.38 * Math.sin(a.t * 0.7));
+    }
+  };
+
   return finishKit(kit, {
     radius: 1.3,
     halo: { ...GLYPH_HALO, color: theme.slot.precision },
@@ -304,6 +537,7 @@ export function buildPrecision(params: Params, theme: Theme, ctx: VisualBuildCon
           paintCells();
         }
       }
+      updateRail(a);
       const tw = hadamard && a.phase === 'backward' ? Math.PI / 4 : 0;
       twist.rotation.y += (tw - twist.rotation.y) * Math.min(1, a.dt * 8);
       const dither = sr && a.phase === 'backward';
@@ -346,15 +580,66 @@ const STUDS_BY_LOG2 = [14, 13, 11, 10, 8, 6, 5, 4];
 const nsStep = (s: number): number => 1.5 * s - 0.5 * s * s * s;
 const SKEW: [number, number, number] = [1.28, 0.74, 1.08];
 
+/** AdamW / 8-bit Adam decay rates: β₁ = 0.9 (fast EMA), β₂ = 0.95 (the LLM-pretraining default). */
+export const BETA1 = 0.9;
+export const BETA2 = 0.95;
+/** 8-bit Adam display codes: angle codes per revolution and size levels (int8 has 256; drawn coarser). */
+const Q_ANG = 32;
+const Q_SIZE = 8;
+/** Descent direction −g of step k as an angle on the m hoop (a steady direction plus noise), and |g|. */
+export const gradAngle = (k: number): number => 0.6 + 1.7 * (h01(k * 1.37 + 0.2) - 0.5);
+export const gradMag = (k: number): number => 0.55 + 0.45 * h01(k * 0.91 + 7.3);
+
+export interface AdamState {
+  mx: number;
+  my: number;
+  v: number;
+}
 /**
- * Optimizer: a cobalt parameter ball with clay moons riding hoops for its state. Every optimizer
- * drifts in forward / loss, warms in backward and erupts into a 3.5× update in sync.
- * - AdamW: m / v moons (FP32 plump, BF16 compact), gold master ring, decoupled weight-decay squeeze.
- * - 8-bit Adam: cube moons with block-quantisation studs on the moment hoops (finer blocks → more).
- * - Muon: a skewed momentum ellipsoid in a precessing gimbal; in sync the NS pucks hop one by one
- *   and each step snaps the ellipsoid toward the orthogonal unit sphere and locks the gimbal square.
- * - Adafactor: row / column factor bars and their rank-1 outer product (or the full second moment
- *   when unfactored), plus an optional momentum moon. The ball stands on a post.
+ * Raw Adam moments after step k from zero init (no bias correction): m = Σ (1−β₁)β₁^(k−j) g_j as a
+ * 2-vector on the m hoop, v = Σ (1−β₂)β₂^(k−j) |g_j|². Truncated where β^(k−j) < 1e-3.
+ */
+export function adamMoments(k: number, out: AdamState): AdamState {
+  out.mx = 0;
+  out.my = 0;
+  out.v = 0;
+  if (k < 0) return out;
+  for (let j = Math.max(0, k - 70); j <= k; j++) {
+    const w = (1 - BETA1) * Math.pow(BETA1, k - j) * gradMag(j);
+    const th = gradAngle(j);
+    out.mx += w * Math.cos(th);
+    out.my += w * Math.sin(th);
+  }
+  for (let j = Math.max(0, k - 140); j <= k; j++) {
+    const g = gradMag(j);
+    out.v += (1 - BETA2) * Math.pow(BETA2, k - j) * g * g;
+  }
+  return out;
+}
+
+/** Adafactor's decay schedule β̂₂(t) = 1 − t^(−0.8) (Shazeer & Stern 2018, §7), t = step + 1. */
+export const adafactorBeta = (t: number): number => (t <= 1 ? 0 : 1 - Math.pow(t, -0.8));
+
+const quantA = (th: number) => Math.round((th * Q_ANG) / (Math.PI * 2)) * ((Math.PI * 2) / Q_ANG);
+const quantS = (x: number) => Math.round(x * Q_SIZE) / Q_SIZE;
+
+/**
+ * Optimizer: a cobalt parameter ball with clay state around it, choreographed on the step clock.
+ * - AdamW: in backward a coral gradient bead (descent direction) lands on the m hoop. In sync the
+ *   cyan m moon slides 1−β₁ = 10% of the way toward it and grows with |m| (fast EMA), the magenta v
+ *   moon swells with √v at 1−β₂ = 5% per step (slow EMA, from zero init, so it fills more slowly),
+ *   the orb steps toward m by m̂/(√v̂+ε), squeezes for decoupled weight decay and re-centres.
+ *   BF16 moments: smaller moons; gold master ring when the precision keeps FP32 masters.
+ * - 8-bit Adam: the same, but the moon cubes sit on a coarse code grid: in sync they dequantise
+ *   (swell), glide to the FP32 result, then snap back onto the grid at requantisation while the
+ *   block-absmax studs on the hoops flash (finer blocks → more studs).
+ * - Muon: the three gimbal rings are the momentum matrix's columns: unequal and skewed off square in
+ *   forward; in sync each Newton–Schulz puck hops and its step rounds them toward three equal,
+ *   orthogonal circles (U Vᵀ) while the gimbal precession unwinds. The ellipsoid orb shows the same
+ *   singular values.
+ * - Adafactor: row (amber) / column (teal) factor bars ease to their new EMA values in sync on the
+ *   β̂₂ = 1 − t^−0.8 schedule, and the navy pillars are their outer product R Cᵀ / ΣR (or the full
+ *   per-parameter second moment when unfactored). The ball stands on a post.
  */
 export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildContext, kind: 'adamw' | 'adam8bit' | 'muon' | 'adafactor'): VisualHandle {
   const kit = createKit(theme, ctx, `optimizer-${kind}`);
@@ -386,64 +671,81 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
     const m = mesh(kit, geo, clayMat(kit, color, { roughness: 0.6 }), name);
     kit.root.add(m);
     orbitRing(kit, r, tilt, tube).position.y = cy;
-    moons.push({ m, r, speed, tilt, phase, cy });
-    return m;
+    const mo = { m, r, speed, tilt, phase, cy };
+    moons.push(mo);
+    return mo;
   };
+  const adam = kind === 'adamw' || kind === 'adam8bit';
+  const M_R = 0.62, M_TILT = 0.35;
+  let mMoon: Moon | null = null;
+  let vMoon: Moon | null = null;
+  let gradBead: Mesh | null = null;
+  let studs: InstancedMesh | null = null;
   let gimbal: Group | null = null;
+  const rings: Mesh[] = [];
+  const axes: Mesh[] = [];
+  /** Right-singular basis of the Muon momentum (rows), so M = diag(σ)·Bᵀ has columns σ ⊙ b_i. */
+  const Bm = new Float32Array(9);
   let pucks: InstancedMesh | null = null;
   let nsSteps = 0;
   let bars: InstancedMesh | null = null;
   let pillars: InstancedMesh | null = null;
-  const R: number[] = [], C: number[] = [];
   const NF = 6;
+  const R0 = new Float32Array(NF), C0 = new Float32Array(NF);
   const grid = (i: number) => -0.6 + (i * 1.2) / (NF - 1);
   let master: Mesh | null = null;
+  let factored = true;
 
-  if (kind === 'adamw' || kind === 'adam8bit') {
+  if (adam) {
     if (kind === 'adamw') {
       const bf16 = str(params, 'stateDtype', 'fp32') === 'bf16';
       const r = bf16 ? 0.1 : 0.145;
       const tube = bf16 ? 0.009 : 0.014;
-      addMoon(ballGeo(kit, r), theme.accent.cyan, 0.62, 1.4, 0.35, 0, 'moment-m', CY, tube);
-      addMoon(ballGeo(kit, r), theme.accent.magenta, 0.86, 0.9, -0.5, 2, 'moment-v', CY, tube);
+      mMoon = addMoon(ballGeo(kit, r), theme.accent.cyan, M_R, 1.4, M_TILT, 0, 'moment-m', CY, tube);
+      vMoon = addMoon(ballGeo(kit, r), theme.accent.magenta, 0.86, 0.9, -0.5, 2, 'moment-v', CY, tube);
     } else {
       const cube = () => roundedBoxGeo(kit, 0.17, 0.17, 0.17, 0.04);
-      addMoon(cube(), theme.accent.cyan, 0.62, 1.4, 0.35, 0, 'moment-m');
-      addMoon(cube(), theme.accent.magenta, 0.86, 0.9, -0.5, 2, 'moment-v');
+      mMoon = addMoon(cube(), theme.accent.cyan, M_R, 1.4, M_TILT, 0, 'moment-m');
+      vMoon = addMoon(cube(), theme.accent.magenta, 0.86, 0.9, -0.5, 2, 'moment-v');
       // Block-wise quantisation acts on m and v, so the absmax studs ride the moment hoops.
       const blockSize = num(params, 'blockSize', 2048, 64, 8192);
       const l2 = Math.round(Math.log2(blockSize));
       const per = STUDS_BY_LOG2[Math.min(STUDS_BY_LOG2.length - 1, Math.max(0, l2 - 6))];
-      const q = instanced(kit, roundedBoxGeo(kit, 0.06, 0.1, 0.06, 0.02), clayMat(kit, theme.accent.amber, { roughness: 0.65 }), per * 2, 'quant-blocks');
+      studs = instanced(kit, roundedBoxGeo(kit, 0.06, 0.1, 0.06, 0.02), clayMat(kit, theme.accent.amber, { roughness: 0.65 }), per * 2, 'quant-blocks');
       let k = 0;
-      for (const [r, tilt] of [[0.62, 0.35], [0.86, -0.5]] as const)
+      for (const [r, tilt] of [[M_R, M_TILT], [0.86, -0.5]] as const)
         for (let i = 0; i < per; i++) {
           const ang = ((i + 0.5) / per) * Math.PI * 2;
           const [x, y, z] = onHoop(r, tilt, CY, ang);
-          setTRS(q, k++, x, y, z, tilt, -ang, 0);
+          setTRS(studs, k++, x, y, z, tilt, -ang, 0);
         }
-      commit(q);
-      q.userData.studsPerHoop = per;
-      kit.root.add(q);
+      commit(studs);
+      studs.userData.studsPerHoop = per;
+      kit.root.add(studs);
     }
+    gradBead = clayMesh(kit, ballGeo(kit, 0.06), theme.accent.coral, { roughness: 0.6 }, 'grad-bead');
+    gradBead.visible = false;
+    kit.root.add(gradBead);
     if (hasMaster) master = masterRing(kit, theme, 1.04, CY, kind === 'adam8bit' ? 0.03 : 0.045);
   } else if (kind === 'muon') {
     gimbal = new Group();
     gimbal.name = 'ns-gimbal';
     gimbal.position.y = CY;
     const colors = [theme.accent.cyan, theme.accent.magenta, theme.accent.gold];
+    const ringGeo = kit.bag.add(new TorusGeometry(0.7, 0.035, kit.seg(10, 6), kit.seg(96, 48)));
+    const axisGeo = kit.bag.add(new CylinderGeometry(0.025, 0.025, 1.5, kit.seg(10, 6)));
     for (let i = 0; i < 3; i++) {
-      const ring = clayMesh(kit, kit.bag.add(new TorusGeometry(0.82, 0.035, kit.seg(10, 6), kit.seg(96, 48))), colors[i], { roughness: 0.6 });
-      if (i === 0) ring.rotation.x = Math.PI / 2;
-      if (i === 1) ring.rotation.y = Math.PI / 2;
-      gimbal.add(ring);
-      const axis = clayMesh(kit, kit.bag.add(new CylinderGeometry(0.025, 0.025, 1.9, kit.seg(10, 6))), colors[i], { roughness: 0.7 });
-      if (i === 0) axis.rotation.z = Math.PI / 2;
-      if (i === 2) axis.rotation.x = Math.PI / 2;
-      gimbal.add(axis);
+      const ring = clayMesh(kit, ringGeo, colors[i], { roughness: 0.6 }, `ns-ring-${i}`);
+      const axis = clayMesh(kit, axisGeo, colors[i], { roughness: 0.7 }, `ns-axis-${i}`);
+      gimbal.add(ring, axis);
+      rings.push(ring);
+      axes.push(axis);
     }
     kit.root.add(gimbal);
-    orb.shell.scale.set(...SKEW);
+    const bm = new Matrix4().makeRotationFromEuler(new Euler(0.62, 0.95, 0.28));
+    const el = bm.elements; // column-major
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) Bm[i * 3 + j] = el[j * 4 + i];
+    orb.shell.scale.set(SKEW[0], SKEW[1], SKEW[2]);
     // One Newton–Schulz puck per iteration, on an arc at the front of the plinth.
     nsSteps = Math.round(num(params, 'nsSteps', 5, 1, 10));
     pucks = instanced(kit, puckGeo(kit, 0.07, 0.06), instanceClay(kit, { roughness: 0.7 }), nsSteps, 'ns-pucks');
@@ -454,16 +756,16 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
     // Embeddings / LM head / norms stay on AdamW: a satellite sized by their share of parameters.
     if (f > 0) addMoon(ballGeo(kit, 0.055 + 0.14 * f), theme.accent.amber, 1.0, 0.6, 0, 1, 'adamw-moon', BASE + 0.34, 0.01);
   } else {
-    const factored = bool(params, 'factored', true);
+    factored = bool(params, 'factored', true);
     const rand = seeded('adafactor');
     for (let i = 0; i < NF; i++) {
-      R.push(0.35 + rand() * 0.65);
-      C.push(0.35 + rand() * 0.65);
+      R0[i] = 0.35 + rand() * 0.65;
+      C0[i] = 0.35 + rand() * 0.65;
     }
     const pillarGeo = roundedBoxGeo(kit, 1, 1, 1, 0.15);
     pillarGeo.translate(0, 0.5, 0);
     if (factored) {
-      // Rank-1 second moment V ≈ R Cᵀ: row factors (amber) and column factors (teal) on two edges.
+      // Rank-1 second moment V ≈ R Cᵀ / ΣR: row factors (amber) and column factors (teal) on two edges.
       bars = instanced(kit, pillarGeo, instanceClay(kit, { roughness: 0.7 }), NF * 2, 'factor-bars');
       for (let i = 0; i < NF; i++) {
         setColor(bars, i, theme.accent.amber);
@@ -480,53 +782,169 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
     if (bool(params, 'momentum', false)) addMoon(ballGeo(kit, 0.09), theme.accent.cyan, 0.55, 1.2, 0.35, 0.5, 'momentum-moon', orbY);
   }
 
+  // Per-step optimizer state (prev = after the last step, next = after this step's update).
+  const sPrev: AdamState = { mx: 0, my: 0, v: 0 }, sNext: AdamState = { mx: 0, my: 0, v: 0 };
+  /** Adafactor: row / column statistics (or the full grid) before / after this step's update. */
+  const Rp = new Float32Array(NF), Rn = new Float32Array(NF), Cp = new Float32Array(NF), Cn = new Float32Array(NF);
+  const Vp = new Float32Array(NF * NF), Vn = new Float32Array(NF * NF);
+  const foldFactors = (k: number, R: Float32Array, C: Float32Array, V: Float32Array) => {
+    R.fill(0);
+    C.fill(0);
+    V.fill(0);
+    for (let j = Math.max(0, k - 60); j <= k; j++) {
+      const b = j === Math.max(0, k - 60) && j > 0 ? 0 : adafactorBeta(j + 1);
+      for (let i = 0; i < NF; i++) {
+        // Per-step row / column means of g² (a persistent profile times step noise).
+        const r = R0[i] * (0.65 + 0.7 * h01(j * 3.1 + i * 1.7));
+        const c = C0[i] * (0.65 + 0.7 * h01(j * 2.3 + i * 4.1 + 50));
+        R[i] = b * R[i] + (1 - b) * r;
+        C[i] = b * C[i] + (1 - b) * c;
+        if (!factored) for (let q = 0; q < NF; q++) V[i * NF + q] = b * V[i * NF + q] + (1 - b) * r * C0[q] * (0.6 + 0.8 * h01(j * 5.7 + i * 1.3 + q * 7.9));
+      }
+    }
+  };
+  let stateStep = Number.NaN;
+  const loadStep = (k: number) => {
+    if (k === stateStep) return;
+    stateStep = k;
+    if (adam) {
+      adamMoments(k - 1, sPrev);
+      adamMoments(k, sNext);
+    } else if (kind === 'adafactor') {
+      if (k > 0) foldFactors(k - 1, Rp, Cp, Vp);
+      else {
+        Rp.fill(0);
+        Cp.fill(0);
+        Vp.fill(0);
+      }
+      foldFactors(k, Rn, Cn, Vn);
+    }
+  };
+
   const clock = phaseClock();
   let psi = 0; // Muon gimbal precession angle (unwinds to 0 as NS orthogonalises)
   let psi0 = 0;
   let wasSync = false;
   const navy = new Color(CLAY.navy), gold = new Color(theme.accent.gold);
+  const amberC = new Color(theme.accent.amber), creamC = new Color(CLAY.cream);
+  const studMat = studs ? (studs.material as MeshPhysicalMaterial) : null;
+  const P = new Vector3(), Q = new Vector3(), D = new Vector3();
+  const AX_Y = new Vector3(0, 1, 0), AX_Z = new Vector3(0, 0, 1);
   return finishKit(kit, {
     radius: 1.3,
     halo: { ...GLYPH_HALO, color: theme.slot.optimizer },
     update(a) {
-      const sync = a.phase === 'sync';
-      const rate = sync ? 3.5 : a.phase === 'backward' ? 1.3 : 1;
+      const rm = reducedMotion();
+      // Reduced motion holds step 12 mid-update (sync 0.45): bead absorbed, m moved, orb stepped.
+      const phase = rm ? 'sync' : a.phase;
+      const pt = rm ? (kind === 'muon' ? 1 : 0.45) : a.phaseT;
+      const k = rm ? 12 : Math.max(0, a.stepIndex);
+      const sync = phase === 'sync';
+      const bwd = phase === 'backward';
+      const rate = sync ? 3.5 : bwd ? 1.3 : 1;
       const prev = kit.root.userData.optClock ?? 0;
       const ph = clock(a, rate);
       kit.root.userData.optClock = ph;
-      const pulse = sync ? Math.sin(Math.PI * a.phaseT) : 0;
-      for (const mo of moons) {
-        const [x, y, z] = onHoop(mo.r, mo.tilt, mo.cy, mo.phase + ph * mo.speed);
-        mo.m.position.set(x, y, z);
+      const pulse = sync ? Math.sin(Math.PI * pt) : 0;
+      loadStep(k);
+      for (let i = 0; i < moons.length; i++) {
+        const mo = moons[i];
+        if (mo === mMoon) continue;
+        hoopInto(P, mo.r, mo.tilt, mo.cy, mo.phase + ph * mo.speed);
+        mo.m.position.copy(P);
         mo.m.rotation.y = ph;
-        // 8-bit Adam: dequantise (swell) → FP32 update → requantise (snap back).
-        if (kind === 'adam8bit') mo.m.scale.setScalar(sync ? 1 + 0.35 * smoothstep(0, 0.7, a.phaseT) * (a.phaseT < 0.85 ? 1 : 0) : 1);
       }
       if (master) master.scale.setScalar(1 + 0.025 * pulse);
-      orb.shell.rotation.y = ph * 0.4;
-      if (kind === 'adamw') orb.shell.scale.setScalar(1 - 0.12 * pulse); // decoupled weight decay
+      orb.shell.rotation.y = rm ? 0 : ph * 0.4;
+      if (adam && mMoon && vMoon && gradBead) {
+        const q8 = kind === 'adam8bit';
+        // m follows the gradient fast (early in sync), v swells over the whole sync (slow).
+        const em = sync ? smoothstep(0.05, 0.4, pt) : 0;
+        const ev = sync ? smoothstep(0.05, 0.95, pt) : 0;
+        const requant = q8 && sync && pt >= 0.85;
+        let thP = Math.atan2(sPrev.my, sPrev.mx), thN = Math.atan2(sNext.my, sNext.mx);
+        if (thN - thP > Math.PI) thN -= Math.PI * 2;
+        else if (thP - thN > Math.PI) thN += Math.PI * 2;
+        const magP = Math.hypot(sPrev.mx, sPrev.my), magN = Math.hypot(sNext.mx, sNext.my);
+        const vsP = Math.sqrt(sPrev.v), vsN = Math.sqrt(sNext.v);
+        let th: number, mag: number, vs: number;
+        if (q8) {
+          // Stored as 8-bit codes: start on the grid, glide to the FP32 result, snap back on requantise.
+          th = requant ? quantA(thN) : lerp(quantA(thP), thN, em);
+          mag = requant ? quantS(magN) : lerp(quantS(magP), magN, em);
+          vs = requant ? quantS(vsN) : lerp(quantS(vsP), vsN, ev);
+        } else {
+          th = lerp(thP, thN, em);
+          mag = lerp(magP, magN, em);
+          vs = lerp(vsP, vsN, ev);
+        }
+        hoopInto(P, M_R, M_TILT, CY, th);
+        mMoon.m.position.copy(P);
+        mMoon.m.rotation.y = th;
+        const swell = q8 && sync ? 1 + 0.35 * smoothstep(0, 0.7, pt) * (pt < 0.85 ? 1 : 0) : 1;
+        mMoon.m.scale.setScalar((0.5 + 0.7 * Math.min(1, mag)) * swell);
+        vMoon.m.scale.setScalar((0.5 + 0.7 * Math.min(1, vs)) * swell);
+        mMoon.m.userData.ema = mag;
+        vMoon.m.userData.ema = vs;
+        mMoon.m.userData.angle = th;
+        if (studMat) studMat.color.copy(amberC).lerp(creamC, requant ? Math.sin(Math.PI * Math.min(1, (pt - 0.85) / 0.15)) : 0);
+        // Gradient bead: falls onto the m hoop in backward, is absorbed into m early in sync.
+        const ga = gradAngle(k);
+        hoopInto(Q, M_R, M_TILT, CY, ga);
+        if (bwd) {
+          const e = smoothstep(0, 0.9, pt);
+          gradBead.visible = true;
+          gradBead.position.set(lerp(Q.x * 0.4, Q.x, e), lerp(1.3, Q.y, e), lerp(Q.z * 0.4, Q.z, e));
+          gradBead.scale.setScalar(0.6 + 0.4 * gradMag(k));
+        } else if (sync && pt < 0.45) {
+          gradBead.visible = true;
+          gradBead.position.copy(Q);
+          gradBead.scale.setScalar((0.6 + 0.4 * gradMag(k)) * (1 - smoothstep(0.1, 0.45, pt)));
+        } else gradBead.visible = false;
+        // Orb: steps toward m by m̂ / (√v̂ + ε), squeezes for weight decay, then re-centres.
+        const bc1 = 1 - Math.pow(BETA1, k + 1), bc2 = 1 - Math.pow(BETA2, k + 1);
+        const u = magN / bc1 / (Math.sqrt(sNext.v / bc2) + 1e-8);
+        const out = sync ? smoothstep(0.05, 0.4, pt) * (1 - smoothstep(0.6, 0.95, pt)) : 0;
+        hoopInto(D, 1, M_TILT, 0, thN);
+        const d = 0.1 * Math.min(1.2, u) * out;
+        orb.shell.position.set(D.x * d, CY + D.y * d, D.z * d);
+        post.position.x = orb.shell.position.x;
+        post.position.z = orb.shell.position.z;
+        orb.shell.userData.step = d;
+        orb.shell.userData.update = u;
+        if (kind === 'adamw') orb.shell.scale.setScalar(1 - 0.12 * pulse); // decoupled weight decay
+      }
       if (gimbal && pucks) {
         if (sync && !wasSync) psi0 = psi;
-        const idx = Math.min(nsSteps - 1, Math.floor(a.phaseT * nsSteps));
+        const idx = Math.min(nsSteps - 1, Math.floor(pt * nsSteps));
+        let sx = SKEW[0], sy = SKEW[1], sz = SKEW[2];
         if (sync) {
           const applied = idx + 1;
-          let sx = SKEW[0], sy = SKEW[1], sz = SKEW[2];
-          for (let k = 0; k < applied; k++) {
+          for (let s = 0; s < applied; s++) {
             sx = nsStep(sx);
             sy = nsStep(sy);
             sz = nsStep(sz);
           }
-          orb.shell.scale.set(sx, sy, sz);
           psi = psi0 * (1 - applied / nsSteps);
-        } else {
-          orb.shell.scale.set(...SKEW);
-          psi += ph - prev;
-        }
+        } else psi += ph - prev;
+        if (rm) psi = 0;
+        orb.shell.scale.set(sx, sy, sz);
         gimbal.rotation.set(psi * 0.9, psi * 1.3, psi * 0.4);
+        // Rings = columns of M = diag(σ)·Bᵀ: unequal and skewed until σ → 1 makes them orthonormal.
+        for (let i = 0; i < 3; i++) {
+          D.set(sx * Bm[i * 3], sy * Bm[i * 3 + 1], sz * Bm[i * 3 + 2]);
+          const len = D.length();
+          D.multiplyScalar(1 / len);
+          rings[i].quaternion.setFromUnitVectors(AX_Z, D);
+          rings[i].scale.setScalar(len);
+          axes[i].quaternion.setFromUnitVectors(AX_Y, D);
+          axes[i].scale.set(1, len, 1);
+        }
         for (let i = 0; i < nsSteps; i++) {
           const ang = Math.PI / 2 + (i - (nsSteps - 1) / 2) * 0.2;
           let lift: number;
-          if (sync) lift = i === idx ? 0.14 * Math.sin(Math.PI * (a.phaseT * nsSteps - idx)) : 0;
+          if (rm) lift = 0;
+          else if (sync) lift = i === idx ? 0.14 * Math.sin(Math.PI * (pt * nsSteps - idx)) : 0;
           else lift = 0.05 * Math.max(0, Math.sin(ph * 3 - i * 0.9)) ** 2;
           setTRS(pucks, i, Math.cos(ang) * 0.9, BASE + 0.03 + lift, Math.sin(ang) * 0.9);
           setColor(pucks, i, sync && i <= idx ? gold : navy);
@@ -535,20 +953,26 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
       }
       wasSync = sync;
       if (pillars) {
-        const beat = sync ? 1 + 0.2 * Math.sin(a.t * 10) : 1;
-        const r = R.map((v, i) => v * (0.8 + 0.2 * Math.sin(ph * 1.7 + i * 1.1)));
-        const c = C.map((v, j) => v * (0.8 + 0.2 * Math.sin(ph * 1.3 + j * 0.7)));
-        for (let i = 0; i < NF; i++)
+        // The factors ease to this step's EMA during sync, then hold until the next update.
+        const e = sync ? smoothstep(0.1, 0.7, pt) : 0;
+        let sumR = 0;
+        for (let i = 0; i < NF; i++) sumR += lerp(Rp[i], Rn[i], e);
+        const meanR = sumR / NF;
+        for (let i = 0; i < NF; i++) {
+          const r = lerp(Rp[i], Rn[i], e);
           for (let j = 0; j < NF; j++) {
-            const h = bars ? 0.06 + 0.42 * r[i] * c[j] * beat : 0.18 + 0.34 * (0.5 + 0.5 * Math.sin(ph * 2 + i * 1.7 + j * 2.3)) * beat;
+            let h: number;
+            if (bars) h = 0.06 + 0.42 * (meanR > 1e-6 ? (r * lerp(Cp[j], Cn[j], e)) / meanR : 0);
+            else h = 0.06 + 0.42 * lerp(Vp[i * NF + j], Vn[i * NF + j], e);
             const wd = bars ? 0.07 : 0.13;
-            setTRS(pillars, i * NF + j, grid(j), BASE, grid(i), 0, 0, 0, wd, h, wd);
+            setTRS(pillars, i * NF + j, grid(j), BASE, grid(i), 0, 0, 0, wd, Math.min(0.6, h), wd); // stays under the orb
           }
+        }
         commit(pillars);
         if (bars) {
           for (let i = 0; i < NF; i++) {
-            setTRS(bars, i, -0.84, BASE, grid(i), 0, 0, 0, 0.12, r[i] * 0.55, 0.15);
-            setTRS(bars, NF + i, grid(i), BASE, -0.84, 0, 0, 0, 0.15, c[i] * 0.55, 0.12);
+            setTRS(bars, i, -0.84, BASE, grid(i), 0, 0, 0, 0.12, Math.max(0.01, lerp(Rp[i], Rn[i], e) * 0.55), 0.15);
+            setTRS(bars, NF + i, grid(i), BASE, -0.84, 0, 0, 0, 0.15, Math.max(0.01, lerp(Cp[i], Cn[i], e) * 0.55), 0.12);
           }
           commit(bars);
         }
@@ -559,6 +983,37 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
 
 /* ───────────────────────────── Recompute ───────────────────────────── */
 
+/** Activation slabs in the recompute glyph; slabs 1 and 4 are the attention core. */
+const RC_N = 6;
+const rcCore = (i: number) => i === 1 || i === 4;
+/** Slabs full recompute drops for a checkpointedPct (slab 0, the stored input, is always kept). */
+const rcDropCount = (mode: 'none' | 'selective' | 'full', pct: number) => (mode === 'full' ? Math.round((pct / 100) * (RC_N - 1)) : 0);
+const rcWafer = (i: number, mode: 'none' | 'selective' | 'full', fused: boolean) => mode === 'selective' && fused && rcCore(i);
+const rcDropped = (i: number, mode: 'none' | 'selective' | 'full', fused: boolean, nDropped: number) =>
+  mode === 'selective' ? !fused && rcCore(i) : mode === 'full' ? i > 0 && (i * nDropped) % (RC_N - 1) < nDropped : false;
+
+/**
+ * Activation bytes per slab as a share of no recompute, and the peak held at once (all kept slabs
+ * plus the one dropped segment being (re)computed). Per layer the saved activations are
+ * sbh·(34 + 5as/h) (Korthikanti et al. 2022): the attention core (scores, softmax, dropout mask)
+ * is the 5as/h term, the other 34 spread over the remaining slabs. FlashAttention never stores the
+ * core (only O(s) softmax statistics), so its slabs weigh almost nothing.
+ */
+export function activationWeights(mode: 'none' | 'selective' | 'full', checkpointedPct: number, fused: boolean, nHeads: number, seqLen: number, dModel: number, out = new Float32Array(RC_N)): number {
+  const nDropped = rcDropCount(mode, checkpointedPct);
+  const coreW = fused ? 0.5 : Math.min(2000, (5 * Math.max(1, nHeads) * Math.max(1, seqLen)) / Math.max(1, dModel));
+  let fullW = 0, keptW = 0, maxDropW = 0;
+  for (let i = 0; i < RC_N; i++) {
+    out[i] = rcCore(i) ? coreW : 17;
+    fullW += out[i];
+    if (rcWafer(i, mode, fused)) continue;
+    if (rcDropped(i, mode, fused, nDropped)) maxDropW = Math.max(maxDropW, out[i]);
+    else keptW += out[i];
+  }
+  for (let i = 0; i < RC_N; i++) out[i] /= fullW;
+  return (keptW + maxDropW) / fullW;
+}
+
 /**
  * Activation checkpointing: a stack of six clay activation slabs (kept = painted with a flag,
  * dropped = flattened unpainted clay) beside a frosted hourglass.
@@ -568,17 +1023,21 @@ export function buildOptimizer(params: Params, theme: Theme, ctx: VisualBuildCon
  * - Selective drops the attention core (slabs 1, 4); with FlashAttention that core is never
  *   materialised, so they are thin SRAM wafers and nothing is recomputed. Full drops a share of
  *   layers set by checkpointedPct.
+ * - Memory gauge (glass tube, left): activation bytes held now as a share of no-recompute, per
+ *   Korthikanti et al. 2022 (sbh·(34 + 5as/h) per layer, the 5as/h attention core weighted from
+ *   the model's heads, seqLen and dModel, ~0 under FlashAttention). It fills as forward stores
+ *   kept slabs, peaks at the loss, drains in backward as gradients free them (with a bump for each
+ *   recomputed segment) and is empty in sync. The navy ring marks the peak.
  */
 export function buildRecompute(params: Params, theme: Theme, ctx: VisualBuildContext, mode: 'none' | 'selective' | 'full'): VisualHandle {
   const kit = createKit(theme, ctx, `recompute-${mode}`);
   glyphPlinth(kit, 'recompute');
-  const N = 6;
+  const N = RC_N;
   const fused = ctx.sim?.context.kernel?.fusedAttention ?? ctx.config.slots.kernel?.moduleId !== 'eager-attention';
   const pct = mode === 'full' ? num(params, 'checkpointedPct', 100, 0, 100) : 0;
-  const nDropped = mode === 'full' ? Math.round((pct / 100) * (N - 1)) : 0;
-  const core = (i: number) => i === 1 || i === 4;
-  const wafer = (i: number) => mode === 'selective' && fused && core(i);
-  const dropped = (i: number) => (mode === 'selective' ? !fused && core(i) : mode === 'full' ? i > 0 && (i * nDropped) % (N - 1) < nDropped : false);
+  const nDropped = rcDropCount(mode, pct);
+  const wafer = (i: number) => rcWafer(i, mode, fused);
+  const dropped = (i: number) => rcDropped(i, mode, fused, nDropped);
   const load = mode === 'selective' ? (fused ? 0 : 0.45) : mode === 'full' ? nDropped / (N - 1) : 0;
 
   const slabs = instanced(kit, roundedBoxGeo(kit, 0.8, 0.12, 0.8, 0.04), instanceClay(kit, { roughness: 0.72 }), N, 'activations');
@@ -652,10 +1111,35 @@ export function buildRecompute(params: Params, theme: Theme, ctx: VisualBuildCon
   }
   slabs.userData.recomputeLoad = load;
 
+  // Memory gauge: activation bytes held right now, as a share of what no-recompute would hold.
+  const slabW = new Float32Array(N);
+  const peak = activationWeights(mode, pct, fused, ctx.config.model.nHeads, ctx.config.training.seqLen, ctx.config.model.dModel, slabW);
+  const GH = 1.4, GX = -0.97, GZ = -0.2, G0 = BASE + 0.02;
+  const gauge = new Group();
+  gauge.name = 'memory-gauge';
+  gauge.position.set(GX, 0, GZ);
+  kit.root.add(gauge);
+  const tube = mesh(kit, new CylinderGeometry(0.085, 0.085, GH, kit.seg(24, 12), 1, true), glassMat(kit, '#ffffff', { opacity: 0.2 }), 'memory-tube');
+  tube.userData.noShadow = true;
+  tube.position.y = G0 + GH / 2 - 0.01;
+  const fillGeo = kit.bag.add(new CylinderGeometry(0.062, 0.062, 1, kit.seg(20, 10)));
+  fillGeo.translate(0, 0.5, 0);
+  const fill = mesh(kit, fillGeo, clayMat(kit, theme.slot.recompute, { roughness: 0.65 }), 'memory-fill');
+  fill.position.y = G0;
+  const peakRing = clayMesh(kit, kit.bag.add(new TorusGeometry(0.1, 0.014, kit.seg(8, 6), kit.seg(24, 12))), CLAY.navy, { roughness: 0.7 }, 'memory-peak');
+  peakRing.rotation.x = Math.PI / 2;
+  peakRing.position.y = G0 + peak * (GH - 0.04);
+  const foot = clayMesh(kit, puckGeo(kit, 0.12, 0.05), CLAY.navy, { roughness: 0.7 });
+  foot.position.y = BASE + 0.0;
+  gauge.add(tube, fill, peakRing, foot);
+  gauge.userData.peak = peak;
+  gauge.userData.level = 0;
+
   const paint = new Color(theme.slot.recompute), idle = new Color(CLAY_IDLE), cyan = new Color(theme.accent.cyan), tmp = new Color();
-  const layoutSlabs = (a: Pick<Anim, 'phase' | 'phaseT'>) => {
-    const fwd = a.phase === 'forward';
-    const bwd = a.phase === 'backward';
+  const layoutSlabs = (phase: TrainingPhase, phaseT: number) => {
+    const fwd = phase === 'forward';
+    const bwd = phase === 'backward';
+    let mem = 0;
     for (let i = 0; i < N; i++) {
       const y = y0 + i * step;
       const at = (i + 0.5) / N;
@@ -667,22 +1151,32 @@ export function buildRecompute(params: Params, theme: Theme, ctx: VisualBuildCon
       let sy = 1, k = 1;
       if (dropped(i)) {
         // Forward computes it (flash) then frees it; backward recomputes it just ahead of the gradient.
-        const g = fwd ? gaussBump(a.phaseT - at, 90) : bwd ? gaussBump(1 - a.phaseT - at - 0.07, 90) : 0;
+        const g = fwd ? gaussBump(phaseT - at, 90) : bwd ? gaussBump(1 - phaseT - at - 0.07, 90) : 0;
         sy = lerp(0.45, bwd ? 1.15 : 1.05, g);
         k = g;
-      } else if (fwd) sy = 1 + 0.25 * gaussBump(a.phaseT - at, 90);
+        mem += slabW[i] * g;
+      } else {
+        if (fwd) sy = 1 + 0.25 * gaussBump(phaseT - at, 90);
+        // Stored once the forward pass reaches it; freed once its gradient has been computed.
+        const held = fwd ? smoothstep(at - 0.06, at, phaseT) : phase === 'loss' ? 1 : bwd ? smoothstep(at - 0.06, at, 1 - phaseT) : 0;
+        mem += slabW[i] * held;
+      }
       setTRS(slabs, i, -0.38, y, 0, 0, 0, 0, 1, sy, 1);
       setColor(slabs, i, tmp.copy(idle).lerp(paint, k));
     }
     commit(slabs, true);
+    fill.scale.y = Math.max(1e-3, Math.min(1, mem) * (GH - 0.04));
+    gauge.userData.level = mem;
   };
-  layoutSlabs({ phase: 'loss', phaseT: 0 });
+  layoutSlabs('loss', 0);
   return finishKit(kit, {
     radius: 1.3,
     halo: { ...GLYPH_HALO, color: theme.slot.recompute },
     update(a) {
-      layoutSlabs(a);
-      const bwd = a.phase === 'backward';
+      // Reduced motion holds the loss-time pose: every kept activation stored, the hourglass upright.
+      const rm = reducedMotion();
+      layoutSlabs(rm ? 'loss' : a.phase, rm ? 0 : a.phaseT);
+      const bwd = !rm && a.phase === 'backward';
       const turning = bwd && load > 0;
       bulbs.rotation.x = turning ? Math.PI * Math.min(1, a.phaseT * 5) : 0;
       if (sand) sand.visible = turning;
@@ -711,6 +1205,31 @@ function boxEdges(centres: [number, number, number][], cx: number, cy: number, c
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(out, 3));
   return g;
+}
+
+/** Work slots per stage per pass: m micro-batches, or v·m shorter chunk slots when interleaved. */
+export function pipeWork(m: number, sched: string, v: number): number {
+  return sched === 'interleaved' ? m * Math.max(1, v) : m;
+}
+/** Total slots in one pass: the work plus the fill / drain (p − 1, or ⌊(p − 1)/2⌋ for DualPipe). */
+export function pipeSlots(p: number, m: number, sched: string, v: number): number {
+  return pipeWork(m, sched, v) + (sched === 'dualpipe' ? Math.floor((p - 1) / 2) : p - 1);
+}
+/** First slot stage s works in: forward fills bottom-up, backward top-down, DualPipe from both ends. */
+export function stageStart(s: number, p: number, sched: string, backward: boolean): number {
+  if (sched === 'dualpipe') return Math.min(s, p - 1 - s);
+  return backward ? p - 1 - s : s;
+}
+/** Idle share of a pass, (slots − work) / slots: (p − 1)/(m + p − 1) for 1F1B (Narayanan et al. 2021). */
+export function pipeBubble(p: number, m: number, sched: string, v: number): number {
+  if (p <= 1) return 0;
+  const s = pipeSlots(p, m, sched, v);
+  return (s - pipeWork(m, sched, v)) / s;
+}
+/** Soft 0/1 occupancy of a stage at slot time τ, busy over [start, start + work). */
+export function stageBusy(tau: number, start: number, work: number): number {
+  const e = 0.2;
+  return smoothstep(start - e, start + e, tau) * (1 - smoothstep(start + work - e, start + work + e, tau));
 }
 
 /**
@@ -746,6 +1265,13 @@ export function rankBrickSize(nx: number, ny: number, nz: number): { cx: number;
  * - CP adds a teal ring-attention collar with sequence beads; EP (MoE only) magenta all-to-all X
  *   rods between DP ranks; interleaved PP chunk ticks and several crests; DualPipe two opposing
  *   waves with dual collars on the PP rods.
+ * - Gradient tiers start unequal across DP ranks (each rank's own data shard) and equalise when
+ *   reduced: all-reduce in sync for DDP / ZeRO-1, reduce-scatter in backward for ZeRO-2/3. Sync
+ *   lights grads first (DDP / ZeRO-1), then the optimizer step, then the weight all-gather
+ *   (ZeRO-1/2); the DP rods pulse with that traffic.
+ * - PP > 1: stages wait in the pipeline bubble (dimmed) per the schedule's fill / drain from the
+ *   real stage and micro-batch counts, a micro-batch bead rides each busy stage, and the PP rods
+ *   pulse at hand-offs; TP rods pulse with the per-sub-block all-reduces.
  */
 export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildContext, zero: 0 | 1 | 2 | 3): VisualHandle {
   const kit = createKit(theme, ctx, `parallel-zero${zero}`);
@@ -840,11 +1366,17 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
         if (z + 1 < nz) links.push({ p, d: [0, 0, sz], col: theme.accent.gold });
       }
   const rodGeo = kit.bag.add(new CylinderGeometry(1, 1, 1, kit.seg(8, 6)));
+  // Per rod: its axis (0 TP, 1 PP, 2 DP) and the PP row of its lower end, for the comm pulses.
+  const rodAxis = new Int8Array(links.length), rodRow = new Int8Array(links.length);
+  let rods: InstancedMesh | null = null;
   if (links.length) {
-    const rods = instanced(kit, rodGeo, instanceClay(kit, { roughness: 0.7 }), links.length, 'axis-links');
+    rods = instanced(kit, rodGeo, instanceClay(kit, { roughness: 0.7 }), links.length, 'axis-links');
+    const pitchY = sy;
     links.forEach((l, k) => {
-      setAlong(rods, k, l.p[0] + l.d[0] / 2, l.p[1] + l.d[1] / 2, l.p[2] + l.d[2] / 2, l.d[0], l.d[1], l.d[2], rodR, Math.hypot(l.d[0], l.d[1], l.d[2]), rodR);
-      setColor(rods, k, l.col);
+      setAlong(rods!, k, l.p[0] + l.d[0] / 2, l.p[1] + l.d[1] / 2, l.p[2] + l.d[2] / 2, l.d[0], l.d[1], l.d[2], rodR, Math.hypot(l.d[0], l.d[1], l.d[2]), rodR);
+      setColor(rods!, k, l.col);
+      rodAxis[k] = l.d[0] !== 0 ? 0 : l.d[1] !== 0 ? 1 : 2;
+      rodRow[k] = Math.round(l.p[1] / pitchY + (ny - 1) / 2);
     });
     commit(rods, true);
     spin.add(rods);
@@ -907,62 +1439,163 @@ export function buildParallelism(params: Params, theme: Theme, ctx: VisualBuildC
   foot.position.y = BASE + 0.03 - spin.position.y;
   spin.add(foot);
 
-  const cream = new Color(CLAY.cream), coral = new Color(theme.accent.coral), tmp = new Color();
+  // Pipeline schedule (Narayanan et al. 2021): with p stages and m micro-batches per step, stage s
+  // works for m slots out of S = m + p − 1 and idles for the rest (the bubble); interleaving with v
+  // chunks gives each stage v·m shorter slots in the same span, DualPipe feeds micro-batches from
+  // both ends so no stage waits more than ⌊(p−1)/2⌋ slots. Rows sample the real stages.
+  const pReal = Math.max(1, Math.round(pp));
+  const dpReal = Math.max(1, dp);
+  const mReal = Math.max(1, Math.round(ctx.sim?.context.derived?.microBatchesPerStep ?? ctx.config.training.globalBatchSeqs / (dpReal * Math.max(1, ctx.config.training.microBatchSeqs))));
+  const vReal = Math.max(1, Math.round(virtualStages));
+  const slotsS = pipeSlots(pReal, mReal, sched, vReal);
+  const workW = pipeWork(mReal, sched, vReal);
+  const rowStage = new Int16Array(ny);
+  for (let r = 0; r < ny; r++) rowStage[r] = ny > 1 ? Math.round((r * (pReal - 1)) / (ny - 1)) : 0;
+  const busy = new Float32Array(ny);
+  const mbIndex = new Int32Array(ny);
+  spin.userData.pipe = { p: pReal, m: mReal, slots: slotsS, bubble: pipeBubble(pReal, mReal, sched, vReal) };
+  // One micro-batch bead per stage row, left of the lattice: it sits on the stage while it works
+  // and is handed to the next stage (forward up, backward down).
+  let beads: InstancedMesh | null = null;
+  const beadX = -lx / 2 - 0.09;
+  if (ny > 1) {
+    beads = instanced(kit, ballGeo(kit, Math.min(0.06, cy * 0.3)), instanceClay(kit, { roughness: 0.6 }), ny, 'microbatch-beads');
+    spin.add(beads);
+  }
+  // Per-DP-rank local gradient size: different data shards → different gradients until reduced.
+  const LOCAL_GRAD = [1.15, 0.8, 1.1, 0.7];
+
+  const cream = new Color(CLAY.cream), coral = new Color(theme.accent.coral), idleC = new Color(CLAY_IDLE), gold = new Color(theme.accent.gold), tmp = new Color();
+  const rodCols = [new Color(theme.accent.cyan), new Color(theme.accent.magenta), new Color(theme.accent.gold)];
   const clock = phaseClock();
   const bump = (row: number, w: number) => (w < 0 ? 0 : Math.exp(-(((row + 0.5) / ny - w) ** 2) * 20));
+  /** Smooth 0 → 1 → 0 window over [a, b] of the phase. */
+  const win = (x: number, a: number, b: number) => (x <= a || x >= b ? 0 : Math.sin((Math.PI * (x - a)) / (b - a)));
   // Wave crests per frame, preallocated (interleaved runs up to 4 forward crests).
   const fwdWaves = new Float32Array(4);
   const backWaves = new Float32Array(1);
+  // Reduced-motion still: the moment each stage is most characteristic.
+  const RM_PHASE: TrainingPhase = zero === 3 ? 'forward' : zero === 2 ? 'backward' : 'sync';
+  const RM_T = zero >= 2 ? 0.5 : 0.25;
   return finishKit(kit, {
     radius: 1.3,
     halo: { ...GLYPH_HALO, color: theme.slot.parallelism },
     update(a) {
-      spin.rotation.y = Math.sin(a.t * 0.3) * 0.5;
-      const sync = a.phase === 'sync';
-      const fb = a.phase === 'forward' || a.phase === 'backward';
-      const bwd = a.phase === 'backward';
+      const rm = reducedMotion();
+      const phase = rm ? RM_PHASE : a.phase;
+      const pt = rm ? RM_T : a.phaseT;
+      const act = rm ? 1 : a.activity;
+      spin.rotation.y = rm ? 0.35 : Math.sin(a.t * 0.3) * 0.5;
+      const sync = phase === 'sync';
+      const fb = phase === 'forward' || phase === 'backward';
+      const bwd = phase === 'backward';
       // Wave crests: forward rises through the stages, backward falls; interleaved runs several
       // chunk crests, DualPipe one each way at once.
-      const main = a.phase === 'forward' ? a.phaseT : bwd ? 1 - a.phaseT : -1;
+      const main = phase === 'forward' ? pt : bwd ? 1 - pt : -1;
       let nF = 0, nB = 0;
       if (fb) {
         if (sched === 'dualpipe') {
-          fwdWaves[nF++] = a.phaseT;
-          backWaves[nB++] = 1 - a.phaseT;
+          fwdWaves[nF++] = pt;
+          backWaves[nB++] = 1 - pt;
         } else if (sched === 'interleaved') {
           for (let k = 0; k < vStages; k++) fwdWaves[nF++] = (main + k) / vStages;
         } else fwdWaves[nF++] = main;
       }
       kit.root.userData.waveCount = nF + nB;
-      const pulse = sync ? 0.5 + 0.5 * Math.sin(a.t * 10) : 0;
+      // Pipeline occupancy per row (1 busy, 0 in the bubble).
+      const tau = pt * slotsS;
+      let busySum = 0;
+      for (let r = 0; r < ny; r++) {
+        if (!fb || ny <= 1) {
+          busy[r] = 1;
+          mbIndex[r] = 0;
+        } else {
+          const st = stageStart(rowStage[r], pReal, sched, bwd);
+          busy[r] = stageBusy(tau, st, workW);
+          mbIndex[r] = Math.max(0, Math.floor(tau - st));
+        }
+        busySum += busy[r];
+      }
+      spin.userData.busy = busySum / ny;
+      const optWin = sync ? win(pt, 0.35, 0.75) : 0;
       for (let j = 0; j < rest.length; j++) {
         const s = rest[j];
         let gF = 0, gB = 0;
         for (let k = 0; k < nF; k++) gF = Math.max(gF, bump(s.row, fwdWaves[k]));
         for (let k = 0; k < nB; k++) gB = Math.max(gB, bump(s.row, backWaves[k]));
-        gF *= a.activity;
-        gB *= a.activity;
+        gF *= act;
+        gB *= act;
         const g = Math.max(gF, gB);
-        let w = s.w, ox = s.ox, sh = 1;
+        let w = s.w, ox = s.ox, sh = 1, glow = gF;
         // ZeRO-3: per-layer weight all-gather as the stage computes (forward and backward).
         if (s.k === 0 && zero === 3 && fb) {
           w = lerp(s.w, cx, g);
           ox = lerp(s.ox, 0, g);
         }
-        // ZeRO-2+: the full layer gradient appears in backward, then reduce-scatters to its shard.
-        if (s.k === 1 && zero >= 2 && bwd) {
-          w = lerp(s.w, cx, g);
-          ox = lerp(s.ox, 0, g);
+        if (s.k === 1) {
+          // Each DP rank's local gradient differs (its own data shard) until it is reduced: DDP /
+          // ZeRO-1 all-reduce it in sync, ZeRO-2+ reduce-scatter it as soon as the layer is done.
+          const zIdx = Math.round(s.z / sz + (nz - 1) / 2);
+          const lf = nz > 1 ? LOCAL_GRAD[zIdx & 3] : 1;
+          const rowc = (s.row + 0.5) / ny;
+          if (zero >= 2) {
+            if (bwd) {
+              w = lerp(s.w, cx, g);
+              ox = lerp(s.ox, 0, g);
+              sh = lerp(1, lf, g);
+            }
+          } else if (bwd) sh = lerp(1, lf, smoothstep(rowc + 0.12, rowc - 0.12, 1 - pt));
+          else if (sync) {
+            sh = lerp(lf, 1, smoothstep(0.05, 0.5, pt));
+            glow = win(pt, 0, 0.55) * act;
+          }
         }
-        if (s.k === 2 && zero >= 1 && sync) sh = 1 + 0.3 * pulse * a.activity;
+        if (s.k === 2 && sync) {
+          sh = 1 + 0.3 * optWin * act;
+          glow = optWin * act;
+        }
+        if (s.k === 0 && sync) glow = (zero === 1 || zero === 2 ? win(pt, 0.65, 1) : 0.6 * optWin) * act;
         setTRS(slabs, j, s.x + ox, s.y, s.z, 0, 0, 0, w * 0.92, h * 0.84 * sh, cz);
-        const glow = sync ? (0.5 + 0.3 * Math.sin(a.t * 10)) * a.activity : gF;
-        setColor(slabs, j, tmp.copy(kinds[s.k]).lerp(cream, 0.55 * glow).lerp(coral, 0.5 * gB));
+        tmp.copy(kinds[s.k]).lerp(cream, 0.55 * glow).lerp(coral, 0.5 * gB);
+        // Stages waiting in the pipeline bubble sit dim.
+        if (fb && ny > 1) tmp.lerp(idleC, 0.65 * (1 - busy[s.row]));
+        setColor(slabs, j, tmp);
       }
       commit(slabs, true);
+      if (rods) {
+        // Comm pulses: TP all-reduces twice per sub-block pass (Megatron f / g), PP hands
+        // activations up (forward) or gradients down (backward) between stages, DP reduces
+        // gradients in sync (DDP / ZeRO-1), all-gathers updated shards (ZeRO-1/2) or all-gathers
+        // and reduce-scatters layer by layer in the passes (ZeRO-3 / ZeRO-2).
+        const strobe = slotsS <= 12;
+        const frac = tau - Math.floor(tau);
+        const tpBeat = strobe ? Math.pow(0.5 + 0.5 * Math.cos(Math.PI * 4 * frac), 6) : 0.5;
+        const ppBeat = strobe ? Math.pow(0.5 + 0.5 * Math.cos(Math.PI * 2 * frac), 8) : 0.6;
+        for (let k = 0; k < rodAxis.length; k++) {
+          const ax = rodAxis[k], r = rodRow[k];
+          let q = 0;
+          if (ax === 0) q = fb ? busy[r] * tpBeat : 0;
+          else if (ax === 1) q = fb ? Math.min(busy[r], busy[Math.min(ny - 1, r + 1)]) * ppBeat : 0;
+          else if (sync) q = (zero <= 1 ? win(pt, 0, 0.55) : 0) + (zero === 1 || zero === 2 ? win(pt, 0.65, 1) : 0);
+          else if (fb) q = zero === 3 || (zero === 2 && bwd) ? bump(r, main) : 0;
+          tmp.copy(rodCols[ax]).lerp(bwd && ax === 1 ? coral : cream, 0.7 * q * act);
+          setColor(rods, k, tmp);
+        }
+        commit(rods, true);
+      }
+      if (beads) {
+        const many = slotsS > 16;
+        for (let r = 0; r < ny; r++) {
+          const b = busy[r];
+          const y = at(r, ny, sy);
+          setTRS(beads, r, beadX, y, 0, 0, 0, 0, Math.max(1e-3, fb ? b : 0));
+          setColor(beads, r, many || (mbIndex[r] & 1) === 0 ? cream : gold);
+        }
+        commit(beads, true);
+      }
       if (cpBeads) {
         // Ring attention: KV blocks circulate one way in forward, back the other way in backward.
-        const ph = clock(a, a.phase === 'forward' ? 1 : bwd ? -1 : 0.2);
+        const ph = rm ? 0 : clock(a, phase === 'forward' ? 1 : bwd ? -1 : 0.2);
         const n = cpBeads.count;
         for (let i = 0; i < n; i++) {
           const ang = (i / n) * Math.PI * 2 + ph * 1.5;

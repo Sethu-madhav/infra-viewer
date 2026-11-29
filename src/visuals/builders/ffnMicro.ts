@@ -1,12 +1,13 @@
-import { Color, Mesh, TubeGeometry, type InstancedMesh } from 'three';
+import { Color, Mesh, TubeGeometry, Vector3, type InstancedMesh } from 'three';
 import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { FnCurve } from '../lib/geo';
-import { bool, clamp, num } from '../lib/params';
+import { bool, clamp, clamp01, num } from '../lib/params';
 import { hash01, pickK } from '../lib/rng';
 import { CLAY } from '../theme';
+import { reducedMotion } from '@/ui/motion';
 import { CLAY_IDLE, ballGeo, clayMesh, instanceClay, plinth, roundedBoxGeo, wrap01 } from '../lib/clay';
 
 import { ACT, type Act } from './ffn';
@@ -39,25 +40,41 @@ function barRow(kit: Kit, n: number, width: number, y: number, z: number, color:
 }
 
 const _dim = new Color(CLAY_IDLE);
-function setBars(r: BarRow, vals: Float32Array, scale: number, dim: (v: number) => boolean = () => false): void {
+const _tmp = new Color();
+/**
+ * How `setBars` draws the channels flagged in `mask`: 0 ignore the mask, 1 a flat bone stub (the
+ * value is exactly zero: ReLU), 2 idle-tinted at their true height (a shut gate / GELU's small
+ * negative tail: nearly, but not exactly, zero). `fade` (0..1 per bar) lerps the rest toward idle.
+ */
+function setBars(r: BarRow, vals: Float32Array, scale: number, mask: Uint8Array | null = null, mode: 0 | 1 | 2 = 0, fade: Float32Array | null = null): void {
   for (let i = 0; i < r.n; i++) {
     const v = vals[i] * scale;
-    const off = dim(vals[i]);
-    const h = off ? 0.08 : Math.max(0.06, Math.abs(v));
-    const y = r.y + 0.05 + (v >= 0 || off ? h / 2 : -h / 2 - 0.1);
+    const m = mask !== null && mask[i] === 1 ? mode : 0;
+    const flat = m === 1;
+    const h = flat ? 0.08 : Math.max(0.06, Math.abs(v));
+    const y = r.y + 0.05 + (v >= 0 || flat ? h / 2 : -h / 2 - 0.1);
     setTRS(r.mesh, i, r.x0 + i * r.dx, y, r.z, 0, 0, 0, r.dx * 0.66, h, 0.3);
-    setColor(r.mesh, i, off ? _dim : r.color);
+    setColor(r.mesh, i, m !== 0 ? _dim : fade !== null ? _tmp.copy(r.color).lerp(_dim, fade[i]) : r.color);
   }
   commit(r.mesh, true);
 }
 
 /**
  * FFN micro: x → Up (and Gate) → act ⊙ Up → Down, each vector a shelf of clay bars, re-sampled every
- * step. The hidden shelves widen with d_ff / d_model. Gated (SwiGLU / GeGLU): Up stands in front and
- * Gate behind, and a cream ball per unit rises from each, converging onto its product bar (the
- * elementwise ⊙). Ungated (plain MLP): one Up shelf whose balls rise into act(Up); ReLU's clipped
- * negatives sit flat as bone stubs, and with biases on thin gold bias bars line the Up and Down
- * shelves. The activation curve stands at the side as a clay tube on a little board with a ball riding it.
+ * step from deterministic per-channel pre-activations. The hidden shelves widen with d_ff / d_model.
+ * Gated (SwiGLU / GeGLU, Shazeer 2020): Up stands in front and Gate (pre-activation g) behind, and a
+ * cream ball per unit rises from each, converging onto its product bar. Half-way up they cross the
+ * activation: each ball leaves scaled by |act(g)| / act(2), so channels with g < 0 (SiLU dips to
+ * −0.278 at g ≈ −1.28, GELU to −0.17 at g ≈ −0.75) shrink to about zero, and their product bars
+ * (Up · act(g), true height) are idle-tinted: the gate is shut. Ungated (plain MLP): one Up shelf
+ * whose balls rise into act(Up); ReLU zeroes every non-positive channel (its ball vanishes at the
+ * activation and its product sits flat as a bone stub), GELU passes Φ(u) of each value. Backward
+ * (balls descending) scales each gradient by the local derivative: dead ReLU channels pass nothing
+ * and their Up bars go idle (no gradient reaches those W_up columns), GELU's negative channels a
+ * small gradient; gated, the Up gradient is scaled by act(g) and the Gate gradient by u·act′(g).
+ * With biases on, thin gold bias bars line the Up and Down shelves. The activation curve stands at
+ * the side as a clay tube on a little board with a ball riding it; at high quality every channel's
+ * pre-activation sits on the curve as a dot (cream when open / positive, idle when shut / negative).
  */
 export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildContext, act: Act, gated: boolean): VisualHandle {
   const kit = createKit(theme, ctx, `${act}-${gated ? 'glu' : 'mlp'}-micro`);
@@ -98,12 +115,45 @@ export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   const xv = new Float32Array(D), uv = new Float32Array(F), gv = new Float32Array(F), pv = new Float32Array(F), dv = new Float32Array(D);
   const f = ACT[act];
   const clip = act === 'relu';
+  /** act′(x): exact for ReLU (0 / 1), a central difference for SiLU / GELU. */
+  const dAct = (x: number) => (clip ? (x > 0 ? 1 : 0) : (f(x + 1e-3) - f(x - 1e-3)) / 2e-3);
+  // Largest |act(g)| over the sampled gate range g ∈ [−2, 2] (SiLU 1.76, GELU 1.95): the open gate.
+  const ACT_MAX = Math.abs(f(2));
+  /** Per channel: 1 when the gate is shut (g < 0) or the pre-activation is negative (ungated). */
+  const closed = new Uint8Array(F);
+  /** Forward factor a value leaves the activation with (0..1). */
+  const pass = new Float32Array(F);
+  /** Backward factor on the Up / Gate gradient (0..1), and 1 − Up factor (how dark W_up's column stays). */
+  const gUp = new Float32Array(F), gGate = new Float32Array(F), upFade = new Float32Array(F);
+  // At high quality every channel's pre-activation is marked on the activation curve.
+  const actPts = kit.low ? null : instanced(kit, ballGeo(kit, 0.065), instanceClay(kit, { roughness: 0.6 }), F, 'act-points');
+  const PX = 6.6, PY = 0.4;
+  const plotPoint = (x: number, out: { set(x: number, y: number, z: number): unknown }) => out.set(PX + x * 0.2, PY + f(x) * 0.32, 0);
+  const pt = new Vector3();
+  const idleC = new Color(CLAY_IDLE), creamC = new Color(CLAY.cream);
+  let upDark = false;
   const resample = (seed: number) => {
     for (let i = 0; i < D; i++) xv[i] = (hash01(seed, i) - 0.5) * 2;
     for (let i = 0; i < F; i++) {
       uv[i] = (hash01(seed + 7, i) - 0.5) * 2.4;
       gv[i] = (hash01(seed + 13, i) - 0.5) * 4;
-      pv[i] = gated ? uv[i] * f(gv[i]) : f(uv[i]);
+      if (gated) {
+        const ag = f(gv[i]);
+        pv[i] = uv[i] * ag;
+        closed[i] = gv[i] < 0 ? 1 : 0;
+        // ∂(u·act(g))/∂u = act(g) and ∂/∂g = u·act′(g) (|u|·|act′| ≤ 1.2 · 1.1).
+        pass[i] = Math.min(1, Math.abs(ag) / ACT_MAX);
+        gUp[i] = pass[i];
+        gGate[i] = Math.min(1, Math.abs(uv[i] * dAct(gv[i])) / 1.3);
+      } else {
+        pv[i] = f(uv[i]);
+        closed[i] = uv[i] <= 0 ? 1 : 0;
+        // ReLU passes 0 or 1; GELU(u) / u = Φ(u), the share of the value that gets through.
+        pass[i] = clip ? (uv[i] > 0 ? 1 : 0) : Math.abs(uv[i]) < 1e-6 ? 0.5 : Math.min(1, pv[i] / uv[i]);
+        gUp[i] = Math.min(1, Math.abs(dAct(uv[i])));
+        gGate[i] = 0;
+      }
+      upFade[i] = 1 - gUp[i];
     }
     for (let i = 0; i < D; i++) {
       let s = 0;
@@ -111,11 +161,20 @@ export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildCont
       dv[i] = s * 0.6 * Math.sqrt(16 / F);
     }
     setBars(xRow, xv, 0.7);
-    setBars(upRow, uv, 0.7);
+    setBars(upRow, uv, 0.7, null, 0, upDark ? upFade : null);
     if (gateRow) setBars(gateRow, gv, 0.35);
-    // ReLU zeroes every non-positive pre-activation: those product bars sit flat as bone stubs.
-    setBars(prodRow, pv, 0.7, clip && !gated ? (v) => v <= 0 : undefined);
+    // ReLU zeroes every non-positive pre-activation (flat bone stubs); a shut gate or GELU's negative
+    // tail leaves a small true value, idle-tinted.
+    setBars(prodRow, pv, 0.7, closed, clip && !gated ? 1 : 2);
     setBars(downRow, dv, 0.9);
+    if (actPts) {
+      for (let i = 0; i < F; i++) {
+        plotPoint(gated ? gv[i] : uv[i], pt);
+        setTRS(actPts, i, pt.x, pt.y, 0.09);
+        setColor(actPts, i, closed[i] ? idleC : creamC);
+      }
+      commit(actPts, true);
+    }
   };
   resample(0);
   // ⊙ tokens: one cream ball per hidden unit (two when gated: one from Up, one from Gate).
@@ -123,14 +182,13 @@ export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   const balls = instanced(kit, ballGeo(kit, 0.09), clayMat(kit, CLAY.cream, { roughness: 0.6 }), NB, 'product-balls');
   kit.root.add(balls);
   // Activation plot: the curve as a clay tube on a small standing board.
-  const PX = 6.6, PY = 0.4;
   const board = clayMesh(kit, roundedBoxGeo(kit, 2.0, 2.0, 0.16, 0.07), CLAY.boneLight, { roughness: 0.85 }, 'plot-board');
   board.position.set(PX, PY + 0.3, -0.2);
   const standH = PY - 0.7 - TOP;
   const stand = clayMesh(kit, roundedBoxGeo(kit, 0.3, standH, 0.3, 0.08), CLAY.bone, { roughness: 0.85 }, 'plot-stand');
   stand.position.set(PX, TOP + standH / 2, -0.2);
   kit.root.add(board, stand);
-  const plotPoint = (x: number, out: { set(x: number, y: number, z: number): unknown }) => out.set(PX + x * 0.2, PY + f(x) * 0.32, 0);
+  if (actPts) kit.root.add(actPts);
   const plot = new FnCurve((t, out) => {
     plotPoint(-4 + 8 * t, out);
     return out;
@@ -147,20 +205,35 @@ export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildCont
     radius: 6.5,
     update(a) {
       const s = a.stepIndex < 0 ? Math.floor(a.t / 3) : a.stepIndex;
+      const dark = a.phase === 'backward';
       if (s !== last) {
         last = s;
+        upDark = dark;
         resample(s + 1);
+      } else if (dark !== upDark) {
+        // Backward: W_up columns whose activation passes no gradient stay dark.
+        upDark = dark;
+        setBars(upRow, uv, 0.7, null, 0, upDark ? upFade : null);
       }
-      const u = wrap01(a.flow * 0.45);
+      const down = a.dir < 0;
+      // Reduced motion holds the end of the pass: every ball just past the activation (forward) or
+      // just below it (backward), sized by what got through.
+      const u = reducedMotion() ? (down ? 0.05 : 0.62) : wrap01(a.flow * 0.45);
       for (let i = 0; i < F; i++) {
         const t = wrap01(u + hash01(i, 5) * 0.35);
         const x = upRow.x0 + i * upRow.dx;
         const y = Y0 + t * (Y1 - Y0);
+        // Half-way up the balls cross the activation: forward values leave it scaled by `pass`;
+        // backward gradients (descending) leave it scaled by the local derivative.
+        const k = clamp01((t - 0.48) / 0.14);
+        const past = k * k * (3 - 2 * k);
+        const sUp = Math.max(0.001, down ? gUp[i] + (1 - gUp[i]) * past : 1 + (pass[i] - 1) * past);
         if (gated) {
+          const sGate = Math.max(0.001, down ? gGate[i] + (1 - gGate[i]) * past : sUp);
           // Up (front) and Gate (back) balls converge in z as they rise and meet on the product bar.
-          setTRS(balls, i, x, y, 0.6 * (1 - t));
-          setTRS(balls, F + i, x, y, -0.6 * (1 - t));
-        } else setTRS(balls, i, x, y, 0.45 * Math.sin(t * Math.PI) + 0.3 * (1 - t));
+          setTRS(balls, i, x, y, 0.6 * (1 - t), 0, 0, 0, sUp);
+          setTRS(balls, F + i, x, y, -0.6 * (1 - t), 0, 0, 0, sGate);
+        } else setTRS(balls, i, x, y, 0.45 * Math.sin(t * Math.PI) + 0.3 * (1 - t), 0, 0, 0, sUp);
       }
       commit(balls);
       const x = -4 + 8 * wrap01(a.flow * 0.25);
@@ -177,6 +250,10 @@ export function buildFfnMicro(params: Params, theme: Theme, ctx: VisualBuildCont
  * hot experts' stacks cross the bar: those cubes turn coral and so do their matrix cells (the token
  * is dropped). Each token's top-k cells pop forward in gold, deeper for larger gate weights. Shared
  * experts are coral columns on the right, past a gap, where every token's cell pops forward.
+ * Load is counted per micro-batch, because capacity C·T·K/E is a per-batch buffer (Switch, Fedus et
+ * al. 2021). Backward only reaches the experts a token was kept by: kept cells turn the backward
+ * colour, dropped (overflow) cells go slate grey (that token skipped the expert, residual only) and
+ * unpicked cells stay idle; the shared columns pop on forward and backward alike.
  * When E is larger than the board (24 columns), top-k scales with it.
  */
 export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
@@ -220,6 +297,14 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   capLine.position.set(0, Math.min(5.6, SHELF + capacity * PITCH), 0.32);
   kit.root.add(capLine);
   const idle = new Color(CLAY_IDLE), hot = new Color(theme.accent.gold), load = new Color(theme.accent.teal), over = new Color(theme.accent.coral);
+  const grad = new Color(theme.phase.backward), skipped = new Color(CLAY.slate);
+  /** Per cell: 0 not picked, 1 picked and kept, 2 picked but over capacity (dropped). */
+  const state = new Uint8Array(T * E);
+  let bwdPaint = false;
+  const paintCells = () => {
+    for (let i = 0; i < T * E; i++) setColor(cells, i, state[i] === 1 ? (bwdPaint ? grad : hot) : state[i] === 2 ? (bwdPaint ? skipped : over) : idle);
+    commit(cells, true);
+  };
   // Zipf popularity: expert of rank r has weight 1 / (r + 1); ranks are a fixed shuffle so the hot
   // experts are spread across the board.
   const logW = new Float32Array(E);
@@ -232,6 +317,7 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   let last = -1;
   const route = (seed: number) => {
     counts.fill(0);
+    state.fill(0);
     for (let t = 0; t < T; t++)
       for (let e = 0; e < E; e++) {
         setTRS(cells, t * E + e, x0 + e * cw, yTop - t * ch, 0, 0, 0, 0, cw * 0.78, ch * 0.76, 0.14);
@@ -255,10 +341,10 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
         // Gate weight sets how far the cell pops out; overflow past capacity tints it coral (dropped).
         const depth = 0.18 + 0.16 * (w[i] / wMax);
         setTRS(cells, t * E + e, x0 + e * cw, yTop - t * ch, depth / 2 - 0.01, 0, 0, 0, cw * 0.78, ch * 0.76, depth);
-        setColor(cells, t * E + e, counts[e] > capacity ? over : hot);
+        state[t * E + e] = counts[e] > capacity ? 2 : 1;
       }
     }
-    commit(cells, true);
+    paintCells();
     let j = 0;
     const s = Math.min(cw * 0.66, PITCH * 0.86);
     for (let e = 0; e < E; e++)
@@ -281,16 +367,26 @@ export function buildMoeMicro(params: Params, theme: Theme, ctx: VisualBuildCont
   return finishKit(kit, {
     radius: 6,
     update(a) {
-      const s = a.stepIndex < 0 ? Math.floor(a.t / 2) : a.stepIndex * 3 + (a.phase === 'forward' ? Math.min(2, Math.floor(a.phaseT * 3)) : 0);
+      // Forward re-routes each third (three micro-batches); loss / backward / sync keep the last one.
+      // Reduced motion routes once per step (the last micro-batch) rather than flicking three times.
+      const s = a.stepIndex < 0 ? Math.floor(a.t / 2) : a.stepIndex * 3 + (a.phase === 'forward' && !reducedMotion() ? Math.min(2, Math.floor(a.phaseT * 3)) : 2);
+      const bwd = a.phase === 'backward';
       if (s !== last) {
         last = s;
+        bwdPaint = bwd;
         route(s + 2);
+      } else if (bwd !== bwdPaint) {
+        bwdPaint = bwd;
+        paintCells();
       }
       // Tokens nudge towards the board while they are being routed.
       const fwd = a.phase === 'forward' ? 1 : 0.2;
-      for (let t = 0; t < T; t++) setTRS(toks, t, -4.75 + 0.12 * fwd * Math.max(0, Math.sin(a.t * 3 - t * 0.5)), yTop - t * ch, 0.05);
+      const rm = reducedMotion();
+      for (let t = 0; t < T; t++) setTRS(toks, t, -4.75 + (rm ? 0 : 0.12 * fwd * Math.max(0, Math.sin(a.t * 3 - t * 0.5))), yTop - t * ch, 0.05);
       commit(toks);
-      placeShared(fwd * Math.max(0, Math.sin(a.t * 3)));
+      // Shared experts see every token on the way in and take every token's gradient on the way back.
+      const busy = a.phase === 'forward' || bwd ? 1 : 0.2;
+      placeShared(rm ? busy * 0.6 : busy * Math.max(0, Math.sin(a.t * 3)));
     },
   });
 }

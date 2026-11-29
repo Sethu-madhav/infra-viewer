@@ -87,6 +87,7 @@ function makeAccelerator(spec: AcceleratorSpec, i: number): AtomicModule {
         `Dense TFLOP/s: ${DTYPES.filter((d) => spec.peakTflops[d]).map((d) => `${d} ${spec.peakTflops[d]}`).join(', ')}`,
         ...iciNotes(spec),
         ...(spec.notes ? [spec.notes] : []),
+        'In the 3D view: HBM stacks fill with HBM used (coral past capacity), dies lift for the busy share (HFU), coolant bands run ∝ power.',
         ...spec.sources.map((s) => `Source: ${s.label}`),
       ],
       stats: [

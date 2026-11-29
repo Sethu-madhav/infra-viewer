@@ -29,7 +29,7 @@ export default defineModule({
         { label: 'Down', shape: `[B, L, ${p.ffnDim / tp}] → [B, L, ${d}]` },
       ],
       equations: ['FFN(x) = (GELU(x·W_g) ⊙ x·W_u)·W_d', 'GELU(z) ≈ ½z(1 + tanh(√(2/π)(z + 0.044715z³)))'],
-      notes: ['Used by Gemma; GELU costs a few more elementwise FLOPs than SiLU (negligible vs the GEMMs).'],
+      notes: ['Used by Gemma; GELU costs a few more elementwise FLOPs than SiLU (negligible vs the GEMMs).', 'A negative gate pre-activation shuts its channel: GELU(g) ≥ −0.17 (minimum at g ≈ −0.75), so up ⊙ GELU(g) ≈ 0.'],
       stats: ffnStats(p.ffnDim, ctx, r),
       visualKey: gatedFfnKey('geglu', p, ctx),
     };

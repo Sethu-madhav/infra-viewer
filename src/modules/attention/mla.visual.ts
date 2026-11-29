@@ -7,7 +7,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildMla(params, theme, ctx);
 }
 
-/** Micro: W_DKV → c_KV (cached latent) → W_UK / W_UV, the query path, the absorption bridge and the decoupled RoPE key path. */
+/** Micro: W_DKV → c_KV + k_R (all that is cached) → W_UK / W_UV re-expanded per pass, the query path, the absorption bridge and the RoPE key path. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildMlaMicro(params, theme, ctx);
 }

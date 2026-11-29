@@ -6,7 +6,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildNorm(params, theme, ctx, 'rms');
 }
 
-/** Micro: raw channels → cobalt RMS caliper → x / RMS(x) · γ. */
+/** Micro: breathing raw channels → cobalt RMS caliper → x / RMS(x) held on the ±1 rails, then · γ. */
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   return buildNormMicro(params, theme, ctx, 'rms');
 }

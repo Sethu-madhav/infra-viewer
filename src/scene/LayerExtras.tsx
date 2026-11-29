@@ -21,7 +21,7 @@ import { BENCH_SLOTS, LAYER_ANCHORS as A, RUNTIME_BENCH as B, posencDock, type B
 import { CLAY, THEME } from '@/visuals/theme';
 import { enableShadows } from '@/visuals/lib/shadows';
 import { makeClayMaterial } from '@/visuals/lib/materials';
-import { ClockIntegrator } from '@/visuals/lib/kit';
+import { ClockIntegrator, phaseProgress } from '@/visuals/lib/kit';
 import { useStore } from '@/state/store';
 import { SPINE_X, VIEW_ORIGIN } from './views';
 import { useScene, useSceneUpdater } from './sceneContext';
@@ -310,8 +310,9 @@ function buildExtras(posencId: string): Built {
       clk.step(f);
       const flow = clk.flow;
       ballMat.color.copy(ballColor[f.phase]);
-      // Activation front: forward climbs, backward descends.
-      const front = f.phase === 'forward' ? f.phaseT : f.phase === 'backward' ? 1 - f.phaseT : 1;
+      // Activation front: forward climbs, backward descends (in four jumps under reduced motion).
+      const prog = phaseProgress(f.phaseT);
+      const front = f.phase === 'forward' ? prog : f.phase === 'backward' ? 1 - prog : 1;
       for (let i = 0; i < N_BALLS; i++) {
         let u = (i / N_BALLS + flow * 0.05) % 1;
         if (u < 0) u += 1;

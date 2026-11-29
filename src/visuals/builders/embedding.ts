@@ -1,5 +1,5 @@
 import { CatmullRomCurve3, Color, CylinderGeometry, TubeGeometry, Vector3, type InstancedMesh } from 'three';
-import type { Params, Theme, VisualBuildContext, VisualHandle } from '@/core/types';
+import type { Params, Theme, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { createKit, finishKit, type Kit } from '../lib/kit';
 import { clayMat } from '../lib/materials';
 import { commit, instanced, setColor, setTRS } from '../lib/instancing';
@@ -7,6 +7,7 @@ import { bool, clamp, clamp01, num, smoothstep } from '../lib/params';
 import { hash01 } from '../lib/rng';
 import { CLAY } from '../theme';
 import { ballGeo, clayMesh, instanceClay, plinth, puckGeo, roundedBoxGeo, sheetGeo, stepEase, wrap01 } from '../lib/clay';
+import { reducedMotion } from '@/ui/motion';
 
 const SHEET_T = 0.12;
 const SHEET_GAP = 0.3;
@@ -16,6 +17,29 @@ const FAN = 0.13;
  * clears the looked-up tokens' rise (≤ 1.6 above the fan) under the LM-head plinth.
  */
 const STANDALONE_RISE = 2.1;
+/** Logit bars after the softmax: heights (above their 0.03 stub) always sum to this, so they renormalise. */
+export const LOGIT_TOTAL = 1.15;
+/** Softmax sharpness for the sculpture's logit bars (logits in clay units). */
+const LOGIT_BETA = 2;
+
+/**
+ * Gradient arrival on the weights over one step: 0 through forward and loss, rising early in
+ * backward (`from` → `to` of phaseT), then consumed by the optimizer over sync.
+ */
+export function gradTint(phase: TrainingPhase, phaseT: number, from = 0, to = 0.25): number {
+  if (phase === 'backward') return smoothstep(from, to, phaseT);
+  if (phase === 'sync') return 1 - smoothstep(0.2, 1, phaseT);
+  return 0;
+}
+
+/** Softmax of `z · beta` into `out` (allocation-free). */
+function softmaxInto(z: Float32Array, beta: number, out: Float32Array): void {
+  let mx = -Infinity;
+  for (let i = 0; i < z.length; i++) mx = Math.max(mx, z[i]);
+  let sum = 0;
+  for (let i = 0; i < z.length; i++) sum += out[i] = Math.exp(beta * (z[i] - mx));
+  for (let i = 0; i < z.length; i++) out[i] /= sum;
+}
 
 interface Fan {
   sheets: InstancedMesh;
@@ -75,8 +99,14 @@ export function sheetCount(vocab: number): number {
  * slide out past the fan and rise into the model. The LM head sits at the top of the layer as the
  * same fan: periwinkle and linked by a clay rod behind the layer with beads riding it when the
  * weights are tied, gold and separate when they are not. A row of logit bars stands in front of the
- * head: quiet on forward, the target logit spikes in the loss colour while the rest compress, and a
- * gradient pulse runs back down it on backward.
+ * head: the raw logits rise at the end of forward, the loss renormalises them as a softmax (heights
+ * sum to LOGIT_TOTAL) with the target picked out in the loss colour, and backward shows the dense
+ * gradient |p − y| on every bar.
+ *
+ * Backward is sparse on the input side: the tokens come back down to their own sheets in the
+ * backward colour and only those sheets take the gradient tint, while every LM-head sheet takes the
+ * dense head gradient. Tied, that dense gradient also runs down the rod (beads reverse and carry the
+ * backward colour) and lands on the whole table, the one shared matrix. Sync consumes the tints.
  *
  * Standalone (`ctx.standalone`, the module library) the two halves are one sculpture: the LM head
  * stacks STANDALONE_RISE above the table on a bone riser that continues the swatch-book pin, and the
@@ -102,7 +132,7 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
   const headPlinth = plinth(kit, W + 1.0, 0.25, D + 1.4, topY - 0.25, CLAY.bone, 0.12, 'lm-head-plinth');
   headPlinth.position.z = 0.4;
   kit.root.add(headPlinth);
-  sheetFan(kit, nS, W, D, topY + 0.05, tied ? theme.slot.embedding : theme.accent.gold, 'lm-head');
+  const head = sheetFan(kit, nS, W, D, topY + 0.05, tied ? theme.slot.embedding : theme.accent.gold, 'lm-head');
   if (standalone) {
     // Riser: the table's pin carried on up in bone clay to a flange under the LM-head plinth (the
     // pins share one axis), so table and head read as one stacked piece.
@@ -119,8 +149,19 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
   const logits = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.25), instanceClay(kit, { roughness: 0.72 }), L, 'logit-bars');
   kit.root.add(logits);
   const ldx = W / L, lz = 0.4 + (D + 1.4) / 2 - 0.28;
-  const lh = new Float32Array(L).fill(0.12);
+  const lh = new Float32Array(L).fill(0.06);
   const logitBase = new Color(theme.accent.violet), lossCol = new Color(theme.phase.loss), backCol = new Color(theme.phase.backward), ltmp = new Color();
+  // This step's logits z and their softmax p. The target is usually the model's top guess; every
+  // fourth step a distractor outranks it (a high-loss token), so the target is picked out by colour.
+  const z = new Float32Array(L), prob = new Float32Array(L);
+  let target = 0;
+  const pickLogits = (s: number) => {
+    target = Math.floor(hash01(s + 5, 7) * L);
+    for (let i = 0; i < L; i++) z[i] = 1.6 * hash01(s + 31, i);
+    z[target] = 3.0 + 0.4 * hash01(s + 41, 1);
+    if (((s % 4) + 4) % 4 === 3) z[(target + 1 + Math.floor(hash01(s + 43, 2) * (L - 1))) % L] = z[target] + 0.5;
+    softmaxInto(z, LOGIT_BETA, prob);
+  };
 
   let rod: CatmullRomCurve3 | null = null;
   let beads: InstancedMesh | null = null;
@@ -145,41 +186,57 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
         'centripetal',
       );
     kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(rod, kit.seg(160, 80), 0.08, kit.seg(10, 6), false)), theme.slot.embedding, { roughness: 0.7 }, 'tied-rod'));
-    beads = instanced(kit, ballGeo(kit, 0.17), clayMat(kit, CLAY.cream, { roughness: 0.6 }), NB, 'tied-beads');
+    beads = instanced(kit, ballGeo(kit, 0.17), instanceClay(kit, { roughness: 0.6 }), NB, 'tied-beads');
     kit.root.add(beads);
   }
 
   // Looked-up tokens: each rests near the far corner of its own sheet (where the fan opens up),
   // small enough to sit in the gap under the next sheet.
   const B = 4, RB = 0.08;
-  const balls = instanced(kit, ballGeo(kit, RB), clayMat(kit, CLAY.cream, { roughness: 0.6 }), B, 'token-lookups');
+  const balls = instanced(kit, ballGeo(kit, RB), instanceClay(kit, { roughness: 0.6 }), B, 'token-lookups');
   kit.root.add(balls);
   const sheetOf = new Int32Array(B);
   const lx = new Float32Array(B), lzs = new Float32Array(B);
   const farR = Math.hypot(fan.ox + W / 2, fan.oz + D / 2) + 0.3;
   const topSurface = fan.y0 + (nS - 1) * SHEET_GAP + SHEET_T;
+  const inBatch = new Uint8Array(nS);
   const pick = (s: number) => {
+    inBatch.fill(0);
     for (let i = 0; i < B; i++) {
       sheetOf[i] = Math.min(nS - 1, Math.floor(hash01(s + 23, i) * nS));
+      inBatch[sheetOf[i]] = 1;
       lx[i] = fan.ox + W / 2 - 0.45 - hash01(s, i) * 0.5;
       lzs[i] = fan.oz + D / 2 - 0.4 - hash01(s + 11, i) * 0.4;
     }
   };
-  const glow = new Float32Array(nS);
-  const hot = new Color(CLAY.cream), stmp = new Color();
+  // Per sheet, smoothed: `look` brightens a sheet while its token leaves it (forward); `sparse` is
+  // the gradient landing back on a looked-up sheet (backward), consumed over sync. `dense` is the LM
+  // head's gradient, which covers every sheet; `tableDense` is that same gradient reaching the table
+  // over the tie rod (tied only: one shared matrix).
+  const look = new Float32Array(nS), sparse = new Float32Array(nS);
+  const tLook = new Float32Array(nS), tSparse = new Float32Array(nS);
+  let dense = 0, tableDense = 0, ballGrad = 0;
+  const hot = new Color(CLAY.cream), cream = new Color(CLAY.cream), stmp = new Color();
   let last = -2;
   const p = new Vector3();
   return finishKit(kit, {
     radius: 3.2,
     halo: { radius: Math.max(3.0, (W + 1.6) / 2 + 0.5), y: FLOOR + 0.02, color: theme.slot.embedding },
     update(a) {
+      const reduced = reducedMotion();
       const s = a.stepIndex < 0 ? Math.floor(a.t / 2) : a.stepIndex;
       if (s !== last) {
         last = s;
         pick(s * 977 + 3);
+        pickLogits(s);
       }
-      const rise = a.phase === 'forward' ? a.phaseT : a.phase === 'backward' ? 1 - a.phaseT : 0;
-      glow.fill(0);
+      const ph = a.phase, t = a.phaseT;
+      // Tokens rise on forward, stay up in the model through the loss, come back down on backward.
+      // Reduced motion: up through forward and loss, down from backward on (each phase's end pose).
+      const rise = ph === 'forward' ? (reduced ? 1 : t) : ph === 'loss' ? 1 : ph === 'backward' ? (reduced ? 0 : 1 - t) : 0;
+      const kk = reduced ? 1 : Math.min(1, a.dt * 8);
+      tLook.fill(0);
+      tSparse.fill(0);
       for (let i = 0; i < B; i++) {
         const k = sheetOf[i];
         const r = clamp01(rise * 1.3 - i * 0.1);
@@ -190,34 +247,53 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
         const sx = lx[i] * out, sz = lzs[i] * out;
         const y0 = fan.y0 + k * SHEET_GAP + SHEET_T + RB;
         const y = y0 + (topSurface + 0.4 + 1.2 * (0.4 + 0.6 * a.activity) - y0) * smoothstep(0.3, 1, r);
-        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + 0.02 * Math.sin(a.t * 3 + i), fan.pz - sx * sa + sz * ca);
-        glow[k] = Math.max(glow[k], 1 - r);
+        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + (reduced ? 0 : 0.02 * Math.sin(a.t * 3 + i)), fan.pz - sx * sa + sz * ca);
+        if (ph === 'forward') tLook[k] = Math.max(tLook[k], 1 - r);
+        else if (ph === 'backward') tSparse[k] = Math.max(tSparse[k], 1 - r);
       }
-      commit(balls);
-      for (let k = 0; k < nS; k++) setColor(fan.sheets, k, stmp.copy(fan.colors[k]).lerp(hot, 0.35 * glow[k]));
+      // Sparse input gradient: only the sheets looked up this step, consumed by the optimizer in sync.
+      if (ph === 'sync') for (let k = 0; k < nS; k++) tSparse[k] = inBatch[k] ? 1 - smoothstep(0.2, 1, t) : 0;
+      dense += (gradTint(ph, t) - dense) * kk;
+      tableDense += ((tied ? gradTint(ph, t, 0.25, 0.55) : 0) - tableDense) * kk;
+      ballGrad += ((ph === 'backward' ? 1 : 0) - ballGrad) * kk;
+      for (let i = 0; i < B; i++) setColor(balls, i, stmp.copy(cream).lerp(backCol, 0.75 * ballGrad));
+      commit(balls, true);
+      for (let k = 0; k < nS; k++) {
+        look[k] += (tLook[k] - look[k]) * kk;
+        sparse[k] += (tSparse[k] - sparse[k]) * kk;
+        stmp.copy(fan.colors[k]).lerp(hot, 0.35 * look[k]).lerp(backCol, 0.6 * Math.max(sparse[k], 0.45 * tableDense));
+        setColor(fan.sheets, k, stmp);
+        // Dense output gradient: every LM-head sheet takes it.
+        setColor(head.sheets, k, stmp.copy(head.colors[k]).lerp(backCol, 0.5 * dense));
+      }
       commit(fan.sheets, true);
-      // Logits: the target spikes in the loss phase, a gradient pulse runs back down it on backward.
-      const target = Math.floor(hash01(s + 5, 7) * L);
-      const kk = Math.min(1, a.dt * 8);
+      commit(head.sheets, true);
+      // Logits: raw z rises at the end of forward; the loss renormalises them as a softmax (heights
+      // sum to LOGIT_TOTAL) with the target in the loss colour; backward shows the dense gradient
+      // |p − y| on every bar; sync clears them.
       for (let i = 0; i < L; i++) {
-        const quiet = 0.1 + 0.14 * hash01(s + 31, i) * (0.4 + 0.6 * a.activity);
-        let h = quiet;
-        if (a.phase === 'loss') h = i === target ? 1.0 : 0.06;
-        else if (a.phase === 'backward') h = i === target ? 1.0 * (1 - a.phaseT) + 0.1 : 0.06 + 0.06 * a.phaseT;
+        const y = i === target ? 1 : 0;
+        let h = 0.06;
+        if (ph === 'forward') h = 0.06 + 0.1 * z[i] * (reduced ? 1 : smoothstep(0.55, 1, t));
+        else if (ph === 'loss') h = 0.03 + LOGIT_TOTAL * prob[i];
+        else if (ph === 'backward') h = 0.03 + LOGIT_TOTAL * Math.abs(prob[i] - y);
         lh[i] += (h - lh[i]) * kk;
         setTRS(logits, i, -W / 2 + ldx * (i + 0.5), topY + lh[i] / 2, lz, 0, 0, 0, ldx * 0.62, lh[i], 0.24);
         ltmp.copy(logitBase);
-        if (i === target && a.phase === 'loss') ltmp.copy(lossCol);
-        else if (i === target && a.phase === 'backward') ltmp.copy(lossCol).lerp(backCol, a.phaseT);
+        if (i === target && ph === 'loss') ltmp.copy(lossCol);
+        else if (ph === 'backward') ltmp.copy(i === target ? lossCol : logitBase).lerp(backCol, 0.75 * dense);
         setColor(logits, i, ltmp);
       }
       commit(logits, true);
       if (rod && beads) {
+        // Forward the beads ride up to the head; backward the flow reverses and they carry the
+        // head's gradient (backward colour) down to the shared table.
         for (let i = 0; i < NB; i++) {
           rod.getPointAt(wrap01(i / NB + a.flow * 0.08), p);
           setTRS(beads, i, p.x, p.y, p.z);
+          setColor(beads, i, stmp.copy(cream).lerp(backCol, 0.8 * dense));
         }
-        commit(beads);
+        commit(beads, true);
       }
     },
   });
@@ -229,8 +305,13 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
  *   standing board. A cream token-id ball hops between rows; the indexed row pulls forward and its
  *   d-vector lifts out as a bar row in the centre.
  * - Right, `lm-table`: d × V cells (periwinkle when tied, gold otherwise) that project the vector into
- *   V `softmax-bars` above it; the target token's bar spikes in the loss colour.
- * - When tied, a clay `tied-bridge` arcs between the two tables with cream beads circulating on it.
+ *   V `softmax-bars` above it. The bars are a true softmax (heights sum to a fixed total); the loss
+ *   picks out the target token's bar in the loss colour, and backward shows the gradient |p − y|.
+ * - Backward is sparse on the input side: only the rows looked up during this step's forward take
+ *   the gradient tint, while every lm-table cell takes the dense head gradient. Tied, the head is the
+ *   same matrix, so the dense tint lands on the whole embedding table too.
+ * - When tied, a clay `tied-bridge` arcs between the two tables with cream beads circulating on it
+ *   (carrying the backward colour from head to table on backward).
  */
 export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'embedding-micro');
@@ -253,14 +334,17 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
   kit.root.add(eCells);
   const rowY = (r: number) => TOP + eH - 0.15 - C * (r + 0.5);
   const val = (r: number, c: number) => hash01(r * 37 + 11, c);
-  const per = new Color(theme.slot.embedding), tmp = new Color();
+  const per = new Color(theme.slot.embedding), backCol = new Color(theme.phase.backward), tmp = new Color();
   const lift = new Float32Array(V);
+  /** Rows looked up during this step's forward (the only rows the input side's gradient reaches). */
+  const used = new Uint8Array(V);
+  const rowGrad = new Float32Array(V);
   const layEmbed = () => {
     for (let r = 0; r < V; r++)
       for (let c = 0; c < Dv; c++) {
         const i = r * Dv + c;
         setTRS(eCells, i, EX - (Dv * C) / 2 + C * (c + 0.5), rowY(r), -0.05 + 0.08 + 0.3 * lift[r], 0, 0, 0, C * 0.8, C * 0.8, 0.16);
-        setColor(eCells, i, tmp.copy(per).offsetHSL(0, 0, (val(r, c) - 0.5) * 0.22 + 0.06 * lift[r]));
+        setColor(eCells, i, tmp.copy(per).offsetHSL(0, 0, (val(r, c) - 0.5) * 0.22 + 0.06 * lift[r]).lerp(backCol, 0.6 * rowGrad[r]));
       }
     commit(eCells, true);
   };
@@ -288,14 +372,17 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
   kit.root.add(lBoard);
   const lCells = instanced(kit, cellGeo, instanceClay(kit, { roughness: 0.72 }), Dv * V, 'lm-table');
   const lmCol = new Color(tied ? theme.slot.embedding : theme.accent.gold);
+  const paintHead = (g: number) => {
+    for (let r = 0; r < Dv; r++)
+      for (let c = 0; c < V; c++)
+        // Tied: the head is the same table, so its cells repeat the embedding's shading (transposed).
+        setColor(lCells, r * V + c, tmp.copy(lmCol).offsetHSL(0, 0, ((tied ? val(c, r) : hash01(c * 53 + 7, r)) - 0.5) * 0.22).lerp(backCol, 0.5 * g));
+    commit(lCells, true);
+  };
   for (let r = 0; r < Dv; r++)
-    for (let c = 0; c < V; c++) {
-      const i = r * V + c;
-      setTRS(lCells, i, LX - (V * lc) / 2 + lc * (c + 0.5), TOP + lH - 0.15 - C * (r + 0.5), 0.03, 0, 0, 0, lc * 0.8, C * 0.8, 0.16);
-      // Tied: the head is the same table, so its cells repeat the embedding's shading (transposed).
-      setColor(lCells, i, tmp.copy(lmCol).offsetHSL(0, 0, ((tied ? val(c, r) : hash01(c * 53 + 7, r)) - 0.5) * 0.22));
-    }
-  commit(lCells, true);
+    for (let c = 0; c < V; c++)
+      setTRS(lCells, r * V + c, LX - (V * lc) / 2 + lc * (c + 0.5), TOP + lH - 0.15 - C * (r + 0.5), 0.03, 0, 0, 0, lc * 0.8, C * 0.8, 0.16);
+  paintHead(0);
   kit.root.add(lCells);
   const SY = TOP + lH + 0.15;
   const sShelf = clayMesh(kit, roundedBoxGeo(kit, lW + 0.2, 0.1, 0.55, 0.05), CLAY.bone, { roughness: 0.85 }, 'softmax-shelf');
@@ -305,7 +392,9 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
   kit.root.add(probs);
   const ph = new Float32Array(V).fill(0.1);
   const pv = new Float32Array(V);
-  const lossCol = new Color(theme.phase.loss), barCol = new Color(theme.accent.violet);
+  const lossCol = new Color(theme.phase.loss), barCol = new Color(theme.accent.violet), dimBar = new Color(theme.accent.violet).lerp(new Color(CLAY.slate), 0.35);
+  /** Softmax bars: heights above their stub always sum to this (they renormalise). */
+  const P_TOTAL = 2.0;
 
   let bridge: CatmullRomCurve3 | null = null;
   let bBeads: InstancedMesh | null = null;
@@ -315,15 +404,21 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
     const Pt = (x: number, y: number) => new Vector3(x, y, -0.3);
     bridge = new CatmullRomCurve3([Pt(EX + 0.8, TOP + eH), Pt(EX + 2.2, y0 + 1.0), Pt(0, y0 + 1.5), Pt(LX - 2.2, y0 + 1.0), Pt(LX - 0.8, TOP + lH)], false, 'centripetal');
     kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(bridge, kit.seg(96, 48), 0.07, kit.seg(10, 6), false)), theme.slot.embedding, { roughness: 0.7 }, 'tied-bridge'));
-    bBeads = instanced(kit, ballGeo(kit, 0.12), clayMat(kit, CLAY.cream, { roughness: 0.6 }), NB, 'tied-bridge-beads');
+    bBeads = instanced(kit, ballGeo(kit, 0.12), instanceClay(kit, { roughness: 0.6 }), NB, 'tied-bridge-beads');
     kit.root.add(bBeads);
   }
   const p = new Vector3();
+  const cream = new Color(CLAY.cream);
+  let dense = 0, painted = 0;
+  const RM_TOKEN = 3;
   return finishKit(kit, {
     radius: 6.6,
     update(a) {
+      const reduced = reducedMotion();
+      const phase = a.phase;
       // Token ids hop row to row: the integer part of stepEase picks the token, the eased fraction moves the ball.
-      const e = stepEase(a.flow * 1.2);
+      // Reduced motion: the token holds on one row (settled); the rows it would have visited are marked.
+      const e = reduced ? RM_TOKEN : stepEase(a.flow * 1.2);
       const k = Math.floor(e), f = e - k;
       const r0 = tokenRow(k), r1 = tokenRow(k + 1);
       const settled = 1 - Math.min(1, f * 4) * (1 - Math.min(1, (1 - f) * 4));
@@ -333,9 +428,21 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
       setTRS(ids, 2, EX - eW / 2 - 0.3 - 0.35 * (1 + f), TOP + 0.13, 0.55);
       commit(ids);
       const row = f < 0.5 ? r0 : r1;
-      const kk = Math.min(1, a.dt * 8);
-      for (let r = 0; r < V; r++) lift[r] += ((r === row ? settled : 0) - lift[r]) * kk;
+      if (a.phaseChanged && phase === 'forward') used.fill(0);
+      if (phase === 'forward' && settled > 0.5) used[row] = 1;
+      if (reduced && phase === 'forward') for (let j = 0; j <= RM_TOKEN; j++) used[tokenRow(j)] = 1;
+      const kk = reduced ? 1 : Math.min(1, a.dt * 8);
+      dense += (gradTint(phase, a.phaseT) - dense) * kk;
+      for (let r = 0; r < V; r++) {
+        lift[r] += ((r === row ? settled : 0) - lift[r]) * kk;
+        // Sparse: looked-up rows only. Tied, the head's dense gradient lands on the whole table too.
+        rowGrad[r] = Math.max(used[r] ? dense : 0, tied ? 0.45 * dense : 0);
+      }
       layEmbed();
+      if (Math.abs(dense - painted) > 0.01 || (dense < 0.005 && painted > 0)) {
+        painted = dense < 0.005 ? 0 : dense;
+        paintHead(painted);
+      }
       // The indexed row's vector lifts out on the centre shelf.
       const up = 0.15 + 0.25 * settled;
       for (let c = 0; c < Dv; c++) {
@@ -344,7 +451,8 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
         setTRS(vec, c, -vW / 2 + (vW / Dv) * (c + 0.5), VY + 0.05 + up * 0.3 + h / 2, 0, 0, 0, 0, (vW / Dv) * 0.62, h, 0.3);
       }
       commit(vec);
-      // Softmax over the head's columns: logits from the vector · column, the target spiking at loss.
+      // Softmax over the head's columns: logits from the vector · column, renormalised so the bars
+      // always sum to P_TOTAL. Loss picks out the target; backward shows |p − y| on every bar.
       const target = tokenRow(k + 1);
       let mx = -Infinity;
       for (let c = 0; c < V; c++) {
@@ -356,19 +464,24 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
       let sum = 0;
       for (let c = 0; c < V; c++) sum += (pv[c] = Math.exp(pv[c] - mx));
       for (let c = 0; c < V; c++) {
-        const spike = a.phase === 'loss' && c === target;
-        const h = spike ? 1.5 : 0.08 + 1.1 * (pv[c] / sum);
+        const pc = pv[c] / sum;
+        const y = c === target ? 1 : 0;
+        const h = 0.04 + P_TOTAL * (phase === 'backward' ? Math.abs(pc - y) : pc);
         ph[c] += (h - ph[c]) * kk;
         setTRS(probs, c, LX - (V * lc) / 2 + lc * (c + 0.5), SY + ph[c] / 2, 0, 0, 0, 0, lc * 0.62, ph[c], 0.3);
-        setColor(probs, c, c === target ? lossCol : barCol);
+        if (phase === 'loss') tmp.copy(y ? lossCol : dimBar);
+        else if (phase === 'backward') tmp.copy(y ? lossCol : barCol).lerp(backCol, 0.75 * dense);
+        else tmp.copy(barCol);
+        setColor(probs, c, tmp);
       }
       commit(probs, true);
       if (bridge && bBeads) {
         for (let i = 0; i < NB; i++) {
-          bridge.getPointAt(wrap01(i / NB + a.flow * 0.15), p);
+          bridge.getPointAt(wrap01(i / NB + (reduced ? 0 : a.flow * 0.15)), p);
           setTRS(bBeads, i, p.x, p.y, p.z);
+          setColor(bBeads, i, tmp.copy(cream).lerp(backCol, 0.8 * dense));
         }
-        commit(bBeads);
+        commit(bBeads, true);
       }
     },
   });

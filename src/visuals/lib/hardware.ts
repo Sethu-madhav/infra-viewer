@@ -1,4 +1,5 @@
-import type { Theme, VisualBuildContext } from '@/core/types';
+import type { SimulationResult, Theme, TrainingPhase, VisualBuildContext } from '@/core/types';
+import { NODE_POWER_OVERHEAD, PUE } from '@/engine/constants';
 import type { ClusterLayout } from '@/core/layout';
 import { CLAY } from '../theme';
 import { formOf, hwVariant, nodeRecipe, type HwVariant, type NodeForm, type RecipeSpec } from './nodeRecipes';
@@ -171,4 +172,216 @@ export function clusterStages(layout: Pick<ClusterLayout, 'cols' | 'rows' | 'spa
 export function clusterPP(ctx: Pick<VisualBuildContext, 'sim' | 'config'>): number {
   const p = ctx.sim?.context.parallel?.pp ?? ctx.config?.slots?.parallelism?.params?.pp;
   return typeof p === 'number' && Number.isFinite(p) && p >= 1 ? Math.round(p) : 1;
+}
+
+/* ───────────────────────── Simulation drive for the cluster-view visuals ───────────────────────── */
+
+/** One value per training phase. */
+export type PhaseLoad = Record<TrainingPhase, number>;
+export type CommKind = 'tp' | 'cp' | 'pp' | 'dp' | 'ep';
+export type CommLink = 'scale-up' | 'scale-out';
+export const COMM_KINDS: readonly CommKind[] = ['tp', 'cp', 'pp', 'dp', 'ep'];
+
+const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
+const fin = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+const zeroLoad = (): PhaseLoad => ({ forward: 0, loss: 0, backward: 0, sync: 0 });
+
+/**
+ * Seconds a collective spends on the wire in each phase of the step (null without a full sim).
+ * TP / CP / EP / PP run per layer or per micro-batch inside forward and backward, so their wire
+ * time is spread over those two phases in proportion to their length. DP: the overlapped part
+ * (timeS − exposedS) hides behind backward (DDP buckets, ZeRO-1/2 grad reduce-scatter) or, under
+ * ZeRO-3, behind forward and backward (per-layer weight all-gathers); the exposed part is the sync
+ * phase (simulate.ts folds exposed DP comm + the optimizer step into `timing.phases.sync`).
+ */
+export function commPhaseSeconds(sim: SimulationResult | null | undefined, kind: CommKind): PhaseLoad | null {
+  const c = sim?.comm?.[kind];
+  const ph = sim?.timing?.phases;
+  if (!c || !ph) return null;
+  const F = Math.max(0, fin(ph.forward));
+  const B = Math.max(0, fin(ph.backward));
+  const fb = F + B;
+  const t = Math.max(0, fin(c.timeS));
+  const out = zeroLoad();
+  if (t <= 0) return out;
+  if (kind === 'dp') {
+    const exposed = Math.min(t, Math.max(0, fin(c.exposedS)));
+    const over = t - exposed;
+    if ((sim?.context?.parallel?.zeroStage ?? 0) >= 3 && fb > 0) {
+      out.forward = (over * F) / fb;
+      out.backward = (over * B) / fb;
+    } else out.backward = over;
+    out.sync = exposed;
+  } else if (fb > 0) {
+    out.forward = (t * F) / fb;
+    out.backward = (t * B) / fb;
+  }
+  return out;
+}
+
+export interface CommDrive {
+  /** Share (0..1) of each phase a collective keeps its link busy. */
+  busy: Record<CommKind, PhaseLoad>;
+  /** Achieved GB/s per GPU while it runs (bytesPerStep / timeS; 0 when it does not run). */
+  gbs: Record<CommKind, number>;
+  link: Record<CommKind, CommLink | 'none'>;
+}
+
+/** Per-collective, per-phase busy shares and achieved bandwidth from `sim.comm` (null without a full sim). */
+export function commDrive(sim: SimulationResult | null | undefined): CommDrive | null {
+  const ph = sim?.timing?.phases;
+  if (!sim?.comm || !ph) return null;
+  const busy = {} as Record<CommKind, PhaseLoad>;
+  const gbs = {} as Record<CommKind, number>;
+  const link = {} as Record<CommKind, CommLink | 'none'>;
+  for (const k of COMM_KINDS) {
+    const sec = commPhaseSeconds(sim, k) ?? zeroLoad();
+    const b = zeroLoad();
+    for (const p of ['forward', 'loss', 'backward', 'sync'] as const) {
+      const d = fin(ph[p]);
+      b[p] = d > 1e-15 ? clamp01(sec[p] / d) : 0;
+    }
+    busy[k] = b;
+    const c = sim.comm[k];
+    gbs[k] = c && fin(c.timeS) > 0 ? fin(c.bytesPerStep) / fin(c.timeS) / 1e9 : 0;
+    link[k] = c?.link ?? 'none';
+  }
+  return { busy, gbs, link };
+}
+
+/** How busy one link class (NVLink / IF / ICI vs the scale-out fabric or DCN) is in each phase: Σ busy of the collectives on it. */
+export function linkPhaseLoad(d: CommDrive, link: CommLink): PhaseLoad {
+  const out = zeroLoad();
+  for (const k of COMM_KINDS) {
+    if (d.link[k] !== link) continue;
+    for (const p of ['forward', 'loss', 'backward', 'sync'] as const) out[p] += d.busy[k][p];
+  }
+  for (const p of ['forward', 'loss', 'backward', 'sync'] as const) out[p] = clamp01(out[p]);
+  return out;
+}
+
+export interface DeviceDrive {
+  /** Share of forward / loss / backward the tensor cores are busy: HFU × step ÷ (F + loss + B). */
+  dutyCompute: number;
+  /** Share of the sync phase spent in the (memory-bound) optimizer step; the rest waits on DP comm. */
+  dutySync: number;
+  /** HBM held all step (weights, grads, optimizer, master copy, workspace) ÷ capacity. */
+  memStatic: number;
+  /** Peak activations ÷ capacity: stored through forward, freed through backward. */
+  memAct: number;
+  oom: boolean;
+  /** Average electrical draw per device (W), from sim.run.powerMW without node overhead and PUE. */
+  watts: number;
+  /** Scale-up (NVLink / IF / ICI) busy share per phase. */
+  scaleUp: PhaseLoad;
+  /** True when every number came from a full simulation (false: library fallback). */
+  fromSim: boolean;
+}
+
+/**
+ * Everything the accelerator sculpture needs from the simulation, with a representative fallback
+ * when `sim` is null or partial (module library, first frame): ~50% busy dies, HBM ~45% + 30%
+ * activations, 80% TDP, scale-up busy while forward / backward run.
+ */
+export function deviceDrive(sim: SimulationResult | null | undefined, tdpWatts: number, tp = 1): DeviceDrive {
+  const ph = sim?.timing?.phases;
+  const mem = sim?.memory;
+  const thr = sim?.throughput;
+  const d = commDrive(sim);
+  const full = !!(ph && mem && thr && d && fin(mem.capacity) > 0);
+  if (!full) {
+    const su = tp > 1 ? 0.55 : 0.2;
+    return {
+      dutyCompute: 0.5,
+      dutySync: 0.3,
+      memStatic: 0.45,
+      memAct: 0.3,
+      oom: false,
+      watts: tdpWatts * 0.8,
+      scaleUp: { forward: su, loss: su * 0.3, backward: su, sync: 0.25 },
+      fromSim: false,
+    };
+  }
+  const work = fin(ph.forward) + fin(ph.loss) + fin(ph.backward);
+  const step = fin(sim.timing.stepTimeS);
+  const cap = fin(mem.capacity);
+  const act = Math.max(0, fin(mem.activations));
+  const N = Math.max(1, fin(sim.context?.cluster?.gpuCount) || 1);
+  const watts = fin(sim.run?.powerMW) > 0 ? (fin(sim.run.powerMW) * 1e6) / (N * NODE_POWER_OVERHEAD * PUE) : tdpWatts * 0.8;
+  return {
+    dutyCompute: work > 0 ? Math.min(1, Math.max(0.03, (fin(thr.hfu) * step) / work)) : 0.5,
+    dutySync: fin(ph.sync) > 0 ? clamp01(fin(sim.timing.optimizerS) / fin(ph.sync)) : 0,
+    memStatic: Math.max(0, fin(mem.total) - act) / cap,
+    memAct: act / cap,
+    oom: !!mem.oom,
+    watts,
+    scaleUp: linkPhaseLoad(d!, 'scale-up'),
+    fromSim: true,
+  };
+}
+
+/**
+ * HBM fill level (used ÷ capacity) at a point of the step: the static share all step, plus
+ * activations stored layer by layer through forward (peak at the loss) and freed through backward.
+ */
+export function hbmFillAt(dr: Pick<DeviceDrive, 'memStatic' | 'memAct'>, phase: TrainingPhase, phaseT: number): number {
+  const t = clamp01(phaseT);
+  const a = phase === 'forward' ? t : phase === 'loss' ? 1 : phase === 'backward' ? 1 - t : 0;
+  return dr.memStatic + dr.memAct * a;
+}
+
+/**
+ * Coarse digest of the simulation numbers the cluster visuals bake in at build time (HBM fill,
+ * utilisation, power, link loads), quantised so a slider drag does not rebuild every frame. Meant
+ * for the cluster view's rebuild key (ArchScene `clusterKey`).
+ */
+export function clusterSimKey(sim: SimulationResult | null | undefined): string {
+  if (!sim?.memory || !sim.comm || !sim.timing) return 'nosim';
+  const q = (x: number, n = 20) => Math.round(clamp01(x) * n);
+  const d = commDrive(sim);
+  const up = d ? linkPhaseLoad(d, 'scale-up') : zeroLoad();
+  const out = d ? linkPhaseLoad(d, 'scale-out') : zeroLoad();
+  return [
+    q(fin(sim.memory.utilization) / 1.5),
+    sim.memory.oom ? 1 : 0,
+    q(fin(sim.throughput?.hfu)),
+    Math.round(fin(sim.run?.powerMW) * 10),
+    q(up.forward), q(up.backward), q(up.sync),
+    q(out.forward), q(out.backward), q(out.sync),
+  ].join('.');
+}
+
+/* ───────────────────────── Cluster traffic (scene/ClusterTraffic) ───────────────────────── */
+
+export interface TrafficRates {
+  /** Share of each phase a collective is on the wire (ball count per lane, and when DP runs). */
+  busy: Record<CommKind, PhaseLoad>;
+  /** Ball speed multiplier ∝ achieved GB/s^0.4: NVLink lanes run fast, IB / RoCE slower, DCN slowest. */
+  speed: Record<CommKind, number>;
+}
+
+/** Per-kind traffic rates from sim.comm (null without a full sim: ClusterTraffic keeps its fixed rates). */
+export function trafficRates(sim: SimulationResult | null | undefined): TrafficRates | null {
+  const d = commDrive(sim);
+  if (!d) return null;
+  const speed = {} as Record<CommKind, number>;
+  for (const k of COMM_KINDS) speed[k] = d.gbs[k] > 0 ? Math.min(2.5, Math.max(0.35, Math.pow(d.gbs[k] / 100, 0.4))) : 1;
+  return { busy: d.busy, speed };
+}
+
+/** Balls shown on one lane for a busy share: at least one while the collective runs, all `perLane` when saturated. */
+export function laneBalls(busy: number, perLane: number): number {
+  return busy > 0 ? Math.min(perLane, Math.max(1, Math.ceil(perLane * Math.sqrt(Math.min(1, busy))))) : 0;
+}
+
+/**
+ * Direction / on-off of a DP lane per phase (overrides trafficLanes' ZeRO-only rule): DDP buckets
+ * and ZeRO-1/2 gradient reduce-scatters overlap the backward pass, ZeRO-3 weight all-gathers also run
+ * in forward, and whatever is left exposed runs in sync. With a sim, a phase is active only if
+ * sim.comm.dp puts wire time in it.
+ */
+export function dpLaneActivity(phase: TrainingPhase, zeroStage: number, rates: TrafficRates | null): number {
+  if (rates) return rates.busy.dp[phase] > 0 ? 1 : 0;
+  if (phase === 'sync' || phase === 'backward') return 1;
+  return phase === 'forward' && zeroStage >= 3 ? 1 : 0;
 }

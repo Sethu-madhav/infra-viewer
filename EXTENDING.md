@@ -62,7 +62,7 @@ export function createVisual(params: Params, theme: Theme, ctx: VisualBuildConte
   return buildDyt(params, theme, ctx); // rose donuts at every normSites() collar, squashing along tanh(α·…)
 }
 export function createMicroVisual(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
-  return buildNormMicro(params, theme, ctx, 'dyt'); // raw channels → ±1 tanh plates → γ·tanh(α·x) + β
+  return buildNormMicro(params, theme, ctx, 'dyt'); // breathing raw channels → tanh(α·x) saturating at ±1 plates → γ·… + β
 }
 ```
 
@@ -116,7 +116,7 @@ and the raw `config` for cross-slot checks.
 `src/visuals/lib` is the shared procedural toolkit:
 
 - `createKit(theme, ctx, name)` returns `{ root, bag, fx, u, anim, seg }`. Add every geometry, material and texture to `kit.bag` and it is freed on dispose.
-- `finishKit(kit, { radius, halo, update })` returns a `VisualHandle` with the shared animation clock, heatmap tint, hover/selection halo and disposal. `update(anim, frame)` runs every frame. Mutate objects there; don't allocate or set React state.
+- `finishKit(kit, { radius, halo, update })` returns a `VisualHandle` with the shared animation clock, heatmap tint, hover/selection halo and disposal. `update(anim, frame)` runs every frame. Mutate objects there; don't allocate or set React state. Under `prefers-reduced-motion` the shared clock holds `anim.t` and `anim.flow`, so anything driven by them stands still on its own. If you want a particular pose, check `reducedMotion()` from `@/ui/motion`. `behaviour.reduced-motion.test.ts` fails any module visual that still moves within a phase.
 - Materials: `clayMat` (matte clay, the default), `glassMat` (frosted translucent clay), `lineMat`, `beamMat` (clay pipes with travelling bands) and `particleMat` (flow balls). Use `instanceClay` for an `InstancedMesh` coloured per instance, and `makeClayMaterial` for scene-built parts outside a kit. Custom shaders read the kit uniforms (`uTime`, `uFlow`, `uDir`, `uPhaseColor`, `uHeat`, `uNight`) so they follow the training-phase animation, heatmap and stage tone automatically.
 - Clay primitives (`src/visuals/lib/clay.ts`): `puckGeo`, `washerGeo`, `sectorGeo`, `roundedBoxGeo`, `beanGeo`, `ballGeo`, `slabFromShape`, `clayMesh`, `clayPipe`, `plinth`, `diorama`, plus animation helpers (`gaussBump`, `cosBump`, `wrap01`, `stepEase`, `phaseClay`).
 - `ClockIntegrator` (`lib/kit.ts`) applies the shared clock rules (playback speed × step rate while playing, flow held while paused) for animated parts built outside `finishKit`.

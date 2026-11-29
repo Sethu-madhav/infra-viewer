@@ -29,7 +29,7 @@ export default defineModule({
         { label: 'Down', shape: `[B, L, ${p.ffnDim / tp}] → [B, L, ${d}]` },
       ],
       equations: ['FFN(x) = (SiLU(x·W_g) ⊙ x·W_u)·W_d', 'SiLU(z) = z·σ(z)', `params = 3·d·d_ff = ${(3 * d * p.ffnDim).toLocaleString()}`],
-      notes: ['Activations saved: input, gate, up and gated product (d + 3·d_ff per token).'],
+      notes: ['Activations saved: input, gate, up, act(gate) and gated product (d + 4·d_ff per token).', 'A negative gate pre-activation shuts its channel: SiLU(g) ≥ −0.278 (minimum at g ≈ −1.28), so up ⊙ SiLU(g) ≈ 0.'],
       stats: ffnStats(p.ffnDim, ctx, r),
       visualKey: gatedFfnKey('swiglu', p, ctx),
     };

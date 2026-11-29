@@ -3,6 +3,7 @@ import { CLAY } from '../theme';
 import type { FrameState, SlotId, Theme, TrainingPhase, VisualBuildContext, VisualHandle } from '@/core/types';
 import { Bag } from './bag';
 import { HeatFx } from './heat';
+import { reducedMotion } from '@/ui/motion';
 
 /** Smoothed per-visual animation state, updated once per frame by the handle. */
 export interface Anim {
@@ -65,8 +66,22 @@ const PAUSED_RATE = 0.18;
  *   side's training steps run relative to the slower config), `dir` eases toward the phase's
  *   direction (faster at high rates so fast playback doesn't lag a phase behind);
  * - paused / scrubbing: `t` breathes at 18% of real time, `dir` turns to the scrubbed phase's
- *   direction, and `flow` holds still, so scrubbing never drifts the backward pass forward.
+ *   direction, and `flow` holds still, so scrubbing never drifts the backward pass forward;
+ * - reduced motion (`prefers-reduced-motion`): `t` and `flow` hold where they are (0 from a cold
+ *   start), so every clock-driven bob, spin, bead and cursor stands still in a fixed pose. `dt` and
+ *   `dir` keep running so phase colours and eased values still settle. Builders that want a
+ *   specific pose (a cursor caught mid-board, say) check `reducedMotion()` themselves.
  */
+/**
+ * Progress through the current phase for fronts that sweep with it (the stack's activation ball,
+ * the layer spine's wave). Under reduced motion it advances in `jumps` even steps instead of
+ * sliding, ending on 1, so the front still says how far the pass has got.
+ */
+export function phaseProgress(phaseT: number, jumps = 4): number {
+  if (!reducedMotion()) return phaseT;
+  return Math.min(1, (Math.floor(Math.min(Math.max(phaseT, 0), 0.9999) * jumps) + 1) / jumps);
+}
+
 export class ClockIntegrator {
   t = 0;
   flow = 0;
@@ -78,7 +93,9 @@ export class ClockIntegrator {
     const dt = Math.min(Math.max(f.dt || 0, 0), 0.1);
     this.dt = dt;
     const target = PHASE_DIR[f.phase] ?? 0;
-    if (f.playing) {
+    if (reducedMotion()) {
+      this.dir += (target - this.dir) * Math.min(1, dt * 4);
+    } else if (f.playing) {
       const rate = Math.max(0, (f.speed ?? 1) * (f.stepRate ?? 1));
       this.t += dt * rate;
       this.dir += (target - this.dir) * Math.min(1, dt * 4 * Math.max(1, Math.sqrt(rate)));

@@ -31,7 +31,10 @@ export default defineModule({
   inspect: (p, ctx) => ({
     tensorIO: [{ label: 'Add', shape: `[B, L, ${ctx.model.dModel}] + P[:L] → [B, L, ${ctx.model.dModel}]` }],
     equations: ['h₀ = E[x] + P[0:L],   P ∈ ℝ^{L_max × d}'],
-    notes: ['Used by GPT-2 / GPT-3 (L_max = 2048). No extrapolation beyond L_max.'],
+    notes: [
+      'Used by GPT-2 / GPT-3 (L_max = 2048). No extrapolation beyond L_max.',
+      ...(ctx.training.seqLen < p.maxPositions ? [`Rows past seqLen ${ctx.training.seqLen.toLocaleString()} get no gradient at this sequence length.`] : []),
+    ],
     stats: [{ label: 'Params', value: fmtCount(p.maxPositions * ctx.model.dModel) }],
     visualKey: learnedAbsoluteKey(p, ctx),
   }),

@@ -37,7 +37,10 @@ export default defineModule({
       "θ'_d = (1 − γ)·θ_d / s + γ·θ_d",
       '√(1/t) = 0.1·ln(s) + 1   (softmax temperature)',
     ],
-    notes: ['Typically applied as a short fine-tune (≈0.1% of pretraining tokens) after RoPE pretraining (DeepSeek-V3: 4K → 128K).'],
+    notes: [
+      'Typically applied as a short fine-tune (≈0.1% of pretraining tokens) after RoPE pretraining (DeepSeek-V3: 4K → 128K).',
+      'Slow pairs (r < 1) are interpolated, so their angles stay inside the range seen at L_orig.',
+    ],
     stats: [
       { label: 'Extended context', value: `${Math.round(p.originalContext * p.scaleFactor).toLocaleString()} tokens` },
       { label: 'Attention scale', value: (0.1 * Math.log(p.scaleFactor) + 1).toFixed(3) },

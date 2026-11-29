@@ -41,7 +41,10 @@ export default defineModule({
         { label: 'Down', shape: `[B, L, ${p.ffnDim / tp}] → [B, L, ${d}]` },
       ],
       equations: [p.activation === 'gelu' ? 'FFN(x) = GELU(x·W₁ + b₁)·W₂ + b₂' : 'FFN(x) = max(0, x·W₁ + b₁)·W₂ + b₂', `params = 2·d·d_ff${p.bias ? ' + d_ff + d' : ''}`],
-      notes: ['Activations saved: input, pre-activation and post-activation (d + 2·d_ff per token).'],
+      notes: [
+        'Activations saved: input, pre-activation and post-activation (d + 2·d_ff per token).',
+        p.activation === 'gelu' ? 'GELU(z) = z·Φ(z): negative pre-activations pass a small value and a small gradient.' : 'ReLU: channels with a negative pre-activation output exactly 0 and pass no gradient back to W₁.',
+      ],
       stats: ffnStats(p.ffnDim, ctx, r),
       visualKey: reluMlpKey(p, ctx),
     };
