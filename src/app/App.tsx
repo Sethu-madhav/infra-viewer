@@ -5,7 +5,8 @@ import { TopBar } from '@/ui/TopBar';
 import { Sidebar } from '@/ui/Sidebar';
 import { Timeline } from '@/ui/Timeline';
 import { ChapterStatus, FieldGuide, HeatLegend, Toasts } from '@/ui/Overlays';
-import { LibraryDetails, LibraryIndex, LibraryStatus } from '@/ui/Library';
+import { LibraryCaptionDock, LibraryDetails, LibraryIndex, LibraryStatus } from '@/ui/Library';
+import { MicroCaptionDock } from '@/ui/CaptionDock';
 import { useLibrary } from '@/state/library';
 import { useKeyboard } from './useKeyboard';
 
@@ -17,6 +18,7 @@ export function App() {
   const library = useLibrary((s) => s.open);
   const libIndex = useLibrary((s) => s.indexOpen);
   const libInfo = useLibrary((s) => s.infoOpen);
+  const micro = useStore((s) => s.zoom === 'micro');
   useKeyboard();
   useEffect(() => installUrlSync(), []);
   const left = library ? libIndex : sidebarOpen;
@@ -30,12 +32,14 @@ export function App() {
         {library ? (
           <>
             <LibraryStatus />
+            <LibraryCaptionDock />
             {libIndex && <LibraryIndex />}
             {libInfo && <LibraryDetails />}
           </>
         ) : (
           <>
             <ChapterStatus />
+            {micro && <MicroCaptionDock />}
             {sidebarOpen && <Sidebar />}
             {telemetryOpen && (
               <Suspense fallback={null}>

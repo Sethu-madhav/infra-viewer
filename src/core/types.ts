@@ -600,6 +600,12 @@ export interface VisualBuildContext {
   sim: SimulationResult | null;
   anchors: LayerAnchors;
   quality: 'high' | 'low';
+  /**
+   * True when the piece is shown on its own (module library) instead of inside the layer, bench or
+   * cluster. Builders whose parts are spread over the layer (embedding + LM head, norm collars) use
+   * it to pull themselves together into one self-contained sculpture.
+   */
+  standalone?: boolean;
 }
 
 /**

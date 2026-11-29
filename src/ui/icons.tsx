@@ -26,7 +26,10 @@ export type IconName =
   | 'plus'
   | 'check'
   | 'trash'
-  | 'pencil';
+  | 'pencil'
+  | 'rotate'
+  | 'chevron-left'
+  | 'chevron-right';
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
@@ -90,6 +93,16 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       {name === 'check' && <path d="M5 12.5l4.5 4.5L19 7.5" />}
       {name === 'trash' && <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.5 11v5.5m3-5.5v5.5" />}
       {name === 'pencil' && <path d="M15.5 4.5l4 4L9 19H5v-4zM13 7l4 4" />}
+      {name === 'rotate' && (
+        <>
+          {/* A 300° clockwise arc round (12, 12.6), r 7, ending at the top with its arrowhead; the
+              centre sits a little low so the arc and the head together balance on the 24 box. */}
+          <path d="M18.06 9.1A7 7 0 1 1 12 5.6" />
+          <path d="M9.9 3.5 12 5.6 9.9 7.7" />
+        </>
+      )}
+      {name === 'chevron-left' && <path d="M14.5 6 8.5 12l6 6" />}
+      {name === 'chevron-right' && <path d="M9.5 6l6 6-6 6" />}
       {name === 'unlock' && <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2" />}
     </svg>
   );

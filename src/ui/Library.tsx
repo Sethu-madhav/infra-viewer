@@ -1,15 +1,14 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { AtomicModule, InspectInfo } from '@/core/types';
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import type { AtomicModule, InspectInfo, VisualKeyItem } from '@/core/types';
 import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
 import { useStore } from '@/state/store';
 import { simulateSafe } from '@/state/sim';
-import { useLibrary, useLibraryShown, type UserGroup } from '@/state/library';
+import { stepLibrary, useLibrary, useLibraryShown, type UserGroup } from '@/state/library';
 import {
   GROUP_BY,
   allModules,
-  defaultView,
-  effectiveView,
+  displayedView,
   groupModules,
   hasMicro,
   libraryParams,
@@ -20,6 +19,8 @@ import {
 import { ParamControl } from './controls';
 import { InspectBlocks } from './InspectCard';
 import { Icon } from './icons';
+import { CaptionDock } from './CaptionDock';
+import { useReducedMotion } from './motion';
 
 /** Keep keys typed into library fields out of the global shortcuts. */
 const stopKeys = (e: KeyboardEvent) => e.stopPropagation();
@@ -498,22 +499,43 @@ export function LibraryDetails() {
 
 /* ───────────────────────── Status line (top centre) ───────────────────────── */
 
-/** "● LIB · Attention · 5 modules [Sculpture | Close-up]": what the stage shows and in which view. */
+/**
+ * "‹ ● LIB · Attention · 5 modules [Sculpture | Close-up] ↻ 12 / 53 ›": what the stage shows, in
+ * which view, the turntable toggle, and stepping through the index. One row that never wraps: the
+ * title ellipsises and the sub-text drops out first on narrow stages.
+ */
 export function LibraryStatus() {
   const shown = useLibraryShown();
   const view = useLibrary((s) => s.view);
   const setView = useLibrary((s) => s.setView);
+  // A pointer click leaves focus on the radio, which keeps ←/→ for itself; drop focus so the arrow
+  // keys go back to stepping modules (a keyboard activation, detail 0, keeps focus where it is).
+  const pickView = (e: MouseEvent<HTMLButtonElement>, v: 'sculpture' | 'micro') => {
+    setView(v);
+    if (e.detail > 0) e.currentTarget.blur();
+  };
+  const turntable = useLibrary((s) => s.turntable);
+  const setTurntable = useLibrary((s) => s.setTurntable);
+  const reduced = useReducedMotion();
+  const order = useMemo(() => allModules(), []);
   const mods = shown.ids.map((id) => registry.get(id)).filter((m): m is AtomicModule => !!m);
   const solo = shown.kind === 'module' ? mods[0] : undefined;
   const anyMicro = mods.some(hasMicro);
   // Which view is on screen: the explicit choice, else what the members open in.
-  const effective = view !== 'auto' ? view : mods.length > 0 && mods.every((m) => effectiveView(m, defaultView(m)) === 'micro') ? 'micro' : 'sculpture';
+  const effective = displayedView(mods, view);
   const mixed = view === 'micro' && mods.some((m) => !hasMicro(m));
+  const at = solo ? order.findIndex((m) => m.meta.id === solo.meta.id) : -1;
+  const spinTitle = !solo ? 'Turntable: open a single module to spin it' : reduced ? 'Turntable is off while your system asks for reduced motion' : turntable ? 'Stop the turntable (R)' : 'Slowly turn the piece (R)';
   return (
     <div className="lb-status lb-status--lib" key={`${shown.kind}:${shown.title}`}>
+      <button type="button" className="lb-icon-btn lb-icon-btn--sm lb-status-step" onClick={() => stepLibrary(-1)} title={solo ? 'Previous module (←)' : 'Open the last member (←)'} aria-label="Previous module">
+        <Icon name="chevron-left" size={14} />
+      </button>
       <span className="lb-status-dot" style={solo ? { ['--c' as string]: solo.meta.color } : undefined} />
       <span className="lb-status-n">LIB</span>
-      <span>{shown.title}</span>
+      <span className="lb-status-title" title={shown.title}>
+        {shown.title}
+      </span>
       <span className="lb-status-sub">
         · {shown.context}
         {shown.kind === 'group' && (
@@ -524,7 +546,7 @@ export function LibraryStatus() {
         )}
       </span>
       <div className="lb-seg lb-seg--sm" role="radiogroup" aria-label="Library view">
-        <button type="button" role="radio" aria-checked={effective === 'sculpture'} className={effective === 'sculpture' ? 'is-on' : ''} onClick={() => setView('sculpture')} title="The piece as it sits in the layer, bench or cluster">
+        <button type="button" role="radio" aria-checked={effective === 'sculpture'} className={effective === 'sculpture' ? 'is-on' : ''} onClick={(e) => pickView(e, 'sculpture')} title="The piece as it sits in the layer, bench or cluster (V)">
           Sculpture
         </button>
         <button
@@ -532,13 +554,56 @@ export function LibraryStatus() {
           role="radio"
           aria-checked={effective === 'micro'}
           className={effective === 'micro' ? 'is-on' : ''}
-          onClick={() => setView('micro')}
+          onClick={(e) => pickView(e, 'micro')}
           disabled={!anyMicro}
-          title={anyMicro ? (mixed ? 'Close-up kernel (modules without one keep their sculpture)' : 'Close-up kernel') : 'No close-up for this module'}
+          title={anyMicro ? (mixed ? 'Close-up kernel (modules without one keep their sculpture) (V)' : 'Close-up kernel (V)') : 'No close-up for this module'}
         >
           Close-up
         </button>
       </div>
+      <button
+        type="button"
+        className={`lb-icon-btn lb-icon-btn--sm ${turntable && solo && !reduced ? 'is-on' : ''}`}
+        aria-pressed={turntable}
+        aria-label="Turntable"
+        disabled={!solo || reduced}
+        onClick={() => setTurntable(!turntable)}
+        title={spinTitle}
+      >
+        <Icon name="rotate" size={14} />
+      </button>
+      {at >= 0 && (
+        <span className="lb-status-count lb-mono" aria-label={`Module ${at + 1} of ${order.length}`}>
+          {at + 1} / {order.length}
+        </span>
+      )}
+      <button type="button" className="lb-icon-btn lb-icon-btn--sm lb-status-step" onClick={() => stepLibrary(1)} title={solo ? 'Next module (→)' : 'Open the first member (→)'} aria-label="Next module">
+        <Icon name="chevron-right" size={14} />
+      </button>
     </div>
   );
+}
+
+/* ───────────────────────── Caption dock (bottom centre) ───────────────────────── */
+
+/** Solo view: the module's name, which view this is, and its visual key, in the HUD caption dock. */
+export function LibraryCaptionDock() {
+  const shown = useLibraryShown();
+  const view = useLibrary((s) => s.view);
+  const overrides = useLibrary((s) => (shown.kind === 'module' ? s.params[shown.ids[0] ?? ''] : undefined));
+  const mod = shown.kind === 'module' ? registry.get(shown.ids[0] ?? '') : undefined;
+  const params = useMemo(() => (mod ? libraryParams(mod, overrides) : null), [mod, overrides]);
+  const keys = useMemo<VisualKeyItem[]>(() => {
+    if (!mod || !params || !mod.inspect) return [];
+    const sim = simulateSafe(sandboxConfig(mod, params));
+    if (!sim) return [];
+    try {
+      return mod.inspect(params, sim.context, sim).visualKey ?? [];
+    } catch {
+      return [];
+    }
+  }, [mod, params]);
+  if (!mod) return null;
+  const v = displayedView([mod], view === 'micro' && !hasMicro(mod) ? 'sculpture' : view);
+  return <CaptionDock kicker={`${slotDef(mod.meta.slot).label} · ${v === 'micro' ? 'close-up kernel' : 'sculpture'}`} name={mod.meta.name} color={mod.meta.color} keys={keys} />;
 }

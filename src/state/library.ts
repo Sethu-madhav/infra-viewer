@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import type { ParamValue, Params } from '@/core/types';
 import { registry } from '@/core/registry';
 import { slotDef } from '@/core/slots';
-import { groupModules, type GroupBy, type LibraryView } from '@/library/sandbox';
+import { allModules, displayedView, groupModules, hasMicro, stepModuleId, type GroupBy, type LibraryView } from '@/library/sandbox';
 import { useStore } from './store';
 
 /** A named collection of modules the user put together in the library. */
@@ -31,6 +31,8 @@ export interface LibraryState {
   userGroups: UserGroup[];
   /** Bumped to re-frame the camera on the current selection. */
   flyNonce: number;
+  /** Slowly turn a single module about its vertical axis (never under reduced motion). */
+  turntable: boolean;
 
   setOpen(open: boolean): void;
   setIndexOpen(open: boolean): void;
@@ -48,48 +50,57 @@ export interface LibraryState {
   /** Add the module to the group, or take it out when it is already there. */
   toggleInGroup(groupId: string, moduleId: string): void;
   reframe(): void;
+  setTurntable(on: boolean): void;
 }
 
 const KEY = 'latentblocks.library.v1';
 
-interface Persisted {
+export interface Persisted {
   groupBy: GroupBy;
   userGroups: UserGroup[];
+  /** Added later: blobs saved before it load with the default (on). */
+  turntable: boolean;
 }
 
 const GROUP_BYS: readonly GroupBy[] = ['slot', 'tier', 'role', 'tag'];
 
 function load(): Persisted {
-  const out: Persisted = { groupBy: 'slot', userGroups: [] };
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    if (typeof raw !== 'object' || raw === null) return out;
-    const r = raw as Record<string, unknown>;
-    if (GROUP_BYS.includes(r.groupBy as GroupBy)) out.groupBy = r.groupBy as GroupBy;
-    if (Array.isArray(r.userGroups)) {
-      out.userGroups = r.userGroups.flatMap((g): UserGroup[] => {
-        if (typeof g !== 'object' || g === null) return [];
-        const { id, name, ids } = g as Record<string, unknown>;
-        if (typeof id !== 'string' || typeof name !== 'string' || !Array.isArray(ids)) return [];
-        // Drop modules that no longer exist (renamed or removed since the group was saved).
-        return [{ id, name, ids: ids.filter((x): x is string => typeof x === 'string' && !!registry.get(x)) }];
-      });
-    }
+    return parsePersisted(JSON.parse(localStorage.getItem(KEY) ?? '{}'));
   } catch {
     // Storage unavailable or corrupt: start from defaults.
+    return parsePersisted(null);
+  }
+}
+
+/** Read a saved library blob, field by field: anything missing or malformed falls back to its default. */
+export function parsePersisted(raw: unknown): Persisted {
+  const out: Persisted = { groupBy: 'slot', userGroups: [], turntable: true };
+  if (typeof raw !== 'object' || raw === null) return out;
+  const r = raw as Record<string, unknown>;
+  if (GROUP_BYS.includes(r.groupBy as GroupBy)) out.groupBy = r.groupBy as GroupBy;
+  if (typeof r.turntable === 'boolean') out.turntable = r.turntable;
+  if (Array.isArray(r.userGroups)) {
+    out.userGroups = r.userGroups.flatMap((g): UserGroup[] => {
+      if (typeof g !== 'object' || g === null) return [];
+      const { id, name, ids } = g as Record<string, unknown>;
+      if (typeof id !== 'string' || typeof name !== 'string' || !Array.isArray(ids)) return [];
+      // Drop modules that no longer exist (renamed or removed since the group was saved).
+      return [{ id, name, ids: ids.filter((x): x is string => typeof x === 'string' && !!registry.get(x)) }];
+    });
   }
   return out;
 }
 
 function save(s: Persisted): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ groupBy: s.groupBy, userGroups: s.userGroups }));
+    localStorage.setItem(KEY, JSON.stringify({ groupBy: s.groupBy, userGroups: s.userGroups, turntable: s.turntable }));
   } catch {
     // Storage unavailable (private mode / quota): groups live for this session only.
   }
 }
 
-const persisted = typeof localStorage !== 'undefined' ? load() : { groupBy: 'slot' as GroupBy, userGroups: [] };
+const persisted: Persisted = typeof localStorage !== 'undefined' ? load() : { groupBy: 'slot', userGroups: [], turntable: true };
 let groupSeq = 0;
 const newGroupId = () => `g${Date.now().toString(36)}${(groupSeq++).toString(36)}`;
 
@@ -106,6 +117,7 @@ export const useLibrary = create<LibraryState>()((set, get) => {
     params: {},
     userGroups: persisted.userGroups,
     flyNonce: 0,
+    turntable: persisted.turntable,
 
     setOpen(open) {
       set((s) => ({ open, indexOpen: open ? true : s.indexOpen, flyNonce: s.flyNonce + 1 }));
@@ -172,6 +184,10 @@ export const useLibrary = create<LibraryState>()((set, get) => {
     reframe() {
       set((s) => ({ flyNonce: s.flyNonce + 1 }));
     },
+    setTurntable(turntable) {
+      set({ turntable });
+      persist();
+    },
   };
 });
 
@@ -219,4 +235,26 @@ export function openLibrary(open: boolean): void {
     st.hover(null);
   }
   useLibrary.getState().setOpen(open);
+}
+
+/** Step to the previous / next module in index order (from a group: its first / last member). */
+export function stepLibrary(dir: 1 | -1): void {
+  const st = useLibrary.getState();
+  const shown = resolveSelection(st.selection, st.userGroups);
+  const id = stepModuleId(
+    allModules().map((m) => m.meta.id),
+    shown,
+    dir,
+  );
+  if (id) st.selectModule(id);
+}
+
+/** Flip the shown module(s) between sculpture and close-up; a no-op when none has a close-up. */
+export function toggleLibraryView(): void {
+  const st = useLibrary.getState();
+  const mods = resolveSelection(st.selection, st.userGroups)
+    .ids.map((id) => registry.get(id))
+    .filter((m): m is NonNullable<typeof m> => !!m);
+  if (!mods.some(hasMicro)) return;
+  st.setView(displayedView(mods, st.view) === 'micro' ? 'sculpture' : 'micro');
 }

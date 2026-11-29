@@ -195,40 +195,47 @@ export function buildGqa(params: Params, theme: Theme, ctx: VisualBuildContext, 
   return headsOnKv(params, theme, ctx, forceKv === 1 ? 'mqa' : 'gqa', (H) => Math.min(forceKv ?? num(params, 'numKvHeads', 8, 1, 1024), H));
 }
 
+/** MQA crown: the canopy ring the query heads sit on (inner / outer radius), wide like the MHA / GQA drum rings. */
+const MQA_CROWN_IN = 1.55;
+const MQA_CROWN_OUT = 2.35;
+
 /**
- * MQA: one slim two-tone K/V core in the middle under a bone canopy (a washer on spokes). Every
- * query head sits on the canopy's outer ring and reads the same core; phase-coloured ripples run
- * inward from the queries into it, and the sweep lifts the heads one by one.
+ * MQA: one shared two-tone K/V core in the middle under a wide bone canopy ring held on spokes.
+ * Every query head sits on the canopy's rim and reads the same core; phase-coloured ripples run
+ * inward from the queries across the open gap into it, and the sweep lifts the heads one by one.
+ * The core follows the MHA / GQA drum rule (`kvLayout`: total KV footprint ∝ G^⅓), so the one
+ * shared cache still reads smallest of the three, while the crown spans the tray like their rings.
  */
 export function buildMqa(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'mqa');
   const H = headCount(kit);
   const bias = bool(params, 'qkvBias', false);
   const base = diorama(kit, theme.accent.teal);
-  const coreR = 0.46;
-  const h = 1.5 * headDimScale(ctx);
+  const coreR = Math.min(0.75, Math.max(0.5, kvLayout(H, 1, 1, ctx).r));
+  const h = 1.75 * headDimScale(ctx);
   const core = twoToneDrums(kit, 1, coreR, h, bias, 'kv-core');
-  const R = 1.45;
+  const R = MQA_CROWN_OUT, rIn = MQA_CROWN_IN;
   const canopyH = 0.12;
   const coreTop = base + h + (bias ? BIAS_H : 0);
   const canopyY = coreTop - canopyH / 2 - 0.04;
-  const canopy = mesh(kit, washerGeo(kit, coreR + 0.07, R, canopyH, 0.05), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), 'kv-canopy');
+  const canopy = mesh(kit, washerGeo(kit, rIn, R, canopyH, 0.05), clayMat(kit, CLAY.boneLight, { roughness: 0.85 }), 'kv-canopy');
   canopy.position.y = canopyY;
   kit.root.add(canopy);
-  // Spokes under the canopy, from the core out to its rim.
+  // Spokes from the core's K puck out under the canopy ring (tucked a little into both ends).
   const SPOKES = kit.low ? 4 : 6;
-  const spokeLen = R - coreR - 0.12;
-  const spokes = instanced(kit, roundedBoxGeo(kit, spokeLen, 0.08, 0.1, 0.03), clayMat(kit, CLAY.bone, { roughness: 0.85 }), SPOKES, 'canopy-spokes');
+  const s0 = coreR - 0.04, s1 = rIn + 0.14;
+  const spokeLen = s1 - s0;
+  const spokes = instanced(kit, roundedBoxGeo(kit, spokeLen, 0.08, 0.11, 0.03), clayMat(kit, CLAY.bone, { roughness: 0.85 }), SPOKES, 'canopy-spokes');
   for (let i = 0; i < SPOKES; i++) {
     const ang = (i / SPOKES) * Math.PI * 2 + Math.PI / SPOKES;
-    const rm = coreR + 0.06 + spokeLen / 2;
-    setTRS(spokes, i, Math.cos(ang) * rm, canopyY - canopyH / 2 - 0.04, Math.sin(ang) * rm, 0, -ang, 0);
+    const rm = (s0 + s1) / 2;
+    setTRS(spokes, i, Math.cos(ang) * rm, canopyY - 0.03, Math.sin(ang) * rm, 0, -ang, 0);
   }
   commit(spokes);
   kit.root.add(spokes);
-  // Query heads on the outer ring of the canopy.
-  const ringR = (R + coreR + 0.07) / 2 + 0.18;
-  const ballR = Math.min(0.17, (0.42 * 2 * Math.PI * ringR) / H, (R - ringR) * 0.95);
+  // Query heads on the canopy rim.
+  const ringR = (R + rIn) / 2;
+  const ballR = Math.min(0.17, (0.42 * 2 * Math.PI * ringR) / H, (R - rIn) * 0.45);
   const balls = instanced(kit, ballGeo(kit), instanceClay(kit, { roughness: 0.55 }), H, 'q-heads');
   kit.root.add(balls);
   // Inward ripples: flat rings shrinking from the query ring into the core.

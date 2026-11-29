@@ -6,11 +6,16 @@ import { commit, instanced, setColor, setTRS } from '../lib/instancing';
 import { bool, clamp, clamp01, num, smoothstep } from '../lib/params';
 import { hash01 } from '../lib/rng';
 import { CLAY } from '../theme';
-import { ballGeo, clayMesh, instanceClay, plinth, roundedBoxGeo, sheetGeo, stepEase, wrap01 } from '../lib/clay';
+import { ballGeo, clayMesh, instanceClay, plinth, puckGeo, roundedBoxGeo, sheetGeo, stepEase, wrap01 } from '../lib/clay';
 
 const SHEET_T = 0.12;
 const SHEET_GAP = 0.3;
 const FAN = 0.13;
+/**
+ * Standalone (module library): gap from the top sheet of the table up to the LM head's sheets. It
+ * clears the looked-up tokens' rise (≤ 1.6 above the fan) under the LM-head plinth.
+ */
+const STANDALONE_RISE = 2.1;
 
 interface Fan {
   sheets: InstancedMesh;
@@ -72,6 +77,10 @@ export function sheetCount(vocab: number): number {
  * weights are tied, gold and separate when they are not. A row of logit bars stands in front of the
  * head: quiet on forward, the target logit spikes in the loss colour while the rest compress, and a
  * gradient pulse runs back down it on backward.
+ *
+ * Standalone (`ctx.standalone`, the module library) the two halves are one sculpture: the LM head
+ * stacks STANDALONE_RISE above the table on a bone riser that continues the swatch-book pin, and the
+ * tie rod (when tied) loops tightly up the right side between them. Inside the layer nothing changes.
  */
 export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildContext): VisualHandle {
   const kit = createKit(theme, ctx, 'embedding');
@@ -85,12 +94,27 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
   kit.root.add(plinth(kit, W + 1.6, PH, D + 1.0, FLOOR, CLAY.bone, 0.16, 'embedding-plinth'));
   const fan = sheetFan(kit, nS, W, D, FLOOR + PH + 0.12, theme.slot.embedding, 'vocab-sheets');
 
-  // LM head at the top of the layer, on a plinth that runs forward to carry the logit bars.
-  const topY = ctx.anchors.layerTopY - ctx.anchors.embeddingY - 1.2;
+  // LM head at the top of the layer (standalone: a short riser above the table), on a plinth that
+  // runs forward to carry the logit bars.
+  const standalone = ctx.standalone === true;
+  const tableTop = fan.y0 + (nS - 1) * SHEET_GAP + SHEET_T;
+  const topY = standalone ? tableTop + STANDALONE_RISE : ctx.anchors.layerTopY - ctx.anchors.embeddingY - 1.2;
   const headPlinth = plinth(kit, W + 1.0, 0.25, D + 1.4, topY - 0.25, CLAY.bone, 0.12, 'lm-head-plinth');
   headPlinth.position.z = 0.4;
   kit.root.add(headPlinth);
   sheetFan(kit, nS, W, D, topY + 0.05, tied ? theme.slot.embedding : theme.accent.gold, 'lm-head');
+  if (standalone) {
+    // Riser: the table's pin carried on up in bone clay to a flange under the LM-head plinth (the
+    // pins share one axis), so table and head read as one stacked piece.
+    const pinX = fan.px + 0.25, pinZ = fan.pz + 0.12;
+    const r0 = tableTop + 0.37, r1 = topY - 0.25;
+    const riserGeo = kit.bag.add(new CylinderGeometry(0.075, 0.1, r1 - r0, kit.seg(16, 8)));
+    const riser = clayMesh(kit, riserGeo, CLAY.bone, { roughness: 0.8 }, 'embedding-riser');
+    riser.position.set(pinX, (r0 + r1) / 2, pinZ);
+    const flange = clayMesh(kit, puckGeo(kit, 0.24, 0.08), CLAY.bone, { roughness: 0.8 }, 'embedding-riser-flange');
+    flange.position.set(pinX, r1 - 0.04, pinZ);
+    kit.root.add(riser, flange);
+  }
   const L = 12;
   const logits = instanced(kit, roundedBoxGeo(kit, 1, 1, 1, 0.25), instanceClay(kit, { roughness: 0.72 }), L, 'logit-bars');
   kit.root.add(logits);
@@ -106,11 +130,20 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
     const xr = W / 2 + 0.5, xo = Math.max(4.8, W / 2 + 1.2), ZR = -1.45;
     const bottomY = FLOOR + PH + 0.3;
     const P = (x: number, y: number, z = ZR) => new Vector3(x, y, z);
-    rod = new CatmullRomCurve3(
-      [P(xr - 0.3, bottomY, -0.95), P(xo - 0.6, bottomY + 0.3), P(xo, bottomY + 1.8), P(xo, topY - 2), P(xo - 0.6, topY - 0.4), P(xr - 0.3, topY + 0.2, -0.95)],
-      false,
-      'centripetal',
-    );
+    if (standalone) {
+      // A tight loop up the right side, just past the sheets' reach, between the two stacked fans.
+      const xs = W / 2 + 0.75;
+      rod = new CatmullRomCurve3(
+        [P(xr - 0.3, bottomY, -0.95), P(xs - 0.2, bottomY + 0.2), P(xs, bottomY + 0.8), P(xs, topY - 0.9), P(xs - 0.2, topY - 0.35), P(xr - 0.3, topY + 0.2, -0.95)],
+        false,
+        'centripetal',
+      );
+    } else
+      rod = new CatmullRomCurve3(
+        [P(xr - 0.3, bottomY, -0.95), P(xo - 0.6, bottomY + 0.3), P(xo, bottomY + 1.8), P(xo, topY - 2), P(xo - 0.6, topY - 0.4), P(xr - 0.3, topY + 0.2, -0.95)],
+        false,
+        'centripetal',
+      );
     kit.root.add(clayMesh(kit, kit.bag.add(new TubeGeometry(rod, kit.seg(160, 80), 0.08, kit.seg(10, 6), false)), theme.slot.embedding, { roughness: 0.7 }, 'tied-rod'));
     beads = instanced(kit, ballGeo(kit, 0.17), clayMat(kit, CLAY.cream, { roughness: 0.6 }), NB, 'tied-beads');
     kit.root.add(beads);

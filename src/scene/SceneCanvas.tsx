@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { useRef, useState } from 'react';
+import { Canvas, useFrame } from '@react-three/fiber';
 import { PerformanceMonitor } from '@react-three/drei';
-import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping } from '@react-three/postprocessing';
-import { ToneMappingMode } from 'postprocessing';
+import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { EffectPass, ToneMappingMode, VignetteTechnique, type EffectComposer as EffectComposerImpl } from 'postprocessing';
 import { NoToneMapping, PCFSoftShadowMap } from 'three';
 import { useStore } from '@/state/store';
 import { STAGE_TONES, type StageTone } from '@/visuals/theme';
@@ -24,12 +24,30 @@ import { useLibrary } from '@/state/library';
  *   tier uses composer MSAA and the low tier gets SMAA, which works in linear space and therefore
  *   sits before tone mapping.
  * - Khronos PBR Neutral keeps the sRGB-designed palette's hues; ACES skews bright blues toward
- *   violet and oversaturates emissive highlights.
+ *   violet and oversaturates emissive highlights. Its toe crushes near-black values, which is why
+ *   the night stage colours in STAGE_TONES are much lighter than what they show on screen.
+ * - Night only: a faint quadratic vignette (Eskil: mix toward black by |uv·offset|²), in scene
+ *   linear before tone mapping like lens falloff. Corner darkening = 2·(VIGNETTE_OFFSET/2)².
+ * - The final (to-screen) pass dithers its 8-bit output (±½ LSB after sRGB encoding), so the
+ *   wide, shallow night gradients (backdrop, ground pool, vignette) don't band.
  */
+const VIGNETTE_OFFSET = 0.5;
+
 function Effects({ quality, tone }: { quality: 'high' | 'low'; tone: StageTone }) {
   const t = STAGE_TONES[tone];
+  const composer = useRef<EffectComposerImpl>(null);
+  // Passes are rebuilt whenever the effect list changes, so re-check (no allocation) every frame:
+  // dither only the pass that writes the display buffer, never a linear intermediate.
+  useFrame(() => {
+    const passes = composer.current?.passes;
+    if (!passes) return;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i];
+      if (p instanceof EffectPass && p.dithering !== p.renderToScreen) p.dithering = p.renderToScreen;
+    }
+  });
   return (
-    <EffectComposer multisampling={quality === 'high' ? 4 : 0}>
+    <EffectComposer ref={composer} multisampling={quality === 'high' ? 4 : 0}>
       <N8AO
         screenSpaceRadius
         aoRadius={quality === 'high' ? 44 : 32}
@@ -41,6 +59,7 @@ function Effects({ quality, tone }: { quality: 'high' | 'low'; tone: StageTone }
       />
       {t.light ? <></> : <Bloom mipmapBlur luminanceThreshold={1.0} luminanceSmoothing={0.3} intensity={0.3} radius={0.55} />}
       {quality === 'low' ? <SMAA /> : <></>}
+      {t.light ? <></> : <Vignette technique={VignetteTechnique.ESKIL} offset={VIGNETTE_OFFSET} darkness={1} />}
       <ToneMapping mode={ToneMappingMode.NEUTRAL} />
     </EffectComposer>
   );

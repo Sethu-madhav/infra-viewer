@@ -13,7 +13,7 @@ import { slotDepsKey, VIEW_ORIGIN } from './views';
 import { StackTower } from './StackTower';
 import { LayerExtras } from './LayerExtras';
 import { ClusterTraffic } from './ClusterTraffic';
-import { HoverTooltip, MicroCaption } from './SceneLabels';
+import { HoverTooltip } from './SceneLabels';
 
 const IDLE: SlotBottleneck = { kind: 'idle', score: 0 };
 const LAYER_SLOTS = SLOTS.filter((s) => s.views.includes('layer'));
@@ -127,7 +127,7 @@ export function ArchScene({ quality }: Props) {
     content = (
       <group position={VIEW_ORIGIN.micro as unknown as [number, number, number]}>
         <SlotVisual key={microSlot} slot={microSlot} selection={config.slots[microSlot]} view="micro" position={[0, 0, 0]} depsKey={slotDepsKey(microSlot, config)} />
-        <MicroCaption />
+        {/* Its caption is a HUD dock (MicroCaptionDock, mounted in App), clear of the model. */}
       </group>
     );
   }
