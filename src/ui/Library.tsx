@@ -16,7 +16,7 @@ import {
   sandboxConfig,
   type ModuleGroup,
 } from '@/library/sandbox';
-import { ParamControl } from './controls';
+import { Caret, ParamControl } from './controls';
 import { InspectBlocks } from './InspectCard';
 import { Icon } from './icons';
 import { CaptionDock } from './CaptionDock';
@@ -148,10 +148,10 @@ function GroupBlock({
   }, [holdsSelection, showing]);
   const open = forceOpen || userOpen;
   return (
-    <section className={`lb-lib-group ${showing ? 'is-showing' : ''}`}>
+    <section className={`lb-lib-group ${open ? 'is-open' : 'is-closed'} ${showing ? 'is-showing' : ''}`}>
       <div className="lb-section-head">
         <button type="button" className="lb-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open} disabled={forceOpen}>
-          <span className={`lb-caret ${open ? 'is-open' : ''}`}>▸</span>
+          <Caret open={open} />
           <span className="lb-section-title">
             {group.badge && <span className="lb-tier">{group.badge}</span>}
             <span className="lb-lib-glabel">{group.label}</span>
