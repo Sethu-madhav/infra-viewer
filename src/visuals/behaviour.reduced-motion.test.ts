@@ -3,6 +3,7 @@ import { InstancedMesh, Material, Mesh, Object3D } from 'three';
 import type { ArchConfig, FrameState, Params, SlotId, Theme, TrainingPhase, VisualBuildContext, VisualHandle, ZoomLevel } from '@/core/types';
 import { LAYER_ANCHORS } from '@/core/slots';
 import { THEME } from './theme';
+import { phaseProgress } from './lib/kit';
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 vi.mock('@/ui/motion', () => ({ reducedMotion: () => motion.reduced, useReducedMotion: () => motion.reduced }));
@@ -91,4 +92,14 @@ describe('reduced motion holds a still pose within each phase', () => {
       }
       h.dispose();
     });
+});
+
+describe('phaseProgress', () => {
+  it('slides with phaseT normally', () => {
+    for (const t of [0, 0.3, 0.62, 1]) expect(phaseProgress(t)).toBe(t);
+  });
+  it('jumps in four even steps under reduced motion, ending on 1', () => {
+    motion.reduced = true;
+    expect([0, 0.1, 0.24, 0.25, 0.49, 0.5, 0.74, 0.75, 0.99, 1].map((t) => phaseProgress(t))).toEqual([0.25, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1]);
+  });
 });

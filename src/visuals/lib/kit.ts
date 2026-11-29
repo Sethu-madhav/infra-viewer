@@ -72,6 +72,16 @@ const PAUSED_RATE = 0.18;
  *   `dir` keep running so phase colours and eased values still settle. Builders that want a
  *   specific pose (a cursor caught mid-board, say) check `reducedMotion()` themselves.
  */
+/**
+ * Progress through the current phase for fronts that sweep with it (the stack's activation ball,
+ * the layer spine's wave). Under reduced motion it advances in `jumps` even steps instead of
+ * sliding, ending on 1, so the front still says how far the pass has got.
+ */
+export function phaseProgress(phaseT: number, jumps = 4): number {
+  if (!reducedMotion()) return phaseT;
+  return Math.min(1, (Math.floor(Math.min(Math.max(phaseT, 0), 0.9999) * jumps) + 1) / jumps);
+}
+
 export class ClockIntegrator {
   t = 0;
   flow = 0;
