@@ -330,7 +330,7 @@ export function buildAlibiMicro(params: Params, theme: Theme, ctx: VisualBuildCo
         grow = smooth(0, 0.35, t);
         sink = smooth(0.45, 0.85, t);
       } else if (!still && a.phase === 'sync') grow = sink = 1 - smooth(0.6, 1, t);
-      const row = Math.min(L - 1, Math.floor(wrap01(a.flow * 0.25) * L));
+      const row = still ? L - 1 : Math.min(L - 1, Math.floor(wrap01(a.flow * 0.25) * L));
       if (row === lastRow && Math.abs(grow - lastGrow) < 1e-3 && Math.abs(sink - lastSink) < 1e-3) return;
       lastRow = row;
       lastGrow = grow;

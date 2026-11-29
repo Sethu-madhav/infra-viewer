@@ -9,6 +9,7 @@ import { arcCurve, lineCurve } from '../lib/geo';
 import { tubeBundle } from '../lib/beams';
 import { mesh } from '../lib/meshes';
 import { bool, clamp, clamp01, num, str } from '../lib/params';
+import { reducedMotion } from '@/ui/motion';
 import { ballGeo, bentCurve, CLAY_IDLE, CREAM, fract, phasePaint, roundBoxGeo, instanceClay, stepEase } from '../lib/clay';
 
 /**
@@ -366,9 +367,18 @@ export function buildFlash(params: Params, theme: Theme, ctx: VisualBuildContext
   const cur: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const nxt: Cursor = { row: 0, col: 0, u: 0, idx: 0, cycle: 0 };
   const pv = new Vector3();
+  // Reduced motion holds one tile per phase: forward, a tile mid-board that raises its row's max,
+  // caught after the rescale while its contribution is half added; backward, mid-way down a column.
+  const boardTotal = (n * (n + 1)) / 2;
+  const rmRow = Math.max(1, Math.floor(n * 0.6));
+  let rmCol = 1;
+  while (rmCol < rmRow && !onlineSoftmax(rmRow, rmCol, sNow)) rmCol++;
+  if (rmCol > rmRow) rmCol = rmRow;
+  const RM_FWD = ((rmRow * (rmRow + 1)) / 2 + rmCol + 0.87) / boardTotal;
+  const RM_BWD = 0.45 + 0.5 / boardTotal;
   const update = (a: Anim) => {
-    const prog = a.flow * 0.25 * rate;
     const bwd = a.phase === 'backward';
+    const prog = reducedMotion() ? (bwd ? RM_BWD : RM_FWD) : a.flow * 0.25 * rate;
     if (bwd) cursorAtCol(n, prog, cur);
     else cursorAt(n, prog, cur);
     const { row, col } = cur;
@@ -465,7 +475,7 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
   const boards: { b: TileBoard; color: Color; y: number }[] = [];
   const add = (x: number, y: number, z: number, color: string, name: string) => boards.push({ b: tileBoard(kit, n, S, x, y, z, true, name, !micro), color: new Color(color), y });
   const amber = new Color(theme.accent.amber), coral = new Color(theme.accent.coral);
-  let traffic: (a: Anim, rowY: (bi: number) => number, legOut: { leg: number }, bwd: boolean) => void;
+  let traffic: (a: Anim, flow: number, rowY: (bi: number) => number, legOut: { leg: number }, bwd: boolean) => void;
   if (micro) {
     add(0, 0.6, 0, theme.accent.amber, 's');
     add(0.5, 1.1, -0.9, theme.accent.coral, 'p');
@@ -482,10 +492,10 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     kit.root.add(balls);
     const r = 0.14 * Math.min(1.2, girth);
     const paint = new Color();
-    traffic = (a, rowY, out, bwd) => {
+    traffic = (a, flow, rowY, out, bwd) => {
       if (bwd) {
         // Two legs per row while the progress runs down: P read up (leg 0), then dS written down (leg 1).
-        const sub = fract(a.flow * 0.2) * n * 2;
+        const sub = fract(flow * 0.2) * n * 2;
         const leg = 1 - (Math.floor(sub) % 2);
         const u = stepEase(1 - fract(sub), 0.35);
         out.leg = leg;
@@ -500,7 +510,7 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
         commit(balls, true);
         return;
       }
-      const sub = fract(a.flow * 0.2) * n * 4;
+      const sub = fract(flow * 0.2) * n * 4;
       const leg = Math.floor(sub) % 4;
       const u = stepEase(fract(sub), 0.35);
       out.leg = leg;
@@ -531,7 +541,7 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     pipes(kit, curves, 0.07 * girth, pipeColor, 'hbm-pipes');
     const dirs = curves.map((_, i) => (i % 2 === 0 ? 1 : -1));
     const ride = riders(kit, curves, curves.map(() => 2), dirs.map((d) => (d > 0 ? amber : coral)), curves.map(() => 0.12 * Math.min(1.2, girth)), 'hbm-balls');
-    traffic = (a) => ride((c) => a.flow * 0.8 * 2 * dirs[c]);
+    traffic = (_a, flow) => ride((c) => flow * 0.8 * 2 * dirs[c]);
   }
   const masked = new Color(CLAY.slate), gold = new Color(theme.accent.gold), tmp = new Color();
   const lift = boards.map(({ b }) => new Float32Array(b.cells.length));
@@ -541,10 +551,15 @@ export function buildEager(_params: Params, theme: Theme, ctx: VisualBuildContex
     const bd = boards[Math.min(bi, boards.length - 1)];
     return bd.y + S / 2 - (row + 0.5) * bd.b.t;
   };
+  // Reduced motion holds one row mid-board: forward on the S row coming back up for the softmax
+  // (both boards live), backward on the dS row being written down.
+  const rmRow = Math.floor(n * 0.6);
+  const RM_FWD = ((rmRow * 4 + 1.5) / (4 * n)) / 0.2, RM_BWD = ((rmRow * 2 + 0.5) / (2 * n)) / 0.2;
   const update = (a: Anim) => {
     const bwd = micro && a.phase === 'backward';
-    row = Math.min(n - 1, Math.floor(fract(a.flow * 0.2) * n));
-    traffic(a, rowY, legOut, bwd);
+    const flow = reducedMotion() ? (bwd ? RM_BWD : RM_FWD) : a.flow;
+    row = Math.min(n - 1, Math.floor(fract(flow * 0.2) * n));
+    traffic(a, flow, rowY, legOut, bwd);
     const ease = a.dt > 0 ? Math.min(1, a.dt * 8) : 1;
     boards.forEach(({ b, color }, bi) => {
       const L = lift[bi];

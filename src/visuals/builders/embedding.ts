@@ -232,7 +232,8 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
       }
       const ph = a.phase, t = a.phaseT;
       // Tokens rise on forward, stay up in the model through the loss, come back down on backward.
-      const rise = ph === 'forward' ? t : ph === 'loss' ? 1 : ph === 'backward' ? 1 - t : 0;
+      // Reduced motion: up through forward and loss, down from backward on (each phase's end pose).
+      const rise = ph === 'forward' ? (reduced ? 1 : t) : ph === 'loss' ? 1 : ph === 'backward' ? (reduced ? 0 : 1 - t) : 0;
       const kk = reduced ? 1 : Math.min(1, a.dt * 8);
       tLook.fill(0);
       tSparse.fill(0);
@@ -246,7 +247,7 @@ export function buildEmbedding(params: Params, theme: Theme, ctx: VisualBuildCon
         const sx = lx[i] * out, sz = lzs[i] * out;
         const y0 = fan.y0 + k * SHEET_GAP + SHEET_T + RB;
         const y = y0 + (topSurface + 0.4 + 1.2 * (0.4 + 0.6 * a.activity) - y0) * smoothstep(0.3, 1, r);
-        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + 0.02 * Math.sin(a.t * 3 + i), fan.pz - sx * sa + sz * ca);
+        setTRS(balls, i, fan.px + sx * ca + sz * sa, y + (reduced ? 0 : 0.02 * Math.sin(a.t * 3 + i)), fan.pz - sx * sa + sz * ca);
         if (ph === 'forward') tLook[k] = Math.max(tLook[k], 1 - r);
         else if (ph === 'backward') tSparse[k] = Math.max(tSparse[k], 1 - r);
       }
@@ -409,13 +410,15 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
   const p = new Vector3();
   const cream = new Color(CLAY.cream);
   let dense = 0, painted = 0;
+  const RM_TOKEN = 3;
   return finishKit(kit, {
     radius: 6.6,
     update(a) {
       const reduced = reducedMotion();
       const phase = a.phase;
       // Token ids hop row to row: the integer part of stepEase picks the token, the eased fraction moves the ball.
-      const e = stepEase(a.flow * 1.2);
+      // Reduced motion: the token holds on one row (settled); the rows it would have visited are marked.
+      const e = reduced ? RM_TOKEN : stepEase(a.flow * 1.2);
       const k = Math.floor(e), f = e - k;
       const r0 = tokenRow(k), r1 = tokenRow(k + 1);
       const settled = 1 - Math.min(1, f * 4) * (1 - Math.min(1, (1 - f) * 4));
@@ -427,6 +430,7 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
       const row = f < 0.5 ? r0 : r1;
       if (a.phaseChanged && phase === 'forward') used.fill(0);
       if (phase === 'forward' && settled > 0.5) used[row] = 1;
+      if (reduced && phase === 'forward') for (let j = 0; j <= RM_TOKEN; j++) used[tokenRow(j)] = 1;
       const kk = reduced ? 1 : Math.min(1, a.dt * 8);
       dense += (gradTint(phase, a.phaseT) - dense) * kk;
       for (let r = 0; r < V; r++) {
@@ -473,7 +477,7 @@ export function buildEmbeddingMicro(params: Params, theme: Theme, ctx: VisualBui
       commit(probs, true);
       if (bridge && bBeads) {
         for (let i = 0; i < NB; i++) {
-          bridge.getPointAt(wrap01(i / NB + a.flow * 0.15), p);
+          bridge.getPointAt(wrap01(i / NB + (reduced ? 0 : a.flow * 0.15)), p);
           setTRS(bBeads, i, p.x, p.y, p.z);
           setColor(bBeads, i, tmp.copy(cream).lerp(backCol, 0.8 * dense));
         }

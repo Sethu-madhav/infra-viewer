@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { InstancedMesh, Material, Mesh, Object3D } from 'three';
+import type { ArchConfig, FrameState, Params, SlotId, Theme, TrainingPhase, VisualBuildContext, VisualHandle, ZoomLevel } from '@/core/types';
+import { LAYER_ANCHORS } from '@/core/slots';
+import { THEME } from './theme';
+import * as embedding from '@/modules/embedding/embedding.visual';
+import * as alibi from '@/modules/posenc/alibi.visual';
+import * as flash from '@/modules/kernel/flash-attention.visual';
+import * as eager from '@/modules/kernel/eager-attention.visual';
+
+const motion = vi.hoisted(() => ({ reduced: false }));
+vi.mock('@/ui/motion', () => ({ reducedMotion: () => motion.reduced, useReducedMotion: () => motion.reduced }));
+
+type Factory = (params: Params, theme: Theme, ctx: VisualBuildContext) => VisualHandle;
+const SLOTS: SlotId[] = ['embedding', 'posenc', 'norm', 'attention', 'kernel', 'ffn', 'precision', 'optimizer', 'recompute', 'parallelism', 'hardware', 'fabric'];
+const PHASES: TrainingPhase[] = ['forward', 'loss', 'backward', 'sync'];
+
+function ctxFor(slot: SlotId, view: ZoomLevel): VisualBuildContext {
+  const slots = Object.fromEntries(SLOTS.map((s) => [s, { moduleId: s, params: {} }])) as ArchConfig['slots'];
+  const config: ArchConfig = { version: 1, name: 'test', model: { nLayers: 32, dModel: 4096, nHeads: 32, headDim: 128 }, training: { seqLen: 8192, globalBatchSeqs: 512, microBatchSeqs: 1, totalTokens: 1e12 }, slots };
+  return { theme: THEME, view, slot, config, sim: null, anchors: LAYER_ANCHORS, quality: 'high' };
+}
+
+/** Everything a viewer could see move: transforms, visibility, instance matrices/colours, material colour and opacity. */
+function snapshot(root: Object3D): number[] {
+  const out: number[] = [];
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    out.push(o.visible ? 1 : 0, ...o.matrixWorld.elements);
+    if (o instanceof InstancedMesh) {
+      out.push(o.count, ...o.instanceMatrix.array.slice(0, o.count * 16));
+      if (o.instanceColor) out.push(...o.instanceColor.array.slice(0, o.count * 3));
+    }
+    if (o instanceof Mesh) {
+      const mats = (Array.isArray(o.material) ? o.material : [o.material]) as (Material & { color?: { r: number; g: number; b: number }; emissive?: { r: number; g: number; b: number } })[];
+      for (const m of mats) {
+        out.push(m.opacity);
+        if (m.color) out.push(m.color.r, m.color.g, m.color.b);
+        if (m.emissive) out.push(m.emissive.r, m.emissive.g, m.emissive.b);
+      }
+    }
+  });
+  return out;
+}
+
+/** Advances only the clock (time / flow) with the phase and phaseT held, as a long-running phase would. */
+function hold(h: VisualHandle, phase: TrainingPhase, frames: number, f: FrameState): void {
+  for (let i = 0; i < frames; i++) {
+    f.time += f.dt;
+    f.phase = phase;
+    f.phaseT = 0.5;
+    h.update?.(f);
+  }
+}
+
+const CASES: [string, Factory, SlotId, ZoomLevel][] = [
+  ['embedding sculpture', embedding.createVisual, 'embedding', 'layer'],
+  ['embedding close-up', embedding.createMicroVisual, 'embedding', 'micro'],
+  ['ALiBi close-up', alibi.createMicroVisual, 'posenc', 'micro'],
+  ['Flash sculpture', flash.createVisual, 'kernel', 'layer'],
+  ['Flash close-up', flash.createMicroVisual, 'kernel', 'micro'],
+  ['Eager sculpture', eager.createVisual, 'kernel', 'layer'],
+  ['Eager close-up', eager.createMicroVisual, 'kernel', 'micro'],
+];
+
+afterEach(() => {
+  motion.reduced = false;
+});
+
+describe('reduced motion holds a still pose within each phase', () => {
+  for (const [label, factory, slot, view] of CASES)
+    it(label, () => {
+      motion.reduced = true;
+      const h = factory({}, THEME, ctxFor(slot, view));
+      const f: FrameState = { time: 0, dt: 0.05, phase: 'forward', phaseT: 0, stepT: 0, stepIndex: 0, playing: true, heatmap: false, severity: { kind: 'compute', score: 0 }, heatColor: '#ff2e4d', hovered: false, selected: false };
+      for (const phase of PHASES) {
+        hold(h, phase, 200, f); // let any eased value settle on its target
+        const a = snapshot(h.object);
+        hold(h, phase, 137, f); // ~7 s more of clock: flow and t keep running
+        const b = snapshot(h.object);
+        expect(b.length, `${label} ${phase}`).toBe(a.length);
+        let worst = 0;
+        for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+        expect(worst, `${label} ${phase}: max drift`).toBeLessThan(1e-4);
+      }
+      h.dispose();
+    });
+});
