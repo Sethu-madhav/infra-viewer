@@ -606,15 +606,17 @@ button:disabled {
 }
 .lb-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
   min-height: 44px;
 }
 .lb-section-toggle {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
+  /* Sized by the title so a long summary wraps below it instead of squeezing the title. */
+  flex: 1 1 auto;
   border: 0;
   background: transparent;
   padding: 10px 0;
@@ -625,6 +627,7 @@ button:disabled {
 .lb-section-title {
   font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -634,6 +637,7 @@ button:disabled {
   font-size: 12px;
   color: var(--ink-3);
   flex-shrink: 0;
+  margin-left: auto;
 }
 .lb-section-body {
   padding: 2px 0 16px;
@@ -1187,6 +1191,9 @@ button:disabled {
   color: var(--ink);
   font-size: 11px;
 }
+.lb-legend.is-one-col {
+  grid-template-columns: 1fr;
+}
 /* Flat round keys in the bar's own (toned) colours, so key and segment match exactly. */
 .lb-legend i {
   width: 8px;
@@ -1229,6 +1236,10 @@ button:disabled {
   stroke-width: 1.2;
   stroke-dasharray: 2 2;
   opacity: 0.7;
+}
+.lb-roofline .lb-roof-leader {
+  stroke: var(--ink-3);
+  stroke-width: 0.75;
 }
 .lb-roofline .lb-roof-frac {
   fill: var(--ink-3);
