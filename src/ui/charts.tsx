@@ -38,25 +38,28 @@ export function StackedBar({
   marker,
   markerLabel,
   danger,
+  oneColumn,
 }: {
   segments: Segment[];
   total: number;
   marker?: number;
   markerLabel?: string;
   danger?: boolean;
+  /** One legend row per segment, for long labels or values that would truncate in two columns. */
+  oneColumn?: boolean;
 }) {
   const scale = Math.max(total, marker ?? 0, 1e-12);
   return (
-    <div className="lb-stack">
+    <div className="lb-stackchart">
       <Bar segments={segments} scale={scale} marker={marker} markerLabel={markerLabel} danger={danger} />
-      <Legend segments={segments} />
+      <Legend segments={segments} oneColumn={oneColumn} />
     </div>
   );
 }
 
-function Legend({ segments }: { segments: Segment[] }) {
+function Legend({ segments, oneColumn }: { segments: Segment[]; oneColumn?: boolean }) {
   return (
-    <ul className="lb-legend">
+    <ul className={`lb-legend ${oneColumn ? 'is-one-col' : ''}`}>
       {segments.map((s) => (
         <li key={s.key} title={s.label}>
           <i style={{ background: tone(s.color) }} />
@@ -102,7 +105,7 @@ function stepParts(sim: SimulationResult) {
 }
 
 export function StepBar({ sim }: { sim: SimulationResult }) {
-  return <StackedBar {...stepParts(sim)} />;
+  return <StackedBar {...stepParts(sim)} oneColumn />;
 }
 
 /* ───────────────────────── Communication breakdown ───────────────────────── */
@@ -169,14 +172,57 @@ export function Roofline({ sim, onSelectSlot }: { sim: SimulationResult; onSelec
     else placed.push({ p, names: [p.label], x, yCeil: sy(p.attainableTflops), yAch, ly: 0, left: x > W * 0.62 });
   }
   placed.sort((u, v) => u.yAch - v.yAch);
-  // Labels sit beside the achieved dot (left of it near the right edge); nudge down on overlap.
-  placed.forEach((q, i) => {
-    q.ly = q.yAch + 3;
-    for (let j = 0; j < i; j++) {
-      const o = placed[j]!;
-      if (o.left === q.left && Math.abs(o.x - q.x) < 70 && q.ly - o.ly < 10) q.ly = o.ly + 10;
+  // Labels sit beside their achieved dot. Each tries a few slots (right, left, then stepped below)
+  // and takes the first that stays inside the plot and clears every earlier label and every dot.
+  const labelText = (q: Placed) => `${q.names.length > 1 ? `${q.names[0]} +${q.names.length - 1}` : q.p.label} ${Math.round((q.p.attainableTflops > 0 ? q.p.achievedTflops / q.p.attainableTflops : 0) * 100)}%`;
+  type Box = { x0: number; x1: number; y0: number; y1: number };
+  const hit = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  const dots: Box[] = placed.flatMap((q) => [
+    { x0: q.x - 5, x1: q.x + 5, y0: q.yAch - 5, y1: q.yAch + 5 },
+    { x0: q.x - 4, x1: q.x + 4, y0: q.yCeil - 4, y1: q.yCeil + 4 },
+  ]);
+  dots.push({ x0: PAD.l, x1: PAD.l + 125, y0: PAD.t, y1: PAD.t + 14 }); // ceiling/achieved key
+  // The roof and the ridge line: crossing them is allowed, but costs more than a clear slot.
+  const lines: Box[] = [{ x0: sx(r.ridgePoint) - 1, x1: sx(r.ridgePoint) + 1, y0: sy(peak), y1: H - PAD.b }];
+  for (let px = PAD.l; px <= W - PAD.r; px += 3) {
+    const xv = Math.pow(10, Math.log10(xMin) + ((px - PAD.l) / (W - PAD.l - PAD.r)) * (Math.log10(xMax) - Math.log10(xMin)));
+    const py = sy(roof(xv));
+    lines.push({ x0: px - 1.5, x1: px + 1.5, y0: py - 1.5, y1: py + 1.5 });
+  }
+  const taken: Box[] = [];
+  type Seg = [number, number, number, number];
+  const leaders: Seg[] = [];
+  const cross = ([a, b, c, d]: Seg, [e, f, g, h]: Seg) => {
+    const o = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) => Math.sign((qx - px) * (ry - py) - (qy - py) * (rx - px));
+    return o(a, b, c, d, e, f) !== o(a, b, c, d, g, h) && o(e, f, g, h, a, b) !== o(e, f, g, h, c, d);
+  };
+  const leaderFor = (q: Placed, left: boolean, ly: number): Seg | undefined => (Math.abs(ly - 3 - q.yAch) > 6 ? [q.x, q.yAch, left ? q.x - 6 : q.x + 6, ly - 3] : undefined);
+  const count = (bs: Box[], b: Box) => bs.reduce((n, t) => n + (hit(t, b) ? 1 : 0), 0);
+  // Candidate slots: beside the dot, then stepped above and below it, on either side. Each slot is
+  // scored (overlapping a label is worst, then a dot, then a line, then distance from the dot).
+  const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, 6];
+  for (const q of placed) {
+    const w = labelText(q).length * 5.6;
+    const boxFor = (left: boolean, ly: number): Box => (left ? { x0: q.x - 7 - w, x1: q.x - 7, y0: ly - 8, y1: ly + 2 } : { x0: q.x + 7, x1: q.x + 7 + w, y0: ly - 8, y1: ly + 2 });
+    const preferLeft = q.x > W * 0.62;
+    let best = { left: preferLeft, ly: q.yAch + 3, cost: Infinity };
+    for (const step of offsets) {
+      for (const left of [preferLeft, !preferLeft]) {
+        const ly = q.yAch + 3 + step * 10;
+        const b = boxFor(left, ly);
+        if (b.x0 < PAD.l || b.x1 > W - PAD.r || b.y0 < PAD.t || b.y1 > H - PAD.b) continue;
+        const lead = leaderFor(q, left, ly);
+        const tangles = lead ? leaders.filter((l) => cross(l, lead)).length + taken.filter((t) => cross(lead, [t.x0, t.y0, t.x1, t.y1]) || cross(lead, [t.x0, t.y1, t.x1, t.y0])).length : 0;
+        const cost = 1000 * count(taken, b) + 300 * tangles + 100 * count(dots, b) + 5 * count(lines, b) + Math.abs(step) * 3 + (left === preferLeft ? 0 : 1);
+        if (cost < best.cost) best = { left, ly, cost };
+      }
     }
-  });
+    q.left = best.left;
+    q.ly = best.ly;
+    taken.push(boxFor(q.left, q.ly));
+    const lead = leaderFor(q, q.left, q.ly);
+    if (lead) leaders.push(lead);
+  }
   const roofPath = `M${sx(xMin)},${sy(roof(xMin))} L${sx(r.ridgePoint)},${sy(peak)} L${sx(xMax)},${sy(peak)}`;
   const activate = (slot: SlotId) => (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -187,10 +233,11 @@ export function Roofline({ sim, onSelectSlot }: { sim: SimulationResult; onSelec
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="lb-roofline" role="img" aria-label="Roofline plot">
-      {xTicks.map((x) => (
+      {xTicks.map((x, i) => (
         <g key={`x${x}`}>
           <line x1={sx(x)} x2={sx(x)} y1={PAD.t} y2={H - PAD.b} className="lb-grid" />
-          <text x={sx(x)} y={H - PAD.b + 12} textAnchor="middle" className="lb-axis">
+          {/* Edge ticks anchor inward so they are not clipped by the viewBox. */}
+          <text x={sx(x)} y={H - PAD.b + 12} textAnchor={i === xTicks.length - 1 ? 'end' : 'middle'} className="lb-axis">
             {tick(x)}
           </text>
         </g>
@@ -203,7 +250,7 @@ export function Roofline({ sim, onSelectSlot }: { sim: SimulationResult; onSelec
           </text>
         </g>
       ))}
-      <text x={W - PAD.r} y={H - 2} textAnchor="end" className="lb-axis">
+      <text x={(PAD.l + W - PAD.r) / 2} y={H - 2} textAnchor="middle" className="lb-axis">
         FLOP / byte →
       </text>
       <text x={4} y={PAD.t + 2} className="lb-axis" transform={`rotate(90 4 ${PAD.t + 2})`}>
@@ -228,6 +275,7 @@ export function Roofline({ sim, onSelectSlot }: { sim: SimulationResult; onSelec
             <circle cx={x} cy={yCeil} r={3.5} fill="none" style={{ stroke: tone(c) }} strokeWidth={1.4} opacity={0.75} />
             <circle cx={x} cy={yAch} r={9} fill="transparent" />
             <circle cx={x} cy={yAch} r={4.5} style={{ fill: tone(c), stroke: 'var(--surface)' }} strokeWidth={2} />
+            {Math.abs(ly - 3 - yAch) > 6 && <line x1={x} y1={yAch} x2={left ? x - 6 : x + 6} y2={ly - 3} className="lb-roof-leader" />}
             <text x={left ? x - 7 : x + 7} y={ly} textAnchor={left ? 'end' : 'start'} className="lb-roof-label">
               {names.length > 1 ? `${names[0]} +${names.length - 1}` : p.label}{' '}
               <tspan className="lb-roof-frac">{Math.round(frac * 100)}%</tspan>
@@ -239,8 +287,8 @@ export function Roofline({ sim, onSelectSlot }: { sim: SimulationResult; onSelec
       <g className="lb-roof-key" transform={`translate(${PAD.l + 6}, ${PAD.t + 8})`}>
         <circle cx={0} cy={0} r={3} fill="none" stroke="currentColor" strokeWidth={1.2} />
         <text x={6} y={3} className="lb-axis">ceiling</text>
-        <circle cx={48} cy={0} r={3.5} fill="currentColor" />
-        <text x={55} y={3} className="lb-axis">achieved</text>
+        <circle cx={60} cy={0} r={3.5} fill="currentColor" />
+        <text x={67} y={3} className="lb-axis">achieved</text>
       </g>
     </svg>
   );
